@@ -161,6 +161,8 @@ pub struct Config {
     pub export_encoder: String,
 
     // --- General
+    /// The welcome tour has been shown (or skipped).
+    pub welcome_seen: bool,
     /// When started at login, go straight to the background.
     pub start_minimized: bool,
     pub save_sound: bool,
@@ -260,6 +262,7 @@ impl Default for Config {
             close_to_background: true,
             organize_by_game: true,
             export_encoder: "auto".into(),
+            welcome_seen: false,
             start_minimized: true,
             save_sound: false,
             confirm_trash: true,

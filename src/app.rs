@@ -1,4 +1,5 @@
 mod settings;
+mod welcome;
 
 use crate::config::{self, Backend, Config, GsrEncoder, Quality, TrackKind};
 use crate::dnd::{self, DragEnd, DragOut};
@@ -58,6 +59,8 @@ struct Brand {
     kitty: TextureHandle,
     angel: TextureHandle,
     banner: TextureHandle,
+    /// Mimi's profile picture (welcome tour).
+    profile: TextureHandle,
 }
 
 struct Toast {
@@ -112,6 +115,8 @@ pub struct App {
     startup_jobs_done: bool,
     created: Instant,
     settings_ui: settings::SettingsUi,
+    /// The welcome tour, while it's on screen.
+    welcome: Option<welcome::Welcome>,
 }
 
 /// Set by `main` for `mimiclip --background`.
@@ -144,12 +149,14 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle 
 pub const KITTY_PNG: &[u8] = include_bytes!("../assets/brand/mimi-kitty.png");
 const ANGEL_JPG: &[u8] = include_bytes!("../assets/brand/mimi-angel.jpg");
 const BANNER_JPG: &[u8] = include_bytes!("../assets/brand/banner.jpg");
+const PROFILE_JPG: &[u8] = include_bytes!("../assets/brand/profile.jpg");
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme::install(&ctx);
         let (mut cfg, cfg_warning) = Config::load();
+        let show_welcome = !cfg.welcome_seen && std::env::var_os("MIMICLIP_VIEW").is_none();
         if let Ok(t) = std::env::var("MIMICLIP_THEME") {
             cfg.theme = t; // dev hook for screenshots
         }
@@ -161,6 +168,7 @@ impl App {
             kitty: load_texture(&ctx, "kitty", KITTY_PNG),
             angel: load_texture(&ctx, "angel", ANGEL_JPG),
             banner: load_texture(&ctx, "banner", BANNER_JPG),
+            profile: load_texture(&ctx, "profile", PROFILE_JPG),
         };
 
         // Probe encoders and gpu-screen-recorder off the UI thread.
@@ -232,6 +240,8 @@ impl App {
             bg_tex: None,
             start_hidden: START_IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed),
             settings_ui: Default::default(),
+            // First launch: show the tour (not during scripted screenshots).
+            welcome: show_welcome.then(|| welcome::Welcome::new(0.0)),
             pending_open: None,
             startup_jobs_done: false,
             created: Instant::now(),
@@ -623,6 +633,7 @@ impl App {
         }
 
         self.dialogs(ctx);
+        self.welcome_overlay(ctx);
         self.draw_toasts(ctx);
         self.dev_hooks(ctx);
 
@@ -655,6 +666,14 @@ impl App {
                             }
                             self.dev_view = None;
                         }
+                    }
+                    Some("welcome") => {
+                        self.open_welcome(ctx);
+                        let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                        if let Some(w) = &mut self.welcome {
+                            w.go(n, t);
+                        }
+                        self.dev_view = None;
                     }
                     Some("settings") => {
                         self.view = View::Settings;
@@ -1881,6 +1900,10 @@ impl App {
                     ui.label(RichText::new("A lightweight, open-source game clipper for Linux. Made by Mimi.").color(DIM()));
                     let (r, _) = ui.allocate_exact_size(Vec2::new(80.0, 12.0), Sense::hover());
                     theme::flag_bands(ui.painter(), r, CornerRadius::same(3));
+                    ui.add_space(10.0);
+                    if theme::ghost_button(ui, "Watch the welcome tour again").clicked() {
+                        self.open_welcome(ui.ctx());
+                    }
                 });
             });
         });
