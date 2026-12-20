@@ -2,10 +2,19 @@
 [CmdletBinding()]
 param(
     [string]$Destination = (Join-Path $PSScriptRoot 'target\MimiClip-Windows'),
+    # Gyan.FFmpeg 8.1.1 portable x64 ZIP from WinGet.
+    [string]$NvencArchive,
     [switch]$Test
 )
 $ErrorActionPreference = 'Stop'
-$Destination = [IO.Path]::GetFullPath($Destination)
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+if ($NvencArchive) {
+    $NvencArchive = (Resolve-Path -LiteralPath $NvencArchive).Path
+    $expected = '49B28C5F16ADDD40239A66949973458769B7056FB7752C30AC0D53389D09A552'
+    if ((Get-FileHash -LiteralPath $NvencArchive -Algorithm SHA256).Hash -ne $expected) {
+        throw 'Expected the WinGet Gyan.FFmpeg 8.1.1 full x64 build archive.'
+    }
+}
 Push-Location $PSScriptRoot
 try {
     $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
@@ -31,6 +40,27 @@ try {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             Copy-Item -LiteralPath $path -Destination (Join-Path $licenses "FFmpeg-$name")
         }
+    }
+    if ($NvencArchive) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($NvencArchive)
+        try {
+            $prefix = 'ffmpeg-8.1.1-full_build/'
+            $files = @{
+                'bin/ffmpeg.exe' = (Join-Path $Destination 'ffmpeg-nvenc.exe')
+                'LICENSE' = (Join-Path $licenses 'FFmpeg-NVENC-LICENSE')
+                'README.txt' = (Join-Path $licenses 'FFmpeg-NVENC-README.txt')
+            }
+            foreach ($entry in $files.Keys) {
+                $source = $zip.GetEntry($prefix + $entry)
+                if (!$source) { throw "Missing compatibility package entry $entry" }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($source, $files[$entry], $true)
+            }
+        } finally {
+            $zip.Dispose()
+        }
+    } elseif (!(Test-Path -LiteralPath (Join-Path $Destination 'ffmpeg-nvenc.exe'))) {
+        Write-Warning 'This build omits the Pascal driver compatibility helper. See WINDOWS.md for the -NvencArchive option.'
     }
     Write-Output "Ready to launch from $Destination\MimiClip.exe"
 } finally {

@@ -4,7 +4,7 @@
 mod ring;
 use crate::{
     config::{AudioTrack, Config, TrackKind},
-    encoders::{self, Encoder, RateControl},
+    encoders::{self, Api, Encoder, RateControl},
 };
 use eframe::egui::Context;
 use std::{
@@ -62,9 +62,10 @@ struct Session {
     _job: OwnedHandle,
     reader: thread::JoinHandle<()>,
     saves: Sender<(String, Vec<TrackKind>)>,
-    // Retry once through the original conversion path on drivers that cannot
-    // share D3D11 textures with AMF. Never restart a live buffer silently.
-    fallback: Option<(Config, Encoder)>,
+    path: String,
+    // Keep the original settings across retries. A successful first fragment
+    // disables all retries so a later crash cannot silently discard a buffer.
+    retry: Option<(Config, VecDeque<(Encoder, bool)>)>,
     received_fragment: Arc<AtomicBool>,
 }
 
@@ -163,6 +164,69 @@ const AMF_CONVERT: &str = concat!(
     "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 );
 
+// NVENC accepts Direct3D surfaces, including the packed RGB frames from
+// gfxcapture. QSV needs a mapped surface and an explicit NV12 conversion.
+const NVENC_DIRECT: &str = "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+const QSV_CONVERT: &str = concat!(
+    "hwmap=derive_device=qsv,format=qsv,",
+    "vpp_qsv=format=nv12:out_range=limited:out_color_matrix=bt709,",
+    "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+);
+
+fn gpu_filter(api: Api) -> Option<&'static str> {
+    match api {
+        Api::Amf => Some(AMF_CONVERT),
+        Api::Nvenc => Some(NVENC_DIRECT),
+        Api::Qsv => Some(QSV_CONVERT),
+        _ => None,
+    }
+}
+
+// Never require AV1, HEVC B-frames or lookahead. Each candidate must have
+// passed a real encode for this specific codec. Preserve explicit choices.
+fn candidates(cfg: &Config, list: &[Encoder]) -> VecDeque<(Encoder, bool)> {
+    let mut encoders: Vec<_> = list.iter().filter(|e| e.codec == cfg.codec).collect();
+    if let Some(chosen) = encoders.iter().find(|e| e.key() == cfg.ffmpeg_encoder).copied() {
+        encoders = vec![chosen];
+    } else {
+        encoders.sort_by_key(|e| e.api.rank());
+    }
+    let mut queue = VecDeque::new();
+    for e in encoders {
+        if !cfg.compatibility_capture && gpu_filter(e.api).is_some() {
+            queue.push_back((e.clone(), true));
+        }
+        queue.push_back((e.clone(), false));
+    }
+    queue
+}
+
+fn recording_preset(cfg: &Config, enc: &Encoder, args: &mut encoders::EncoderArgs) {
+    let change = |args: &mut Vec<String>, flag: &str, value: &str| {
+        if let Some(i) = args.iter().position(|s| s == flag) {
+            args[i + 1] = value.into();
+        }
+    };
+    match enc.api {
+        Api::Amf if cfg.amf_balanced => change(&mut args.codec, "-quality", "balanced"),
+        Api::Nvenc => {
+            if cfg.nvenc_balanced {
+                change(&mut args.codec, "-preset", "p4");
+                change(&mut args.codec, "-multipass", "disabled");
+                args.codec.extend(["-rc-lookahead".into(), "0".into()]);
+            }
+            args.codec.extend(["-forced-idr".into(), "1".into()]);
+        }
+        Api::Qsv => {
+            if cfg.qsv_balanced {
+                change(&mut args.codec, "-preset", "fast");
+            }
+            args.codec.extend(["-forced_idr".into(), "1".into()]);
+        }
+        _ => {}
+    }
+}
+
 fn record_command(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool) -> Result<(Command, bool), String> {
     let monitors = crate::desktop::monitors();
     let m = if cfg.monitor.is_empty() { monitors.first() } else { monitors.iter().find(|m| m.name == cfg.monitor) }
@@ -174,14 +238,9 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
     let fps = cfg.fps.clamp(1, 240);
     let kbps = (m.width as f64 * m.height as f64 * fps as f64 * cfg.quality.bpp() * enc.codec.efficiency() / 1000.) as u32;
     let mut args = encoders::encoder_args(enc, RateControl::Bitrate { kbps, two_pass_ok: false }, fps);
-    let amf = enc.api == encoders::Api::Amf;
-    let gpu = allow_gpu && amf && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2);
-    if amf
-        && cfg.amf_balanced
-        && let Some(i) = args.codec.iter().position(|s| s == "-quality")
-    {
-        args.codec[i + 1] = "balanced".into();
-    }
+    let filter =
+        gpu_filter(enc.api).filter(|_| allow_gpu && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2));
+    recording_preset(cfg, enc, &mut args);
     if enc.name == "libx264" || enc.name == "libx265" {
         for a in &mut args.codec {
             if a == "fast" {
@@ -190,7 +249,7 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
         }
         args.codec.extend(["-tune".into(), "zerolatency".into()]);
     }
-    let mut cmd = crate::process::command("ffmpeg");
+    let mut cmd = enc.command();
     cmd.args(["-hide_banner", "-v", "error", "-nostdin"]).args(&args.global);
     let cursor = u8::from(cfg.show_cursor);
     let (idx, source) = if cfg.compatibility_capture {
@@ -234,14 +293,14 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
         cmd.stdin(Stdio::null());
     }
     let timing = format!("setpts=PTS-STARTPTS,fps={fps}");
-    let graph = if gpu {
-        format!("{source}{timing},{AMF_CONVERT}[video]")
+    let graph = if let Some(convert) = filter {
+        format!("{source}{timing},{convert}[video]")
     } else {
         let download = if cfg.compatibility_capture { "" } else { "hwdownload,format=bgra," };
         format!("{source}{download}{timing},crop=trunc(iw/2)*2:trunc(ih/2)*2,{}[video]", args.filter_tail)
     };
     output(&mut cmd, graph, idx, count, cfg.merge_audio, &args, fps);
-    (cmd, gpu)
+    (cmd, filter.is_some())
 }
 
 impl Recorder {
@@ -252,26 +311,45 @@ impl Recorder {
     pub fn start(&mut self, cfg: &Config, list: &[Encoder]) {
         self.stop();
         self.log = Log::default();
-        let Some(enc) = pick_encoder(list, &cfg.ffmpeg_encoder, cfg.codec) else {
+        self.begin(cfg, candidates(cfg, list));
+    }
+    pub fn active_path(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.path.as_str())
+    }
+    fn begin(&mut self, cfg: &Config, mut queue: VecDeque<(Encoder, bool)>) {
+        let Some((enc, allow_gpu)) = queue.pop_front() else {
             self.state = RecState::Failed("No encoder available for this codec.".into());
             return;
         };
-        self.begin(cfg, &enc, true);
-    }
-    fn begin(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool) {
-        match self.launch(cfg, enc, allow_gpu) {
+        match self.launch(cfg, &enc, allow_gpu, queue) {
             Ok(session) => {
+                self.log.push(format!("Recording with {}", session.path));
                 self.session = Some(session);
                 self.state = RecState::Running { since: Instant::now() };
             }
             Err(e) => self.state = RecState::Failed(e),
         }
     }
-    fn launch(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool) -> Result<Session, String> {
+    fn launch(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool, mut queue: VecDeque<(Encoder, bool)>) -> Result<Session, String> {
         let tracks: Vec<AudioTrack> = cfg.audio_tracks.iter().filter(|t| t.enabled).take(4).cloned().collect();
         self.tracks = if cfg.merge_audio && tracks.len() > 1 { vec![TrackKind::Game] } else { tracks.iter().map(|t| t.kind).collect() };
         let (mut cmd, gpu) = record_command(cfg, enc, tracks.len(), allow_gpu)?;
-        let fallback = gpu.then(|| (cfg.clone(), enc.clone()));
+        if allow_gpu && !gpu {
+            // An odd-sized display needs cropping. Skip the duplicate CPU attempt.
+            queue.pop_front();
+        }
+        let path = format!(
+            "{} · {}",
+            enc.label(),
+            if gpu {
+                "Direct3D 11"
+            } else if cfg.compatibility_capture {
+                "GDI"
+            } else {
+                "CPU conversion"
+            }
+        );
+        let retry = (!queue.is_empty()).then(|| (cfg.clone(), queue));
         let received_fragment = Arc::new(AtomicBool::new(false));
         let ready = received_fragment.clone();
         let dir = cfg.clips_dir.join(".replays");
@@ -341,7 +419,7 @@ impl Recorder {
             }
             ctx.request_repaint();
         });
-        Ok(Session { child, _job: job, reader, saves, fallback, received_fragment })
+        Ok(Session { child, _job: job, reader, saves, path, retry, received_fragment })
     }
     pub fn is_running(&self) -> bool {
         self.session.is_some()
@@ -376,14 +454,14 @@ impl Recorder {
         if let Some(s) = &mut self.session
             && (s.reader.is_finished() || matches!(s.child.try_wait(), Ok(Some(_))))
         {
-            let retry = s.fallback.take();
+            let retry = s.retry.take();
             let ready = s.received_fragment.clone();
             self.stop();
-            if let Some((cfg, enc)) = retry
+            if let Some((cfg, queue)) = retry
                 && !ready.load(Ordering::Acquire)
             {
-                self.log.push("AMF GPU conversion unavailable. Retrying with CPU conversion and hardware encoding.".into());
-                self.begin(&cfg, &enc, false);
+                self.log.push("Encoder startup failed. Retrying with the next compatible recording path.".into());
+                self.begin(&cfg, queue);
                 return;
             }
             let tail = self.log_tail().into_iter().rev().take(6).rev().collect::<Vec<_>>().join("\n");
@@ -407,7 +485,8 @@ mod tests {
     #[test]
     fn replay_rolls_and_preserves_audio() {
         let dir = tempfile::tempdir().unwrap();
-        let enc = Encoder { name: "libx264".into(), api: encoders::Api::Software, codec: encoders::Codec::H264, device: None };
+        let enc =
+            Encoder { name: "libx264".into(), api: encoders::Api::Software, codec: encoders::Codec::H264, device: None, compat: false };
         let args = encoders::encoder_args(&enc, RateControl::Bitrate { kbps: 600, two_pass_ok: false }, 24);
         for (count, merge, expected) in [(0, false, 0), (4, false, 4), (2, true, 1)] {
             let mut cmd = crate::process::command("ffmpeg");
@@ -441,7 +520,7 @@ mod tests {
     #[test]
     fn amf_recording_keeps_bitrate_and_exports_independent() {
         let cfg = Config::default();
-        let enc = Encoder { name: "h264_amf".into(), api: encoders::Api::Amf, codec: encoders::Codec::H264, device: None };
+        let enc = Encoder { name: "h264_amf".into(), api: encoders::Api::Amf, codec: encoders::Codec::H264, device: None, compat: false };
         let monitor = crate::desktop::Monitor { name: String::new(), handle: 1, x: 0, y: 0, width: 2560, height: 1440 };
         let make = |cfg: &Config, allow_gpu| {
             let (cmd, gpu) = command_for_display(cfg, &enc, 4, allow_gpu, &monitor);
@@ -466,6 +545,81 @@ mod tests {
         make(&Config { compatibility_capture: true, ..cfg }, true);
         let export = encoders::encoder_args(&enc, RateControl::Bitrate { kbps: 26542, two_pass_ok: false }, 60);
         assert!(export.codec.windows(2).any(|w| w == ["-quality", "quality"]));
+    }
+
+    fn fake_encoder(api: Api, codec: encoders::Codec) -> Encoder {
+        let name = match api {
+            Api::Nvenc => format!("{}_nvenc", codec.gsr_name()),
+            Api::Qsv => format!("{}_qsv", codec.gsr_name()),
+            Api::Amf => format!("{}_amf", codec.gsr_name()),
+            _ => "libx264".into(),
+        };
+        Encoder { name, api, codec, device: None, compat: false }
+    }
+
+    #[test]
+    fn automatic_retry_plan_exhausts_hardware_before_cpu_and_never_changes_codec() {
+        use encoders::Codec::{H264, Hevc};
+        let cfg = Config::default();
+        let nv = fake_encoder(Api::Nvenc, H264);
+        let intel = fake_encoder(Api::Qsv, H264);
+        let cpu = fake_encoder(Api::Software, H264);
+        let list = [cpu.clone(), intel.clone(), fake_encoder(Api::Nvenc, Hevc), nv.clone()];
+        let plan = |cfg: &Config, list: &[Encoder]| candidates(cfg, list).into_iter().map(|(e, gpu)| (e.api, gpu)).collect::<Vec<_>>();
+        assert_eq!(
+            plan(&cfg, &list),
+            vec![(Api::Nvenc, true), (Api::Nvenc, false), (Api::Qsv, true), (Api::Qsv, false), (Api::Software, false)]
+        );
+        assert_eq!(plan(&cfg, &[cpu.clone(), intel]), vec![(Api::Qsv, true), (Api::Qsv, false), (Api::Software, false)]);
+        assert_eq!(plan(&cfg, &[cpu]), vec![(Api::Software, false)]);
+        assert_eq!(plan(&Config { ffmpeg_encoder: nv.key(), ..cfg.clone() }, &list), vec![(Api::Nvenc, true), (Api::Nvenc, false)]);
+        assert_eq!(
+            plan(&Config { compatibility_capture: true, ..cfg }, &list),
+            vec![(Api::Nvenc, false), (Api::Qsv, false), (Api::Software, false)]
+        );
+    }
+
+    #[test]
+    fn windows_capture_paths_across_codec_families() {
+        let mut monitor = crate::desktop::Monitor { name: "Display".into(), handle: 3, x: 0, y: 0, width: 1920, height: 1080 };
+        for api in [Api::Nvenc, Api::Qsv, Api::Amf] {
+            for codec in encoders::Codec::ALL {
+                let enc = fake_encoder(api, codec);
+                for balanced in [true, false] {
+                    let cfg =
+                        Config { codec, amf_balanced: balanced, nvenc_balanced: balanced, qsv_balanced: balanced, ..Config::default() };
+                    let (cmd, gpu) = command_for_display(&cfg, &enc, 4, true, &monitor);
+                    let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+                    let get = |flag: &str| args.windows(2).find(|a| a[0] == flag).unwrap()[1];
+                    let graph = get("-filter_complex");
+                    assert!(gpu && !graph.contains("hwdownload") && graph.contains("bt709"));
+                    assert_eq!(get("-c:v"), enc.name);
+                    assert_eq!(get("-r"), "60");
+                    assert_eq!(get("-g"), "60");
+                    match api {
+                        Api::Nvenc => {
+                            assert_eq!(get("-preset"), if balanced { "p4" } else { "p5" });
+                            assert_eq!(get("-multipass"), if balanced { "disabled" } else { "qres" });
+                            assert_eq!(get("-forced-idr"), "1");
+                            assert!(!args.contains(&"-bf"));
+                            if balanced {
+                                assert_eq!(get("-rc-lookahead"), "0");
+                            }
+                        }
+                        Api::Qsv => {
+                            assert!(graph.contains("hwmap=derive_device=qsv") && graph.contains("vpp_qsv"));
+                            assert_eq!(get("-preset"), if balanced { "fast" } else { "medium" });
+                        }
+                        _ => assert!(graph.contains("vpp_amf")),
+                    }
+                    let (fallback, fast) = command_for_display(&cfg, &enc, 4, false, &monitor);
+                    assert!(!fast && fallback.get_args().any(|a| a.to_string_lossy().contains("hwdownload")));
+                }
+            }
+        }
+        monitor.width = 1919;
+        let (_, gpu) = command_for_display(&Config::default(), &fake_encoder(Api::Nvenc, encoders::Codec::H264), 0, true, &monitor);
+        assert!(!gpu);
     }
 
     // Explicit opt-in only. Discard live display frames in memory, use

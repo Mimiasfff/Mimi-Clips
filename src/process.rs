@@ -47,3 +47,18 @@ pub fn spawn_detached(cmd: &mut Command) -> bool {
         Err(_) => false,
     }
 }
+
+// Never search PATH for the optional NVENC helper. Probe and record with
+// the same file, including when the app is launched from another folder.
+#[cfg(windows)]
+pub fn compat_path() -> std::path::PathBuf {
+    std::env::current_exe().expect("running Windows executable").with_file_name("ffmpeg-nvenc.exe")
+}
+
+#[cfg(windows)]
+pub fn compat_command() -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(compat_path());
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cmd
+}

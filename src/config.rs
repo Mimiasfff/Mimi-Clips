@@ -155,6 +155,10 @@ pub struct Config {
     /// AMD recording preset, independent of the target bitrate and exports.
     #[cfg(windows)]
     pub amf_balanced: bool,
+    #[cfg(windows)]
+    pub nvenc_balanced: bool,
+    #[cfg(windows)]
+    pub qsv_balanced: bool,
     pub show_cursor: bool,
     pub replay_in_ram: bool,
     /// ffmpeg backend: encoder key from `encoders::Encoder::key`.
@@ -269,6 +273,10 @@ impl Default for Config {
             compatibility_capture: false,
             #[cfg(windows)]
             amf_balanced: true,
+            #[cfg(windows)]
+            nvenc_balanced: true,
+            #[cfg(windows)]
+            qsv_balanced: true,
             show_cursor: true,
             replay_in_ram: true,
             ffmpeg_encoder: "auto".into(),

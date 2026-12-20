@@ -443,7 +443,7 @@ fn encode(
             (None, _) => format!("Re-encoding with {}…", enc.label()),
         };
         st.lock().unwrap().stage = label;
-        let mut cmd = crate::process::command("ffmpeg");
+        let mut cmd = enc.command();
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         cmd.args(&args.global);
         if single {

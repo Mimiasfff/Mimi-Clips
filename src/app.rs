@@ -1454,6 +1454,9 @@ impl App {
         });
         ui.checkbox(&mut self.cfg.compatibility_capture, "Compatibility mode (GDI)");
         ui.label(RichText::new("Use compatibility mode if Windows Graphics Capture fails or the picture is black.").color(DIM()));
+        if let Some(active) = self.rec.active_path() {
+            ui.label(RichText::new(format!("Recording with {active}")).color(BLUE()));
+        }
         if self.enc_rx.is_none() && self.encoders.is_empty() {
             ui.label(RichText::new("No encoder found. Install FFmpeg with ffprobe and restart MimiClip.").color(RED()));
         }
@@ -1611,18 +1614,25 @@ impl App {
                 ui.end_row();
 
                 #[cfg(windows)]
-                if crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec)
-                    .is_some_and(|e| e.api == encoders::Api::Amf)
-                {
-                    ui.label("AMD preset");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.cfg.amf_balanced, true, "Balanced")
-                            .on_hover_text("Lower encoder load at the selected recording bitrate.");
-                        ui.selectable_value(&mut self.cfg.amf_balanced, false, "Quality")
-                            .on_hover_text("Spend more encoder time on detail during motion. Exports always use Quality.");
-                    });
-                    ui.end_row();
+                if let Some(enc) = crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec) {
+                    use encoders::Api;
+                    let preset = match enc.api {
+                        Api::Amf => Some(("AMD preset", &mut self.cfg.amf_balanced)),
+                        Api::Nvenc => Some(("NVIDIA preset", &mut self.cfg.nvenc_balanced)),
+                        Api::Qsv => Some(("Intel preset", &mut self.cfg.qsv_balanced)),
+                        _ => None,
+                    };
+                    if let Some((label, balanced)) = preset {
+                        ui.label(label);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(balanced, true, "Balanced")
+                                .on_hover_text("Reduce recording overhead at the selected bitrate.");
+                            ui.selectable_value(balanced, false, "Quality").on_hover_text("Use the export encoder preset for recording.");
+                        });
+                        ui.end_row();
+                    }
                 }
+
                 ui.label("Frame rate");
                 ui.horizontal(|ui| {
                     for f in [30, 60, 120, 144, 165, 240] {
