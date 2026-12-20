@@ -1,0 +1,28 @@
+# MimiClip release checks
+
+Use a clean checkout of the proposed release commit. Record the distribution, compositor, GPU, driver, FFmpeg and GPU Screen Recorder versions with each result.
+
+## Build and distribution
+
+- [ ] Match the release tag to the version in Cargo.toml and confirm the in-app changelog.
+- [ ] Run the [local checks](../CONTRIBUTING.md#check-a-change) and verify the Linux workflow on the release commit.
+- [ ] Install into an empty prefix, launch from the application menu and test the desktop actions. Uninstall and check that recordings and preferences remain.
+- [ ] Review the full Git history and all bundled media for private information and redistribution permissions, including the notification sound and brand assets.
+- [ ] Check dependency advisories and document any known issues in the release notes.
+
+## Live desktop
+
+- [ ] In a fresh Wayland session, accept the capture prompt and shortcut requests. Save a replay, mark a moment and save a shorter replay. Verify the mark against the footage.
+- [ ] Test the X11 FFmpeg buffer, desktop audio and microphone. Verify the CLI shortcut fallback.
+- [ ] Test the popup over a fullscreen game and notification fallback. Confirm it does not steal focus or intercept clicks.
+- [ ] Verify recovery after the test recorder exits unexpectedly. Confirm intentional stops stay stopped. Use an isolated session and disposable footage.
+- [ ] Record a four-track clip, mute chat, split a section, change its speed and check lip sync across a cut. Test software fallback and a hardware encoder.
+- [ ] Export landscape and portrait clips. Check dimensions, audio, duration and file size. Test an impossible size limit.
+- [ ] Try drag, copy and paste into a local folder and a Discord draft without sending. Verify a Discord copy remains accessible if clipboard access fails.
+- [ ] Check screenshot capture, clipboard, pen and crop. Confirm the original stays intact. Test hover previews on several cards.
+- [ ] Check recovery from a full test volume and missing tools. Confirm favourites, exports and screenshots survive automatic cleanup.
+
+## Publication
+
+- [ ] Verify the README, screenshots and issue forms on GitHub. Confirm the intended repository visibility and release contents with the maintainer.
+- [ ] After publication, test anonymous cloning and the opt-in update check against the public release.

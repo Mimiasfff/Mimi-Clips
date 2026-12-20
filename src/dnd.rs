@@ -1,21 +1,3 @@
-//! Drag files out of MimiClip into other apps (Discord, browsers, file
-//! managers…), like dragging a moment out of SteelSeries GG.
-//!
-//! winit has no drag-*source* support, so on Wayland we talk to the
-//! compositor ourselves: we share winit's `wl_display`, bind our own seat and
-//! pointer (the compositor sends pointer events to every `wl_pointer` a client
-//! owns, so we learn the serial of the button press that started the drag),
-//! and call `wl_data_device.start_drag` on MimiClip's window surface with a
-//! `text/uri-list` data source.
-//!
-//! The same connection also does xdg-activation, so `mimiclip show` (or
-//! launching MimiClip again) can un-minimize and focus the window, which
-//! Wayland doesn't let a client do on its own.
-//!
-//! Everything runs on the UI thread: winit reads the socket, which also queues
-//! our events, and [`DragOut::pump`] dispatches them every frame. While a drag
-//! is live the app repaints continuously so a drop is answered at once.
-
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -46,8 +28,6 @@ use wayland_protocols::xdg::activation::v1::client::{
 pub const MIME_URI_LIST: &str = "text/uri-list";
 const MIME_TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
-/// `file://` URI with everything outside the RFC 3986 unreserved set (plus
-/// `/`) percent-encoded, so names like "Desktop 2026-12-20.mp4" survive.
 pub fn file_uri(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
@@ -61,13 +41,10 @@ pub fn file_uri(path: &Path) -> String {
     s
 }
 
-/// The `text/uri-list` body for a set of files (RFC 2483: CRLF-terminated).
 pub fn uri_list(files: &[PathBuf]) -> String {
     files.iter().map(|f| format!("{}\r\n", file_uri(f))).collect()
 }
 
-/// Turn a thumbnail into a small drag icon: rounded corners and a thin
-/// trans-flag frame, premultiplied ARGB8888 for wl_shm.
 pub fn drag_icon(thumb: &Path) -> Option<image::RgbaImage> {
     let img = image::open(thumb).ok()?;
     let w = 192u32;
@@ -82,8 +59,6 @@ pub fn drag_icon(thumb: &Path) -> Option<image::RgbaImage> {
         let cy = fy.clamp(r, h as f32 - r);
         let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
         let inside = (r - d + 0.5).clamp(0.0, 1.0);
-        // distance to the rounded edge (r - d is exact in corners and on the
-        // straight sides), for the 2 px frame
         let edge = r - d;
         if edge < 2.5 {
             let c = if (fx / w as f32 + fy / h as f32) < 1.0 { blue } else { pink };
@@ -95,12 +70,9 @@ pub fn drag_icon(thumb: &Path) -> Option<image::RgbaImage> {
     Some(img)
 }
 
-/// Payload served to the drop target.
 struct Payload {
     uris: Vec<u8>,
     text: Vec<u8>,
-    /// Clipboard copies (not drags) also offer GNOME's file list and,
-    /// for a single picture, the picture itself.
     selection: bool,
     gnome: Vec<u8>,
     image: Option<(&'static str, Vec<u8>)>,
@@ -119,13 +91,11 @@ struct State {
     pointer: Option<WlPointer>,
     over_us: bool,
     press_serial: Option<u32>,
-    /// The latest button press or release on our window, for the clipboard.
     input_serial: Option<u32>,
     live: bool,
     dropped: bool,
     icon: Option<Icon>,
     debug: bool,
-    /// A token we asked the compositor for, ready to activate with.
     own_token: Option<String>,
 }
 
@@ -151,11 +121,9 @@ struct Wl {
     shm: Option<WlShm>,
     surface: WlSurface,
     activation: Option<XdgActivationV1>,
-    /// Kept alive so the pointer serials stay valid.
     _seat: WlSeat,
 }
 
-/// What happened to the last drag, for the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragEnd {
     Dropped,
@@ -182,8 +150,6 @@ impl DragOut {
         let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (dh.as_raw(), wh.as_raw()) else {
             return Self::unsupported("Needs a Wayland session for now – use Export, then Show in folder");
         };
-        // Safety: the display and surface belong to eframe's window, which
-        // lives for as long as the App (and so this DragOut) does.
         match unsafe { Self::connect(d.display.as_ptr(), w.surface.as_ptr()) } {
             Ok(wl) => Self { wl: Some(wl), why_not: String::new(), release_pointer: false, was_live: false, ended: None },
             Err(e) => {
@@ -236,7 +202,6 @@ impl DragOut {
         &self.why_not
     }
 
-    /// Dispatch queued Wayland events. Call once per frame, before the UI.
     pub fn pump(&mut self, ctx: &eframe::egui::Context) {
         let Some(wl) = &mut self.wl else { return };
         if let Err(e) = wl.queue.dispatch_pending(&mut wl.state) {
@@ -257,10 +222,6 @@ impl DragOut {
         self.was_live = wl.state.live;
     }
 
-    /// Un-minimize and focus the window (Wayland). With the launcher's token
-    /// the compositor raises it at once; without one we ask for our own,
-    /// which KWin may turn into a "wants attention" highlight instead.
-    /// Returns false when not on Wayland, so the caller can fall back.
     pub fn activate(&mut self, token: Option<String>) -> bool {
         let Some(wl) = &mut self.wl else { return false };
         let Some(act) = &wl.activation else { return false };
@@ -284,19 +245,14 @@ impl DragOut {
         self.wl.as_ref().is_some_and(|w| w.state.live)
     }
 
-    /// The last drag finished (dropped or cancelled) since the previous call.
     pub fn take_ended(&mut self) -> Option<DragEnd> {
         self.ended.take()
     }
 
-    /// The compositor took the pointer; egui never sees the button release,
-    /// so the app injects one. Returns true once per started drag.
     pub fn take_release(&mut self) -> bool {
         std::mem::take(&mut self.release_pointer)
     }
 
-    /// Start dragging `files` out of the window. Must be called while the
-    /// mouse button that began the gesture is still held.
     pub fn start(&mut self, files: &[PathBuf], icon: Option<&image::RgbaImage>) -> Result<(), String> {
         let Some(wl) = &mut self.wl else { return Err(self.why_not.clone()) };
         let _ = wl.queue.dispatch_pending(&mut wl.state);
@@ -346,10 +302,6 @@ impl DragOut {
 }
 
 impl DragOut {
-    /// Put `files` on the clipboard, so Ctrl+V pastes them into Discord, a
-    /// browser or a file manager. A single PNG / JPEG is also offered as a
-    /// picture. Call right after a click in the window (the compositor only
-    /// lets the focused app set the clipboard).
     pub fn copy(&mut self, files: &[PathBuf]) -> Result<(), String> {
         let Some(wl) = &mut self.wl else { return Err(self.why_not.clone()) };
         let _ = wl.queue.dispatch_pending(&mut wl.state);
@@ -407,7 +359,7 @@ fn make_icon(img: &image::RgbaImage, compositor: &WlCompositor, shm: &WlShm, qh:
     for p in img.pixels() {
         let [r, g, b, a] = p.0;
         let pm = |c: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
-        bytes.extend_from_slice(&[pm(b), pm(g), pm(r), a]); // ARGB8888, little endian
+        bytes.extend_from_slice(&[pm(b), pm(g), pm(r), a]);
     }
     file.write_all(&bytes).ok()?;
     let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
@@ -415,8 +367,6 @@ fn make_icon(img: &image::RgbaImage, compositor: &WlCompositor, shm: &WlShm, qh:
     let surface = compositor.create_surface(qh, ());
     Some(Icon { surface, buffer, pool })
 }
-
-// --- event handling ----------------------------------------------------------
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {
@@ -452,7 +402,6 @@ impl Dispatch<WlPointer, ()> for State {
 
 impl Dispatch<WlDataDevice, ()> for State {
     fn event(_: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        // We only ever *offer* data; release whatever others offer to us.
         match event {
             wl_data_device::Event::Enter { id: Some(o), .. } | wl_data_device::Event::Selection { id: Some(o) } => o.destroy(),
             _ => {}
@@ -515,7 +464,6 @@ impl Dispatch<WlDataSource, Payload> for State {
                 state.end_drag();
             }
             wl_data_source::Event::Cancelled if payload.selection => {
-                // Something else was copied: our clipboard offer is done.
                 source.destroy();
             }
             wl_data_source::Event::Cancelled => {
@@ -523,9 +471,6 @@ impl Dispatch<WlDataSource, Payload> for State {
                     eprintln!("[dnd] cancelled");
                 }
                 source.destroy();
-                // A v3 source is cancelled when the target refused the drop;
-                // a drop that was performed and then "cancelled" by an older
-                // target still delivered the data.
                 state.end_drag();
             }
             _ => {}
@@ -564,7 +509,7 @@ mod tests {
 
     #[test]
     fn uri_encoding() {
-        let p = PathBuf::from("/home/mimi/Videos/MimiClip/Desktop/Desktop 2026-12-20 04-30-18 #1 ✨.mp4");
-        assert_eq!(uri_list(&[p]), "file:///home/mimi/Videos/MimiClip/Desktop/Desktop%202026-12-20%2004-30-18%20%231%20%E2%9C%A8.mp4\r\n");
+        let p = PathBuf::from("/tmp/Clips/Replay 2026-12-20 04-30-18 #1 ✨.mp4");
+        assert_eq!(uri_list(&[p]), "file:///tmp/Clips/Replay%202026-12-20%2004-30-18%20%231%20%E2%9C%A8.mp4\r\n");
     }
 }

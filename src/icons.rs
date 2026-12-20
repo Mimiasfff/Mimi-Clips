@@ -1,6 +1,3 @@
-//! Small vector icons drawn with the painter, so they look the same on every
-//! distro regardless of installed fonts.
-
 use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use std::f32::consts::TAU;
 
@@ -97,7 +94,6 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.line_segment([tip + Vec2::new(s * 0.42, s * 0.42), tip], st);
         }
         Icon::Picture => {
-            // A framed landscape: two hills and a sun.
             let r = Rect::from_center_size(c, Vec2::new(s * 1.9, s * 1.5));
             p.rect_stroke(r, CornerRadius::same(2), st, eframe::egui::StrokeKind::Middle);
             p.circle_filled(r.left_top() + Vec2::new(s * 0.55, s * 0.5), s * 0.2, col);
@@ -122,7 +118,6 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
     }
 }
 
-/// A square icon button.
 pub fn button(ui: &mut eframe::egui::Ui, icon: Icon, size: f32, fg: Color32, bg: Color32) -> eframe::egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), eframe::egui::Sense::click());
     let fill = if resp.hovered() { crate::theme::BG3() } else { bg };

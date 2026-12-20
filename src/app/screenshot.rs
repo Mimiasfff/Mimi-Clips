@@ -1,13 +1,7 @@
-//! Screenshots (F7 by default): one frame through gpu-screen-recorder's
-//! monitor capture, which needs no permission prompt, saved next to your
-//! clips in `Screenshots/` and copied to the clipboard.
-
 use super::*;
 use crate::config::ShotFormat;
 
 impl App {
-    /// The monitor to capture: the one picked in settings, else the one the
-    /// replay buffer records, else the first.
     fn screenshot_target(&self) -> String {
         let monitors: Vec<&str> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).map(|(k, _)| k.as_str()).collect();
         if monitors.contains(&self.cfg.screenshot_monitor.as_str()) {
@@ -30,7 +24,7 @@ impl App {
         if self.cfg.organize_by_game {
             dir = dir.join(&clean);
         }
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H-%M-%S").to_string();
         let ext = self.cfg.screenshot_format.ext();
         let target = self.screenshot_target();
         let clipboard = self.cfg.screenshot_clipboard && clipboard_tool().is_some();
@@ -82,7 +76,6 @@ impl App {
         }
     }
 
-    /// Settings › Hotkeys › Screenshots.
     pub(super) fn screenshot_settings(&mut self, ui: &mut egui::Ui) {
         let monitors: Vec<(String, String)> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).cloned().collect();
         theme::card_frame().show(ui, |ui| {
@@ -146,14 +139,12 @@ impl App {
     }
 }
 
-/// The clipboard tool for this session, if installed.
 fn clipboard_tool() -> Option<&'static str> {
     let tool = if crate::config::is_wayland() { "wl-copy" } else { "xclip" };
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).any(|d| d.join(tool).is_file()).then_some(tool)
 }
 
-/// Put an image on the clipboard (wl-copy on Wayland, xclip on X11).
 fn copy_image(path: &Path, ext: &str) {
     let mime = if ext == "png" { "image/png" } else { "image/jpeg" };
     let Ok(file) = std::fs::File::open(path) else { return };
@@ -166,18 +157,15 @@ fn copy_image(path: &Path, ext: &str) {
         c.args(["-selection", "clipboard", "-t", mime]);
         c
     };
-    // The clipboard tool keeps running to serve pastes; don't wait for it.
     if let Ok(mut child) = cmd.stdin(file).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());
     }
 }
 
-/// The full-size screenshot viewer.
 pub struct Viewer {
     edit: Option<ShotEdit>,
     saving: Option<Receiver<Result<PathBuf, String>>>,
     path: PathBuf,
-    /// The screenshots shown in the grid when it was opened, for ← / →.
     list: Vec<PathBuf>,
     tex: Option<(PathBuf, TextureHandle)>,
     loading: Option<(PathBuf, Receiver<Option<egui::ColorImage>>)>,
@@ -188,7 +176,6 @@ impl App {
         self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None });
     }
 
-    /// The key bound to "Take a screenshot", as the desktop reports it.
     pub(super) fn shot_key(&self) -> String {
         let p = self.portal.lock().unwrap();
         p.bound
@@ -220,7 +207,6 @@ impl App {
                 }
             }
         }
-        // Load the full image off the UI thread.
         if v.tex.as_ref().is_none_or(|(p, _)| *p != v.path) && v.loading.as_ref().is_none_or(|(p, _)| *p != v.path) {
             let (tx, rx) = channel();
             let path = v.path.clone();
@@ -282,7 +268,6 @@ impl App {
             let p = ui.painter();
             p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(246));
 
-            // Top bar: title and details, actions on the right.
             let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 64.0));
             let mut bar_ui = ui.new_child(
                 egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(24.0, 12.0))).layout(Layout::left_to_right(Align::Center)),
@@ -310,11 +295,11 @@ impl App {
                 bar_ui.vertical(|ui| {
                     ui.set_max_width((bar.width() - 700.).max(120.));
                     ui.add(egui::Label::new(RichText::new(clip.title()).font(font_bold(17.0)).color(WHITE())).truncate());
-                    let when: chrono::DateTime<chrono::Local> = clip.modified.into();
+                    let when = clip.local_time();
                     let dims = clip.dims.map_or_default(|(w, h)| format!(" · {w}×{h}"));
                     let pos = idx.map_or_default(|i| format!("  ·  {} of {}", i + 1, v.list.len()));
                     ui.label(
-                        RichText::new(format!("{} · {}{dims} · {}{pos}", clip.game(), when.format("%b %-d, %H:%M"), human_size(clip.size)))
+                        RichText::new(format!("{} · {when}{dims} · {}{pos}", clip.game(), human_size(clip.size)))
                             .font(font(12.5))
                             .color(DIM()),
                     );
@@ -348,7 +333,6 @@ impl App {
                     }
                 });
             }
-            // The picture, fitted, with arrows at the sides.
             let area =
                 Rect::from_min_max(Pos2::new(rect.left() + 70.0, bar.bottom() + 8.0), Pos2::new(rect.right() - 70.0, rect.bottom() - 24.0));
             match &tex {
@@ -384,7 +368,6 @@ impl App {
                     go = Some(t.clone());
                 }
             }
-            // Clicking the dark backdrop (not the picture or bar) closes.
             if bg.clicked()
                 && let Some(pos) = bg.interact_pointer_pos()
                 && !bar.contains(pos)
@@ -403,7 +386,6 @@ impl App {
             Some("open") => open_external(&clip.path),
             Some("reveal") => reveal(&clip.path),
             Some("trash") => {
-                // Step to a neighbour first so the viewer stays open.
                 let after = next.clone().or(prev.clone());
                 if let Some(v) = &mut self.viewer {
                     v.list.retain(|p| *p != clip.path);
@@ -426,8 +408,6 @@ impl App {
     }
 }
 
-/// Keep edits in normalized coordinates so window resizing and the viewer's
-/// texture size cap never affect the full-resolution copy.
 #[derive(Clone, Default)]
 struct ShotEdit {
     pen: bool,

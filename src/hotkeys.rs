@@ -1,10 +1,3 @@
-//! Global hotkeys and remote control.
-//!
-//! * XDG GlobalShortcuts portal (KDE Plasma, GNOME 48+, Hyprland …): the
-//!   desktop asks the user once to confirm the binding.
-//! * A Unix socket so `mimiclip save` / `mimiclip toggle` can be bound to a
-//!   key in any desktop or WM, or called from scripts.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -15,13 +8,9 @@ use std::thread;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Save,
-    /// Save only the last `short_save_seconds`.
     SaveShort,
-    /// Bookmark this moment in the replay buffer.
     Mark,
     Toggle,
-    /// Raise the window. Carries the launcher's Wayland activation token
-    /// (`XDG_ACTIVATION_TOKEN`), which lets us un-minimize and focus it.
     Show(Option<String>),
     Screenshot,
     Quit,
@@ -43,7 +32,6 @@ impl Command {
     }
 }
 
-/// The `show` request for this process, forwarding our activation token.
 pub fn show_request() -> String {
     match std::env::var("XDG_ACTIVATION_TOKEN").or_else(|_| std::env::var("DESKTOP_STARTUP_ID")) {
         Ok(t) if !t.is_empty() && !t.contains(char::is_whitespace) => format!("show {t}"),
@@ -51,14 +39,12 @@ pub fn show_request() -> String {
     }
 }
 
-/// Reverse-DNS app id; matches the .desktop file name and the window app id.
 pub const APP_ID: &str = "io.github.mimiasfff.MimiClip";
 
 pub fn socket_path() -> PathBuf {
     crate::config::runtime_dir().join("mimiclip.sock")
 }
 
-/// Send a command to a running instance. Returns false if none is running.
 pub fn send(cmd: &str) -> bool {
     match UnixStream::connect(socket_path()) {
         Ok(mut s) => {
@@ -78,8 +64,6 @@ pub fn listen(tx: Sender<Command>, ctx: eframe::egui::Context) {
     let Ok(listener) = UnixListener::bind(&path) else { return };
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            // A client that connects and never sends a line mustn't block
-            // every command after it.
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
             let mut line = String::new();
@@ -100,12 +84,10 @@ pub fn listen(tx: Sender<Command>, ctx: eframe::egui::Context) {
 #[derive(Clone, Debug, Default)]
 pub struct PortalState {
     pub status: String,
-    /// Human-readable triggers, e.g. ("Save clip", "Alt+F10").
     pub bound: Vec<(String, String)>,
     pub ok: bool,
 }
 
-/// Register shortcuts with the desktop portal on a background thread.
 pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<Mutex<PortalState>> {
     let state = Arc::new(Mutex::new(PortalState { status: "Connecting to desktop…".into(), ..Default::default() }));
     let st = state.clone();
@@ -138,8 +120,6 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
 
-    // Host (non-Flatpak) apps must tell the portal who they are before
-    // binding shortcuts; older portals without the Registry just ignore this.
     if let Ok(id) = ashpd::AppID::try_from(APP_ID)
         && let Err(e) = ashpd::register_host_app(id).await
         && crate::recorder::debug()
@@ -187,8 +167,6 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     Ok(())
 }
 
-/// A short-lived notification that replaces the previous one of its kind
-/// (pressing "mark" several times doesn't stack them up).
 pub fn notify_brief(title: &str, body: &str, icon: Option<&std::path::Path>) {
     let mut cmd = std::process::Command::new("notify-send");
     cmd.args(["-a", "MimiClip", "-u", "low", "-t", "2000", "-h", "string:x-canonical-private-synchronous:mimiclip-brief"]);

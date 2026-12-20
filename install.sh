@@ -1,31 +1,66 @@
 #!/bin/sh
-# Build MimiClip and install it for the current user (no root needed).
-#   ./install.sh            build + install to ~/.local
-#   ./install.sh uninstall  remove it again
 set -eu
 
-PREFIX="${PREFIX:-$HOME/.local}"
-cd "$(dirname "$0")"
+prefix=${PREFIX:-"$HOME/.local"}
+app_id=io.github.mimiasfff.MimiClip
+bin="$prefix/bin/mimiclip"
+desktop="$prefix/share/applications/$app_id.desktop"
+icon="$prefix/share/pixmaps/mimiclip.png"
 
-if [ "${1:-}" = "uninstall" ]; then
-    rm -f "$PREFIX/bin/mimiclip" \
-          "$PREFIX/share/applications/io.github.mimiasfff.MimiClip.desktop" \
-          "$PREFIX/share/pixmaps/mimiclip.png"
-    echo "MimiClip removed. Your clips and settings were left alone."
+usage() {
+    printf '%s\n' 'Usage: ./install.sh [install|uninstall]' 'Set PREFIX to an absolute installation directory (default ~/.local).'
+}
+
+refresh_desktop() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$prefix/share/applications" 2>/dev/null || true
+    fi
+}
+
+case "${1:-install}" in
+    -h|--help) usage; exit 0 ;;
+    install|uninstall) ;;
+    *) usage >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { usage >&2; exit 2; }
+case "$prefix" in
+    /*) ;;
+    *) echo 'PREFIX must be an absolute path.' >&2; exit 2 ;;
+esac
+
+if [ "${1:-install}" = uninstall ]; then
+    rm -f "$bin" "$desktop" "$icon"
+    refresh_desktop
+    echo 'MimiClip removed. Your clips and settings were left alone.'
     exit 0
 fi
 
-command -v cargo >/dev/null || { echo "Rust is needed: https://rustup.rs"; exit 1; }
-command -v ffmpeg >/dev/null || echo "warning: ffmpeg not found – install it for thumbnails, the editor and exporting."
-command -v gpu-screen-recorder >/dev/null || echo "note: gpu-screen-recorder not found – install it to record on Wayland (Arch: sudo pacman -S gpu-screen-recorder)."
+case "$prefix" in
+    *'"'*|*'\'*|*'$'*|*'`'*|*'%'*|*[[:cntrl:]]*) echo 'PREFIX contains unsupported desktop launcher characters.' >&2; exit 2 ;;
+esac
 
-cargo build --release --locked
+cd "$(dirname "$0")"
+command -v cargo >/dev/null || { echo 'Install Rust and Cargo from https://rustup.rs' >&2; exit 1; }
+for tool in ffmpeg ffprobe gpu-screen-recorder; do
+    command -v "$tool" >/dev/null || printf 'Warning: %s is missing. See README.md for runtime dependencies.\n' "$tool" >&2
+done
 
-install -Dm755 target/release/mimiclip "$PREFIX/bin/mimiclip"
-install -Dm644 packaging/io.github.mimiasfff.MimiClip.desktop "$PREFIX/share/applications/io.github.mimiasfff.MimiClip.desktop"
-install -Dm644 assets/brand/mimi-kitty.png "$PREFIX/share/pixmaps/mimiclip.png"
-command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
+target=${CARGO_TARGET_DIR:-target}
+cargo build --release --locked --target-dir "$target"
 
-echo
-echo "MimiClip installed to $PREFIX/bin/mimiclip"
-case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) echo "Add $PREFIX/bin to your PATH to run it from a terminal." ;; esac
+install -Dm755 "$target/release/mimiclip" "$bin"
+install -Dm644 assets/brand/mimi-kitty.png "$icon"
+install -d "$prefix/share/applications"
+temp=$(mktemp "$desktop.XXXXXX")
+trap 'rm -f "$temp"' EXIT
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        Exec=mimiclip*) printf 'Exec="%s"%s\n' "$bin" "${line#Exec=mimiclip}" ;;
+        *) printf '%s\n' "$line" ;;
+    esac
+done < "packaging/$app_id.desktop" > "$temp"
+install -m644 "$temp" "$desktop"
+refresh_desktop
+
+printf 'MimiClip installed to %s\n' "$bin"
+case ":$PATH:" in *":$prefix/bin:"*) ;; *) printf 'Add %s/bin to your PATH to use the CLI.\n' "$prefix" ;; esac

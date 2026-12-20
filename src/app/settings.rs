@@ -1,7 +1,3 @@
-//! Settings: the page list and the General, Appearance, Export, Updates and
-//! Advanced pages. (Recording, Audio, Hotkeys, Storage, Encoders and About
-//! live in app.rs.)
-
 use super::*;
 use crate::config::{CardSize, UpdateChannel};
 use crate::themes::{self, THEMES, Theme};
@@ -12,10 +8,8 @@ pub struct SettingsUi {
     confirm_reset: bool,
     update_rx: Option<Receiver<Result<Option<Release>, String>>>,
     update_result: Option<Result<Option<Release>, String>>,
-    /// The running check was started automatically (announce what it finds).
     update_auto: bool,
     autostart_err: Option<String>,
-    /// Scale being dragged (applied on release so the UI doesn't jump).
     pending_scale: Option<f32>,
 }
 
@@ -38,7 +32,6 @@ fn autostart_file() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("autostart").join(format!("{}.desktop", hotkeys::APP_ID))
 }
 
-/// Create or remove ~/.config/autostart/… so MimiClip starts at login.
 pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
     let path = autostart_file();
     if !on {
@@ -81,7 +74,6 @@ impl App {
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
         let before = self.cfg.clone();
         ui.horizontal_top(|ui| {
-            // --- page list
             ui.vertical(|ui| {
                 ui.set_width(200.0);
                 ui.label(RichText::new("Settings").font(font_bold(26.0)));
@@ -119,7 +111,6 @@ impl App {
                 }
             });
             ui.add_space(18.0);
-            // --- page
             ui.vertical(|ui| {
                 let title = PAGES.iter().find(|(p, ..)| *p == self.settings_page).map_or("", |(_, l, _)| *l);
                 ui.add_space(6.0);
@@ -152,8 +143,6 @@ impl App {
             self.cfg.save();
         }
     }
-
-    // -----------------------------------------------------------------------
 
     fn page_general(&mut self, ui: &mut egui::Ui) {
         card(ui, "Startup", |ui| {
@@ -246,8 +235,6 @@ impl App {
             ui.checkbox(&mut self.cfg.confirm_trash, "Ask before moving clips to the trash");
         });
     }
-
-    // -----------------------------------------------------------------------
 
     fn page_appearance(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -416,8 +403,6 @@ impl App {
         });
     }
 
-    // -----------------------------------------------------------------------
-
     fn page_export(&mut self, ui: &mut egui::Ui) {
         card(ui, "Defaults for new edits", |ui| {
             egui::Grid::new("exp").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
@@ -478,8 +463,6 @@ impl App {
             ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");
         });
     }
-
-    // -----------------------------------------------------------------------
 
     fn page_cleanup(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
@@ -554,7 +537,7 @@ impl App {
         let mut n = 0;
         for p in &list {
             if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
-                continue; // don't pull the clip out from under the editor
+                continue;
             }
             if self.lib.trash(p).is_ok() {
                 n += 1;
@@ -565,16 +548,11 @@ impl App {
         }
     }
 
-    // -----------------------------------------------------------------------
-
-    /// Collect a finished update check (called every frame from `poll`).
-    /// A new version found by the automatic check is announced right away,
-    /// not just on the Updates page.
     pub(super) fn poll_update_check(&mut self) {
         let Some(Ok(r)) = self.settings_ui.update_rx.as_ref().map(Receiver::try_recv) else { return };
         self.settings_ui.update_rx = None;
         if r.is_ok() {
-            self.cfg.last_update_check = Some(chrono::Utc::now().timestamp());
+            self.cfg.last_update_check = Some(jiff::Timestamp::now().as_second());
             self.cfg.save();
         }
         if let Ok(Some(rel)) = &r
@@ -589,7 +567,6 @@ impl App {
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui) {
-        let feed = updates::RELEASES_REPO.is_some();
         card(ui, "This version", |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("MimiClip {}", updates::CURRENT)).font(font_bold(18.0)));
@@ -637,15 +614,9 @@ impl App {
                 (None, Some(Err(e))) => {
                     ui.label(RichText::new(format!("Couldn't check: {e}")).color(RED()));
                 }
-                (None, None) if !feed => {
-                    ui.label(RichText::new("Update checks will switch on once MimiClip has a public release page.").color(DIM()));
-                }
                 (None, None) => {
-                    let when = self
-                        .cfg
-                        .last_update_check
-                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                        .map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %H:%M").to_string());
+                    let when =
+                        self.cfg.last_update_check.and_then(|t| jiff::Timestamp::from_second(t).ok()).map(crate::library::display_time);
                     ui.label(
                         RichText::new(match when {
                             Some(w) => format!("Last checked {w}"),
@@ -656,20 +627,18 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            if ui.add_enabled(feed && self.settings_ui.update_rx.is_none(), egui::Button::new("Check for updates")).clicked() {
+            if ui.add_enabled(self.settings_ui.update_rx.is_none(), egui::Button::new("Check for updates")).clicked() {
                 self.start_update_check(ui.ctx());
             }
         });
         card(ui, "Update settings", |ui| {
-            ui.add_enabled_ui(feed, |ui| {
-                ui.checkbox(&mut self.cfg.update_check, "Check for updates when MimiClip starts (at most once a day)");
-                ui.horizontal(|ui| {
-                    ui.label("Channel");
-                    ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Stable, "Stable");
-                    ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Beta, "Beta (early builds)");
-                });
+            ui.checkbox(&mut self.cfg.update_check, "Check for updates when MimiClip starts (at most once a day)");
+            ui.horizontal(|ui| {
+                ui.label("Channel");
+                ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Stable, "Stable");
+                ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Beta, "Beta (early builds)");
             });
-            hint(ui, "MimiClip only tells you about new versions. It never downloads or installs anything by itself.");
+            hint(ui, "Checks contact GitHub using curl. MimiClip never installs updates automatically.");
         });
         card(ui, "What's new", |ui| {
             for (ver, items) in updates::CHANGELOG {
@@ -686,7 +655,7 @@ impl App {
     }
 
     pub(super) fn start_update_check(&mut self, ctx: &egui::Context) {
-        if updates::RELEASES_REPO.is_none() || self.settings_ui.update_rx.is_some() {
+        if self.settings_ui.update_rx.is_some() {
             return;
         }
         let (tx, rx) = channel();
@@ -701,16 +670,13 @@ impl App {
         self.settings_ui.update_auto = false;
     }
 
-    /// Daily background check at startup, if switched on.
     pub(super) fn maybe_auto_update_check(&mut self, ctx: &egui::Context) {
-        let due = self.cfg.last_update_check.is_none_or(|t| chrono::Utc::now().timestamp() - t > 86400);
+        let due = self.cfg.last_update_check.is_none_or(|t| jiff::Timestamp::now().as_second() - t > 86400);
         if self.cfg.update_check && due {
             self.start_update_check(ctx);
             self.settings_ui.update_auto = true;
         }
     }
-
-    // -----------------------------------------------------------------------
 
     fn page_advanced(&mut self, ui: &mut egui::Ui) {
         card(ui, "Troubleshooting", |ui| {
@@ -813,11 +779,8 @@ fn pick_image() -> Option<PathBuf> {
         .pick_file()
 }
 
-/// A short "shutter" sound for saved clips, if the system has one.
-/// MimiClip's own "clip saved" sound (made by Mimi).
 const CLIP_SOUND: &[u8] = include_bytes!("../../assets/sounds/clip-saved.wav");
 
-/// The built-in sound as a file players can open (written to the cache once).
 fn builtin_sound() -> Option<PathBuf> {
     let p = config::cache_dir().join("clip-saved.wav");
     if std::fs::metadata(&p).is_ok_and(|m| m.len() == CLIP_SOUND.len() as u64) {
@@ -830,8 +793,6 @@ fn builtin_sound() -> Option<PathBuf> {
     Some(p)
 }
 
-/// Play the "clip saved" sound: your own file if you picked one, else
-/// MimiClip's (or, failing that, the desktop's).
 pub fn play_save_sound(cfg: &Config) {
     const SOUNDS: [&str; 4] = [
         "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
@@ -854,7 +815,6 @@ pub fn play_save_sound(cfg: &Config) {
     crate::process::spawn_detached(std::process::Command::new("canberra-gtk-play").args(["-i", "camera-shutter"]));
 }
 
-/// Mini preview of a theme for the gallery.
 fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Response {
     let h = 128.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
@@ -864,7 +824,6 @@ fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Res
     let cr = CornerRadius::same(R_MD);
     p.rect_filled(rect, cr, if resp.hovered() { BG2() } else { BG1() });
     p.rect_filled(prev, CornerRadius { nw: R_MD, ne: R_MD, sw: 0, se: 0 }, pal.bg0);
-    // fake sidebar
     p.rect_filled(Rect::from_min_size(prev.min, Vec2::new(40.0, prev.height())), CornerRadius { nw: R_MD, ..Default::default() }, pal.bg1);
     for i in 0..3 {
         let y = prev.top() + 22.0 + i as f32 * 14.0;
@@ -874,7 +833,6 @@ fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Res
             if i == 0 { pal.accent } else { pal.bg3 },
         );
     }
-    // avatar (+ ears)
     let av = Pos2::new(prev.left() + 20.0, prev.top() + 11.0);
     p.circle_filled(av, 5.0, pal.hi);
     if t.ears {
@@ -886,7 +844,6 @@ fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Res
             ));
         }
     }
-    // decorations sample
     let content = Rect::from_min_max(Pos2::new(prev.left() + 40.0, prev.top()), prev.max);
     let pc = ui.painter_at(content);
     for (i, d) in t.deco.iter().filter(|d| !matches!(d, themes::Deco::Stripes | themes::Deco::Grid)).take(3).enumerate() {
@@ -921,21 +878,18 @@ fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Res
             );
         }
     }
-    // a "button" and a size label in the theme's accents
     p.rect_filled(
         Rect::from_min_size(Pos2::new(prev.right() - 52.0, prev.top() + 12.0), Vec2::new(40.0, 12.0)),
         CornerRadius::same(4),
         pal.accent,
     );
     p.text(Pos2::new(prev.right() - 12.0, prev.top() + 32.0), egui::Align2::RIGHT_TOP, "4.2 MB", mono(9.5), pal.accent2);
-    // flag stripe along the top
     let n = t.flag.len();
     let fw = prev.width() / n as f32;
     for (i, c) in t.flag.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(prev.left() + fw * i as f32, prev.top()), Vec2::new(fw + 0.5, 4.0));
         p.rect_filled(r, 0.0, *c);
     }
-    // label
     p.text(
         Pos2::new(rect.left() + 10.0, prev.bottom() + 8.0),
         egui::Align2::LEFT_TOP,

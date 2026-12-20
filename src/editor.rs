@@ -1,6 +1,3 @@
-//! The clip editor: preview player, trim / split timeline, per-track audio
-//! mixer (Game / Chat / Mic / Music), and the exporter panel.
-
 use crate::config::Config;
 use crate::dnd::DragOut;
 use crate::encoders::{self, Api, Codec, Encoder};
@@ -34,17 +31,13 @@ pub struct EditorOut {
 
 pub struct Editor {
     pub clip: Clip,
-    /// Waveforms and dropped frames for the timeline, once worked out.
     analysis: Arc<Mutex<Option<Arc<media::Analysis>>>>,
     probe: Probe,
     segments: Vec<(f64, f64, crate::media::Speed)>,
     selected: Option<usize>,
     playhead: f64,
     player: Option<Player>,
-    /// The next kept section, started just before a cut so it joins on
-    /// without a pause.
     next_player: Option<Player>,
-    /// The section that just ended, kept a moment so its last sound plays out.
     retiring: Option<(Player, std::time::Instant)>,
     frame_tex: Option<TextureHandle>,
     worker: FrameWorker,
@@ -61,16 +54,11 @@ pub struct Editor {
     custom_mb: f64,
     job: Option<Job>,
     result: Option<Result<(PathBuf, u64), String>>,
-    /// Throw-away render used for dragging the edit into another app.
     share: Option<Share>,
-    /// The user started dragging before the render was ready.
     share_pending_drag: bool,
-    /// Drag-out works in this session (set by the share chip each frame).
     dnd_ok: bool,
 }
 
-/// A drag-out render: lives in `<clips>/.share/`, never in the library, and
-/// is cleaned up a day later.
 struct Share {
     key: String,
     job: Option<Job>,
@@ -80,27 +68,61 @@ struct Share {
 
 pub const SHARE_DIR: &str = ".share";
 
-/// Startup housekeeping: remove drag-out renders older than a day (the
-/// receiving app has long since copied or uploaded them) and exports left
-/// unfinished by a crash.
 pub fn clean_temp_files(clips_dir: &Path) {
     let day = std::time::Duration::from_secs(24 * 3600);
-    if let Ok(rd) = std::fs::read_dir(clips_dir.join(SHARE_DIR)) {
+    let share = clips_dir.join(SHARE_DIR);
+    if !share.is_symlink()
+        && let Ok(rd) = std::fs::read_dir(share)
+    {
         for e in rd.flatten() {
+            let name = e.file_name();
+            if !e.file_type().is_ok_and(|t| t.is_dir()) || name.len() != 16 || !name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
+                continue;
+            }
             let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
+            clean_renders(&e.path(), old);
             if old {
-                let _ = std::fs::remove_dir_all(e.path());
-            } else if let Ok(files) = std::fs::read_dir(e.path()) {
-                files.flatten().map(|f| f.path()).filter(|p| export::is_partial(p)).for_each(|p| drop(std::fs::remove_file(p)));
+                let _ = std::fs::remove_dir(e.path());
             }
         }
     }
-    if let Ok(rd) = std::fs::read_dir(clips_dir.join(crate::library::EXPORTS_DIR)) {
-        rd.flatten().map(|f| f.path()).filter(|p| export::is_partial(p)).for_each(|p| drop(std::fs::remove_file(p)));
+    clean_renders(&clips_dir.join(crate::library::EXPORTS_DIR), false);
+}
+
+fn clean_renders(dir: &Path, expired: bool) {
+    if !dir.is_symlink()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && (export::is_partial(&p) || (expired && p.extension().is_some_and(|ext| ext == "mp4")))
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
 }
 
-/// Preset names, in the order the export panel lists them (for Settings).
+#[test]
+fn housekeeping_preserves_unrelated_folders_and_symlinks() {
+    let root = std::env::temp_dir().join(format!("mimiclip-housekeeping-{}", std::process::id()));
+    let share = root.join(SHARE_DIR);
+    let unrelated = share.join("personal");
+    let outside = root.join("outside");
+    let render = share.join("0123456789abcdef");
+    for dir in [&unrelated, &outside, &render] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(".mimiclip-1-0.partial.mp4"), b"test").unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, share.join("fedcba9876543210")).unwrap();
+    clean_temp_files(&root);
+    assert!(unrelated.join(".mimiclip-1-0.partial.mp4").exists());
+    assert!(outside.join(".mimiclip-1-0.partial.mp4").exists());
+    assert!(!render.join(".mimiclip-1-0.partial.mp4").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 pub fn preset_names() -> Vec<&'static str> {
     presets(25.0).into_iter().map(|(n, _, _)| n).collect()
 }
@@ -124,7 +146,6 @@ impl Editor {
         let worker = FrameWorker::new(ctx.clone());
         worker.request(&clip.path, 0.0, PREVIEW_W, probe.width, probe.height);
 
-        // Timeline thumbnail strip, generated in the background.
         let strip: Arc<Mutex<Vec<Option<RgbaFrame>>>> = Arc::new(Mutex::new((0..STRIP_N).map(|_| None).collect()));
         {
             let (s, path, p, c) = (strip.clone(), clip.path.clone(), probe.clone(), ctx.clone());
@@ -138,7 +159,6 @@ impl Editor {
                 }
             });
         }
-        // Waveforms and dropped-frame stretches, also in the background.
         let analysis: Arc<Mutex<Option<Arc<media::Analysis>>>> = Arc::new(Mutex::new(None));
         {
             let (a, path, p, c) = (analysis.clone(), clip.path.clone(), probe.clone(), ctx.clone());
@@ -156,7 +176,7 @@ impl Editor {
             .export_name_template
             .replace("{title}", &title)
             .replace("{game}", clip.game())
-            .replace("{date}", &chrono::Local::now().format("%Y-%m-%d").to_string());
+            .replace("{date}", &jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string());
         let name = if name.trim().is_empty() { format!("{title} (edit)") } else { name };
         Editor {
             segments: vec![(0.0, probe.duration, crate::media::Speed::Normal)],
@@ -198,7 +218,6 @@ impl Editor {
         }
     }
 
-    /// Dev hook for screenshots: show a trimmed, split clip with a mix.
     pub fn dev_demo(&mut self) {
         let d = self.dur();
         self.segments = vec![(d * 0.08, d * 0.45, media::Speed::Normal), (d * 0.55, d * 0.9, media::Speed::Normal)];
@@ -235,7 +254,6 @@ impl Editor {
 
     fn play_from(&mut self, t: f64) {
         self.player = None;
-        // Jump into the next kept segment.
         let (t, end) = match self.segments.iter().find(|(_, b, _)| t < *b - 0.05) {
             Some((a, b, _)) => (t.max(*a), *b),
             None => match self.segments.first() {
@@ -312,7 +330,6 @@ impl Editor {
     }
 
     fn update_frames(&mut self, ctx: &egui::Context) {
-        // Playback frames
         let mut next_seg: Option<f64> = None;
         let mut stop = false;
         let frame = self.player.as_ref().and_then(super::media::Player::take_frame);
@@ -330,8 +347,6 @@ impl Editor {
         if let Some(p) = &self.player {
             let cur_end = self.segments.iter().find(|(a, b, _)| p.start_pos >= *a - 0.01 && p.start_pos < *b).map(|s| s.1);
             let next = cur_end.and_then(|e| self.segments.iter().find(|(a, _, _)| *a >= e - 0.01).copied());
-            // Nearing a cut: start the next section so it's decoded and
-            // ready to take over on the exact frame the current one ends.
             if self.next_player.is_none()
                 && let (Some(e), Some((na, nb, _))) = (cur_end, next)
                 && let Some(at) = p.wall_time_of(e)
@@ -364,7 +379,6 @@ impl Editor {
             }
         }
 
-        // Scrub frames
         if !self.is_playing() && (self.playhead - self.shown_t).abs() > 0.02 {
             self.worker.request(&self.clip.path, self.playhead, PREVIEW_W, self.probe.width, self.probe.height);
             self.shown_t = self.playhead;
@@ -376,7 +390,6 @@ impl Editor {
             self.set_frame(ctx, f);
         }
 
-        // Strip
         let mut s = self.strip.lock().unwrap();
         for (i, slot) in s.iter_mut().enumerate() {
             if let Some(f) = slot.take() {
@@ -394,15 +407,12 @@ impl Editor {
         }
     }
 
-    // -----------------------------------------------------------------------
-
     pub fn ui(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &mut Config, dnd: Option<&mut DragOut>) -> EditorOut {
         let mut out = EditorOut::default();
         let ctx = ui.ctx().clone();
         self.update_frames(&ctx);
         self.poll_job(&mut out);
 
-        // Shortcuts (when no text box has focus)
         if !ctx.egui_wants_keyboard_input() {
             let (space, s, del, left, right, shift, home, end) = ctx.input(|i| {
                 (
@@ -470,8 +480,6 @@ impl Editor {
             let aspect = self.probe.width as f32 / self.probe.height.max(1) as f32;
             let (vw, vh) = if pw / ph > aspect { (ph * aspect, ph) } else { (pw, pw / aspect) };
             let (area, resp) = ui.allocate_exact_size(Vec2::new(pw, vh), Sense::click_and_drag());
-            // Dragging the preview itself shares the edit (picked up by the
-            // share chip next frame, while the button is still held).
             if self.settings.crop.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
                 self.share_pending_drag = true;
             }
@@ -593,7 +601,6 @@ impl Editor {
         let t_of = |x: f32| (((x - rect.left()) / rect.width()) as f64 * dur).clamp(0.0, dur);
         let p = ui.painter_at(rect.expand(10.0));
 
-        // Thumbnail strip
         p.rect_filled(rect, CornerRadius::same(R_MD), BG2());
         let sw = rect.width() / STRIP_N as f32;
         for (i, t) in self.strip_tex.iter().enumerate() {
@@ -617,7 +624,6 @@ impl Editor {
         }
 
         let analysis = self.analysis.lock().unwrap().clone();
-        // Waveform of the mix (at the mixer's volumes) along the bottom.
         if let Some(a) = &analysis
             && a.peaks.iter().any(|p| !p.is_empty())
         {
@@ -636,7 +642,6 @@ impl Editor {
                     .map(|(pk, g)| pk.get(b0..b1).map_or(0.0, |s| s.iter().cloned().fold(0.0, f32::max)) * g)
                     .sum::<f32>()
                     .min(1.0);
-                // Square root so quiet sounds still show.
                 let hgt = level.sqrt() * (band - 4.0);
                 if hgt >= 0.5 {
                     let x = rect.left() + c as f32 * 2.0 + 1.0;
@@ -648,7 +653,6 @@ impl Editor {
             }
         }
 
-        // Cut-away regions
         let mut gaps = vec![];
         let mut cur = 0.0;
         for (a, b, _) in &self.segments {
@@ -663,7 +667,6 @@ impl Editor {
         for (a, b) in gaps {
             let r = Rect::from_x_y_ranges(x_of(a)..=x_of(b), rect.y_range());
             p.rect_filled(r, 0.0, Color32::from_black_alpha(200));
-            // hatch
             let mut x = r.left() - h;
             while x < r.right() {
                 let a = Pos2::new(x.max(r.left()), r.bottom() - (x.max(r.left()) - x));
@@ -674,7 +677,6 @@ impl Editor {
             }
         }
 
-        // Segments + handles
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let mut near_handle = None;
         for (i, (a, b, speed)) in self.segments.iter().enumerate() {
@@ -713,8 +715,6 @@ impl Editor {
             }
         }
 
-        // Playhead
-        // Where the recording dropped frames: a red line along the top.
         if let Some(a) = &analysis {
             let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.expand2(Vec2::new(0.0, 6.0)).contains(*p));
             for d in &a.drops {
@@ -735,7 +735,6 @@ impl Editor {
             }
         }
 
-        // Marks from the "mark this moment" hotkey.
         for m in &self.clip.meta.marks {
             let t = dur - m;
             if !(0.0..=dur).contains(&t) {
@@ -768,7 +767,6 @@ impl Editor {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        // Interaction
         if resp.drag_started() {
             self.drag = Some(match near_handle {
                 Some((seg, start)) => {
@@ -815,7 +813,6 @@ impl Editor {
             self.seek(t);
         }
 
-        // Ruler
         let ruler = ui.allocate_exact_size(Vec2::new(rect.width(), 16.0), Sense::hover()).0;
         let steps = 8;
         for i in 0..=steps {
@@ -914,7 +911,6 @@ impl Editor {
                 ui.add_space(2.0);
             }
         });
-        // Volume and mute changes reach the playing sound live.
         let gains = self.gains();
         for p in self.player.iter().chain(&self.next_player) {
             p.set_volumes(&gains);
@@ -1203,7 +1199,6 @@ impl Editor {
         let _ = out;
     }
 
-    /// Nothing cut, no volume changes: the original file can be dragged as is.
     fn untouched(&self) -> bool {
         let d = self.dur();
         self.segments.len() == 1
@@ -1212,9 +1207,6 @@ impl Editor {
             && self.gains().iter().all(|g| (*g - 1.0).abs() < 1e-3)
     }
 
-    /// "Drag to share": render the current edit to a throw-away file (on
-    /// hover, so it's usually ready by the time you drag), then drag it into
-    /// Discord, a browser, a folder… without adding it to the library.
     fn share_chip(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &Config, out: &mut EditorOut, dnd: Option<&mut DragOut>) {
         let plan = &self.plan_for(self.settings.preset, self.settings.codec.efficiency());
         let (main, fallback) = self.resolve_encoders(encoders);
@@ -1231,7 +1223,6 @@ impl Editor {
             main.as_ref().map(super::encoders::Encoder::key)
         );
 
-        // Edits changed since the last render: drop it.
         if self.share.as_ref().is_some_and(|s| s.key != key)
             && let Some(j) = self.share.take().and_then(|s| s.job)
         {
@@ -1260,7 +1251,7 @@ impl Editor {
                 std::hash::Hash::hash(&key, &mut h);
                 let dir = cfg.clips_dir.join(SHARE_DIR).join(format!("{:016x}", std::hash::Hasher::finish(&h)));
                 let _ = std::fs::create_dir_all(&dir);
-                let outp = dir.join(format!("{}.mp4", crate::game::sanitize(&self.settings.name)));
+                let outp = crate::library::unique_path(&dir, &crate::game::sanitize(&self.settings.name), "mp4");
                 let job = export::start(
                     export::JobInput {
                         src: self.clip.path.clone(),
@@ -1279,7 +1270,7 @@ impl Editor {
             }
         }
         if resp.clicked() && self.share.as_ref().is_some_and(|s| s.error.is_some()) {
-            self.share = None; // retry on next hover
+            self.share = None;
         }
 
         let ready = self.share.as_ref().and_then(|s| s.ready.clone());
@@ -1287,8 +1278,6 @@ impl Editor {
         let error = self.share.as_ref().and_then(|s| s.error.clone());
         let dragging = dnd.as_ref().is_some_and(|d| d.active());
 
-        // Start the OS drag: right away if the file is ready, or as soon as it
-        // is while the button is still held.
         if resp.drag_started() {
             self.share_pending_drag = true;
         }
@@ -1307,7 +1296,6 @@ impl Editor {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        // --- paint
         let p = ui.painter();
         let hot = resp.hovered() || dragging || self.share_pending_drag;
         p.rect_filled(rect, CornerRadius::same(R_MD), if hot && supported { BG3() } else { BG2() });

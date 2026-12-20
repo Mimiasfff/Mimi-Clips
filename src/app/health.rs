@@ -1,36 +1,21 @@
-//! Keeping recording healthy: free disk space checks and restarting the
-//! recorder when it crashes.
-
 use super::*;
 use std::path::Path;
 
-/// Below this much free space the library shows a warning and a
-/// notification goes out once.
 pub const LOW_SPACE: u64 = 5_000_000_000;
-/// Extra room left free on top of what a save needs.
 const SAVE_MARGIN: u64 = 300_000_000;
-/// The recorder is restarted after a crash at most this many times in
-/// `CRASH_WINDOW`; after that it stays off until started by hand.
 const MAX_RESTARTS: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub struct Health {
-    /// (free, total) bytes on the clips drive, refreshed every 20 s.
     pub disk: Option<(u64, u64)>,
     checked: Option<Instant>,
-    /// The low-space notification went out (reset once space is back).
     warned: bool,
-    /// The library banner was dismissed this session.
     pub banner_hidden: bool,
-    /// Recent recorder crashes, for the restart limit.
     crashes: Vec<Instant>,
-    /// When to restart the recorder after a crash.
     restart_at: Option<Instant>,
 }
 
-/// Free and total bytes on the drive holding `path` (or its nearest
-/// existing parent).
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let mut p = path;
@@ -46,7 +31,6 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     Some((st.f_bavail as u64 * frsize, st.f_blocks as u64 * frsize))
 }
 
-/// How long to wait before restart number `n` (1-based): 2 s, 5 s, 10 s.
 pub fn restart_delay(n: usize) -> Duration {
     Duration::from_secs(match n {
         0 | 1 => 2,
@@ -56,8 +40,6 @@ pub fn restart_delay(n: usize) -> Duration {
 }
 
 impl App {
-    /// Bytes a replay save will roughly take: the buffer length at the
-    /// bitrate of recent clips (or 25 Mbps before there are any).
     pub(super) fn save_estimate(&self, secs: u32) -> u64 {
         let recent: Vec<u64> = self
             .lib
@@ -72,7 +54,6 @@ impl App {
         bps / 8 * secs as u64
     }
 
-    /// Re-check free space now (after saves and exports) or every 20 s.
     pub(super) fn refresh_disk(&mut self, now: bool) {
         if !now && self.health.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
             return;
@@ -92,7 +73,6 @@ impl App {
         } else if free > LOW_SPACE + 1_000_000_000 {
             self.health.warned = false;
         }
-        // A buffer kept on disk would fill the drive to the brim.
         if !self.cfg.replay_in_ram && free < 1_000_000_000 && self.rec.is_running() {
             self.rec.stop();
             self.toast("Replay buffer stopped: the drive is full", RED());
@@ -106,8 +86,6 @@ impl App {
         }
     }
 
-    /// Room for a file of about `bytes`? If not, says so (toast and, while
-    /// MimiClip is in the background, a notification) and returns false.
     pub(super) fn has_room_for(&mut self, bytes: u64, what: &str) -> bool {
         self.refresh_disk(true);
         let Some((free, _)) = self.health.disk else { return true };
@@ -122,8 +100,6 @@ impl App {
         false
     }
 
-    /// The recorder stopped on its own: restart it after a short wait,
-    /// unless it keeps crashing.
     pub(super) fn recorder_crashed(&mut self, ctx: &egui::Context, why: &str) {
         let now = Instant::now();
         self.health.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
@@ -147,7 +123,6 @@ impl App {
         ctx.request_repaint_after(wait);
     }
 
-    /// Restart a crashed recorder when its time comes (call every frame).
     pub(super) fn poll_restart(&mut self, ctx: &egui::Context) {
         let Some(at) = self.health.restart_at else { return };
         if self.rec.is_running() {
@@ -167,10 +142,6 @@ impl App {
         }
     }
 
-    /// Tell the user something happened while they may be in a game: the
-    /// in-game popup if it's on and the window isn't in front, else a
-    /// desktop notification (if those are on). `brief` notifications expire
-    /// quickly and replace each other.
     pub(super) fn announce(&self, title: &str, body: &str, brief: bool) {
         if self.cfg.ingame_popup && !self.window_focused && crate::overlay::show(title, body) {
             return;
@@ -185,13 +156,11 @@ impl App {
         }
     }
 
-    /// The user started or stopped the buffer themselves: forget crashes.
     pub(super) fn reset_crashes(&mut self) {
         self.health.crashes.clear();
         self.health.restart_at = None;
     }
 
-    /// "Drive almost full" strip above the library.
     pub(super) fn low_space_banner(&mut self, ui: &mut egui::Ui) {
         let Some((free, _)) = self.health.disk else { return };
         if free >= LOW_SPACE || self.health.banner_hidden {
@@ -227,7 +196,6 @@ impl App {
         ui.add_space(12.0);
     }
 
-    /// Free-space line for Settings › Clips & storage.
     pub(super) fn disk_line(&mut self, ui: &mut egui::Ui) {
         self.refresh_disk(false);
         let Some((free, total)) = self.health.disk else { return };

@@ -1,0 +1,43 @@
+name: Bug report
+description: Something went wrong with recording, editing, sharing or installation.
+body:
+  - type: markdown
+    attributes:
+      value: Please remove usernames, personal paths, messages and private recordings from anything you share.
+  - type: input
+    id: version
+    attributes:
+      label: MimiClip version or commit
+      description: Run mimiclip --version or check Settings → About.
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: Linux setup
+      description: Include the distribution, desktop, Wayland or X11, GPU, driver and recording engine. Add FFmpeg and GPU Screen Recorder versions if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open…
+        2. Choose…
+        3. Press…
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behaviour
+      description: Include the exact error if one appeared. Does it happen every time?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log excerpt
+      description: Paste only the lines needed to explain the problem.
+      render: text

@@ -65,7 +65,6 @@ struct Brand {
     kitty: TextureHandle,
     angel: TextureHandle,
     banner: TextureHandle,
-    /// Mimi's profile picture (welcome tour).
     profile: TextureHandle,
 }
 
@@ -96,74 +95,48 @@ pub struct App {
     portal: Arc<Mutex<PortalState>>,
     toasts: Vec<Toast>,
     rename: Option<(PathBuf, String)>,
-    /// Clips waiting for "Move to trash?" confirmation.
     confirm_trash: Option<Vec<PathBuf>>,
-    /// Whether Screenshots (not Clips) was the last home section opened:
-    /// the sidebar's folders and games count that section.
     last_shots: bool,
-    /// The screenshot shown full size, and the list it's browsed in.
     hover: Option<HoverPreview>,
     viewer: Option<screenshot::Viewer>,
-    /// Clips picked with Ctrl / Shift + click or Select all.
     selected: HashSet<PathBuf>,
-    /// Where a Shift + click range starts.
     sel_anchor: Option<PathBuf>,
     settings_page: SettingsPage,
     app_audio: Vec<String>,
     quitting: bool,
     icon_path: PathBuf,
-    /// The replay buffer has been auto-started (once encoder detection is done).
     buffer_autostarted: bool,
-    /// Dev hook: MIMICLIP_SCREENSHOT=out.png [MIMICLIP_VIEW=editor|settings:audio …]
     dev_shot: Option<(PathBuf, bool, Arc<std::sync::atomic::AtomicBool>)>,
     dev_view: Option<String>,
     card_h: f32,
-    /// Drag clips out into other apps (created on the first frame, when the
-    /// window handle exists).
     dnd: Option<DragOut>,
-    /// The user's own header / background pictures (path they came from).
     hero_tex: Option<(PathBuf, Option<TextureHandle>)>,
     bg_tex: Option<(PathBuf, Option<TextureHandle>)>,
-    /// Started with --background (e.g. at login): minimize after the first frame.
     start_hidden: bool,
-    /// A just-saved clip to open in the editor once the library has probed it.
     pending_open: Option<PathBuf>,
-    /// One-off startup jobs (auto-cleanup, update check) done?
     startup_jobs_done: bool,
     created: Instant,
     settings_ui: settings::SettingsUi,
-    /// Disk space and recorder crash tracking.
     health: health::Health,
-    /// The window is in front (then the in-game popup isn't needed).
     window_focused: bool,
-    /// For background jobs that need to wake the UI.
     ctx: egui::Context,
-    /// "Make a Discord copy" encodes in progress.
     discord_jobs: Vec<share::DiscordJob>,
-    /// Moments marked with the "mark" hotkey, still inside the buffer.
     marks: Vec<Instant>,
-    /// The last save request: when, and how many seconds it asked for.
     save_req: Option<(Instant, u32)>,
-    /// Live usage readout (Settings › Recording).
     meter: crate::gpu::Meter,
-    /// Finished screenshots (path or error), from the capture thread.
     shot_tx: std::sync::mpsc::Sender<Result<(PathBuf, String), String>>,
     shot_rx: Receiver<Result<(PathBuf, String), String>>,
-    /// Spots the running game while the buffer is on.
     games: crate::game::Watch,
     game_icons: HashMap<String, Option<TextureHandle>>,
     icon_gen: u64,
     icon_retry: Option<Instant>,
     folder_filter: Option<String>,
     edit: Option<games::Edit>,
-    /// The welcome tour, while it's on screen.
     welcome: Option<welcome::Welcome>,
 }
 
-/// Set by `main` for `mimiclip --background`.
 pub static START_IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Load a user picture, downscaled so a 6K wallpaper doesn't eat VRAM.
 fn load_user_image(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
     let img = image::open(path).ok()?;
     let img = if img.width().max(img.height()) > 2560 { img.resize(2560, 2560, image::imageops::FilterType::Triangle) } else { img };
@@ -172,7 +145,6 @@ fn load_user_image(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
     Some(ctx.load_texture(format!("user:{}", path.display()), ci, egui::TextureOptions::LINEAR))
 }
 
-/// Paint `tex` to fill `rect` (cropping, never stretching).
 fn paint_cover(p: &egui::Painter, tex: &TextureHandle, rect: Rect, tint: Color32) {
     let ts = tex.resolution_vec2();
     let scale = (rect.width() / ts.x).max(rect.height() / ts.y);
@@ -202,7 +174,7 @@ impl App {
         let (shot_tx, shot_rx) = channel();
         games.set_custom(&cfg.custom_games);
         if let Ok(t) = std::env::var("MIMICLIP_THEME") {
-            cfg.theme = t; // dev hook for screenshots
+            cfg.theme = t;
         }
         crate::themes::set(&ctx, &cfg.theme, cfg.accent_override, cfg.accent2_override);
         ctx.set_zoom_factor(cfg.ui_scale.clamp(0.6, 2.0));
@@ -215,7 +187,6 @@ impl App {
             profile: load_texture(&ctx, "profile", PROFILE_JPG),
         };
 
-        // Probe encoders and gpu-screen-recorder off the UI thread.
         let (etx, erx) = channel();
         let c2 = ctx.clone();
         std::thread::spawn(move || {
@@ -233,7 +204,6 @@ impl App {
         hotkeys::listen(ctx_tx.clone(), ctx.clone());
         let portal = hotkeys::register_portal(ctx_tx, ctx.clone());
 
-        // notify-send wants an icon on disk.
         let icon_path = config::cache_dir().join("mimiclip.png");
         if !icon_path.exists() {
             let _ = std::fs::create_dir_all(config::cache_dir());
@@ -304,7 +274,6 @@ impl App {
             icon_retry: None,
             folder_filter: None,
             edit: None,
-            // First launch: show the tour (not during scripted screenshots).
             welcome: show_welcome.then(|| welcome::Welcome::new(0.0)),
             pending_open: None,
             startup_jobs_done: false,
@@ -312,7 +281,6 @@ impl App {
         }
     }
 
-    /// Start dragging files out of the window into another app.
     fn drag_out(&mut self, files: &[PathBuf], thumb: Option<PathBuf>) {
         let Some(d) = &mut self.dnd else { return };
         let icon = thumb.as_deref().and_then(dnd::drag_icon);
@@ -321,16 +289,12 @@ impl App {
         }
     }
 
-    /// Stop recording and release everything that outlives the window.
     fn shutdown(&mut self) {
         self.rec.stop_and_wait();
         self.cfg.save();
         let _ = std::fs::remove_file(hotkeys::socket_path());
     }
 
-    /// Quit for real (sidebar Quit, `mimiclip quit`, the launcher's Quit
-    /// action). A hidden window may never get to process a close request,
-    /// so after asking nicely we finish the job ourselves.
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -377,7 +341,6 @@ impl App {
         }
     }
 
-    /// Save the whole buffer, or only the last `secs` seconds.
     fn save_clip(&mut self, secs: Option<u32>) {
         if !self.rec.is_running() {
             self.toast("Start the replay buffer first", PINK());
@@ -394,8 +357,6 @@ impl App {
         }
     }
 
-    /// Bookmark this moment; it shows up on the timeline of clips saved
-    /// while it is still in the buffer.
     fn mark_moment(&mut self) {
         if !self.rec.is_running() {
             self.toast("Start the replay buffer first", PINK());
@@ -410,7 +371,7 @@ impl App {
 
     fn on_saved(&mut self, path: PathBuf) {
         if !path.exists() {
-            return; // already handled (stdout and folder watch both report)
+            return;
         }
         self.rec.mark_handled(&path);
         let game = self.games.for_clip();
@@ -418,7 +379,7 @@ impl App {
         let dir = if self.cfg.organize_by_game { self.cfg.clips_dir.join(&clean) } else { self.cfg.clips_dir.clone() };
         let _ = std::fs::create_dir_all(&dir);
         let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H-%M-%S").to_string();
         let dest = crate::library::unique_path(&dir, &format!("{clean} {stamp}"), &ext);
         let moved = std::fs::rename(&path, &dest).is_ok() || (std::fs::copy(&path, &dest).is_ok() && std::fs::remove_file(&path).is_ok());
         let final_path = if moved { dest } else { path };
@@ -459,7 +420,6 @@ impl App {
         }
         self.games.set_active(self.rec.is_running());
         self.games.set_custom(&self.cfg.custom_games);
-        // Startup jobs, once the library has had time to load.
         if !self.startup_jobs_done && self.created.elapsed().as_secs() >= 15 {
             self.startup_jobs_done = true;
             self.run_cleanup();
@@ -490,8 +450,6 @@ impl App {
             self.gsr = info;
             self.gsr_rx = None;
         }
-        // Auto-start once we know what's available.
-        // (gpu-screen-recorder doesn't need the ffmpeg encoder list.)
         let engine_known = match self.cfg.backend {
             Backend::Gsr => self.gsr_rx.is_none(),
             Backend::Ffmpeg => self.enc_rx.is_none(),
@@ -575,8 +533,6 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // The compositor owns the pointer during an OS drag, so egui never
-        // sees the button go up; release it ourselves.
         if self.dnd.as_mut().is_some_and(super::dnd::DragOut::take_release) {
             let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
             raw.events.push(egui::Event::PointerButton {
@@ -589,9 +545,6 @@ impl eframe::App for App {
         }
     }
 
-    /// Runs before every frame *and* while the window is minimized or hidden
-    /// (Wayland compositors stop asking hidden windows to draw), so hotkeys,
-    /// saving and remote commands keep working in the background.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let dnd = self.dnd.get_or_insert_with(|| DragOut::new(frame));
         dnd.pump(ctx);
@@ -605,7 +558,6 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.window_focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
 
-        // Keep running in the background like GG when the window is closed.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background && self.rec.is_running() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -662,7 +614,6 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Scatter the theme's decorations over `rect`, behind the widgets.
     fn decorate(&self, ui: &egui::Ui, rect: Rect, strength: f32, seed: u32) {
         if !self.cfg.decorations {
             return;
@@ -738,7 +689,6 @@ impl App {
     }
 
     fn overlays(&mut self, ctx: &egui::Context) {
-        // Flag ribbon along the top edge of the window.
         let screen = ctx.content_rect();
         if self.cfg.flag_ribbon {
             let ribbon = Rect::from_min_size(screen.min, Vec2::new(screen.width(), 7.0));
@@ -756,8 +706,6 @@ impl App {
         self.draw_toasts(ctx);
         self.dev_hooks(ctx);
 
-        // Cheap housekeeping ticks: watch for a crashed recorder (and the
-        // folder-watch fallback while a save is in flight).
         if self.rec.save_pending() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else if self.rec.is_running() {
@@ -855,14 +803,10 @@ impl App {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sidebar
-
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
 
-        // Logo
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
             if crate::themes::current_theme().ears {
@@ -922,7 +866,6 @@ impl App {
             },
         );
 
-        // Recorder card pinned to the bottom (height measured last frame).
         let footer = 26.0;
         let gap = ui.available_height() - self.card_h - footer;
         if gap > 0.0 {
@@ -957,8 +900,6 @@ impl App {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
                         if running && focused {
-                            // Gentle pulse, ~30 fps and only while the window has
-                            // focus: no redraws while you're gaming.
                             let pulse = (((t * 2.2).sin() + 1.0) / 2.0) as f32;
                             ui.painter().circle_filled(r.center(), 4.0 + pulse * 3.0, PINK().gamma_multiply(0.25));
                             ui.painter().circle_filled(r.center(), 4.0, PINK());
@@ -1028,8 +969,6 @@ impl App {
     }
 }
 
-/// A sidebar entry; `sub` ones sit indented under the one above, joined by a
-/// small branch line.
 fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, enabled: bool, sub: bool, count: Option<usize>) -> bool {
     let full = ui.available_width();
     let indent = if sub { 18.0 } else { 0.0 };
@@ -1096,9 +1035,6 @@ fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool, icon: Opt
     resp.clicked()
 }
 
-// ---------------------------------------------------------------------------
-// Library
-
 impl App {
     fn library_view(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1107,7 +1043,6 @@ impl App {
         self.low_space_banner(ui);
         self.discord_progress(ui);
 
-        // Toolbar
         let shots = self.view == View::Screenshots;
         let mut select_all = false;
         ui.horizontal(|ui| {
@@ -1206,7 +1141,6 @@ impl App {
             Sort::Longest => clips.sort_by(|a, b| b.duration().total_cmp(&a.duration())),
         }
 
-        // Selection: forget clips that are gone; keyboard shortcuts.
         if !self.selected.is_empty() {
             let present: HashSet<&PathBuf> = self.lib.clips.iter().map(|c| &c.path).collect();
             self.selected.retain(|p| present.contains(p));
@@ -1215,7 +1149,6 @@ impl App {
         let (ctrl_a, esc, del) = ctx.input(|i| {
             (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
         });
-        // Ctrl+C arrives as a Copy event, not a key press.
         let ctrl_c = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         let mut copy: Option<Vec<PathBuf>> = None;
         let mut discord: Option<Clip> = None;
@@ -1345,7 +1278,6 @@ impl App {
             self.trash_clips(&[p]);
         }
         if let Some(c) = drag {
-            // Dragging a selected clip takes the whole selection along.
             if self.selected.len() > 1 && self.selected.contains(&c.path) {
                 let paths = self.selected_paths();
                 self.drag_out(&paths, Some(c.thumb_path()));
@@ -1374,8 +1306,6 @@ impl App {
             crate::themes::header_art(&pl, left, theme, &o);
             crate::themes::scatter(&pl, left, theme, &o, 3);
         }
-        // Full banner art (or the user's own picture), uncropped, on the
-        // right, fading into the card.
         let tex = match &self.hero_tex {
             Some((_, Some(t))) => t,
             _ => &self.brand.banner,
@@ -1529,8 +1459,6 @@ enum CardAction {
     ChangeGame,
 }
 
-/// `selected` is `Some` while picking clips (Ctrl / Shift held, or some
-/// already selected): whether this one is picked.
 fn clip_card(
     ui: &mut egui::Ui,
     clip: &Clip,
@@ -1595,7 +1523,6 @@ fn clip_card(
         _ => {}
     }
 
-    // Duration badge (file type for screenshots)
     let dur = if clip.is_shot {
         clip.path.extension().map_or_default(|e| e.to_string_lossy().to_uppercase())
     } else {
@@ -1606,7 +1533,6 @@ fn clip_card(
     p.rect_filled(br, CornerRadius::same(5), Color32::from_black_alpha(190));
     p.galley(br.min + Vec2::new(5.0, 2.0), g, WHITE());
 
-    // Game tag (with the game's icon when there is one)
     if !clip.is_export {
         let gtxt = ui.painter().layout_no_wrap(clip.game().to_string(), font_semi(11.0), BG0());
         let lead = if icon.is_some() { 18.0 } else { 0.0 };
@@ -1625,7 +1551,6 @@ fn clip_card(
         p.text(gr.center(), egui::Align2::CENTER_CENTER, "EXPORT", font_bold(10.5), BG0());
     }
 
-    // Folder dots along the thumbnail's bottom-left
     let mut fx = trect.left() + 12.0;
     for f in clip.meta.folders.iter().filter(|f| folders.contains(f)).take(4) {
         let g = ui.painter().layout_no_wrap(f.clone(), font_semi(10.5), BG0());
@@ -1638,7 +1563,6 @@ fn clip_card(
         fx = fr.right() + 5.0;
     }
 
-    // Favorite star (clickable)
     let star_r = Rect::from_center_size(trect.right_top() + Vec2::new(-22.0, 22.0), Vec2::splat(28.0));
     let star_resp = ui.interact(star_r, resp.id.with("star"), Sense::click());
     if clip.meta.favorite || hovered {
@@ -1656,24 +1580,17 @@ fn clip_card(
         action = CardAction::Favorite;
     }
 
-    // Text block
     let tx = rect.left() + 14.0;
     let title_g = ui.painter().layout(clip.title(), font_semi(14.0), TEXT(), w - 28.0);
     let title_row = title_g.rows.first().map_or_default(|r| r.text());
     let title = if title_g.rows.len() > 1 { format!("{}…", title_row.trim_end()) } else { title_row };
     p.text(Pos2::new(tx, trect.bottom() + 12.0), egui::Align2::LEFT_TOP, title, font_semi(14.0), TEXT());
-    let when: chrono::DateTime<chrono::Local> = clip.modified.into();
+    let when = clip.local_time();
     let res = match clip.dims {
         Some((w, h)) => format!(" · {w}×{h}"),
         None => clip.meta.probe.as_ref().map_or_default(|p| format!(" · {}p{:.0}", p.height, p.fps)),
     };
-    p.text(
-        Pos2::new(tx, trect.bottom() + 34.0),
-        egui::Align2::LEFT_TOP,
-        format!("{}{}", when.format("%b %-d, %H:%M"), res),
-        font(12.0),
-        DIM(),
-    );
+    p.text(Pos2::new(tx, trect.bottom() + 34.0), egui::Align2::LEFT_TOP, format!("{when}{res}"), font(12.0), DIM());
     p.text(Pos2::new(rect.right() - 14.0, trect.bottom() + 34.0), egui::Align2::RIGHT_TOP, human_size(clip.size), mono(12.0), PINK());
 
     if selected == Some(true) {
@@ -1752,7 +1669,6 @@ fn clip_card(
     action
 }
 
-/// Show a file selected in the file manager (falls back to opening its folder).
 pub fn reveal(path: &Path) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
@@ -1774,13 +1690,9 @@ pub fn reveal(path: &Path) {
     });
 }
 
-/// Open a file, folder or URL with the desktop's default app.
 pub fn open_external(target: impl AsRef<std::ffi::OsStr>) {
     crate::process::spawn_detached(std::process::Command::new("xdg-open").arg(target));
 }
-
-// ---------------------------------------------------------------------------
-// Dialogs & toasts
 
 impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -1869,9 +1781,6 @@ impl App {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Settings
 
 impl App {
     fn page_recording(&mut self, ui: &mut egui::Ui) {
@@ -2114,8 +2023,6 @@ impl App {
         }
     }
 
-    /// The size clips come out at: the captured monitor (or the largest one,
-    /// for portal capture), shrunk to fit the resolution cap.
     fn record_size(&self) -> (f64, f64) {
         let parse = |v: &str| {
             let (w, h) = v.split_once('x')?;

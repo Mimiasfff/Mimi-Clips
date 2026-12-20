@@ -1,27 +1,16 @@
-//! Update checks against the project's GitHub releases.
-//!
-//! MimiClip doesn't have a public release page yet, so `RELEASES_REPO` is
-//! `None` and nothing ever goes over the network. Once the repository is
-//! published, set it to `Some("owner/repo")` and the Updates page starts
-//! working. Checks only *tell* you about a new version; MimiClip never
-//! downloads or installs anything by itself (your package manager or
-//! `./install.sh` does that).
-
-/// `owner/repo` on GitHub, or `None` until there is a public release page.
-pub const RELEASES_REPO: Option<&str> = None;
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
-/// What's new, newest first. Shown on the Updates page.
 pub const CHANGELOG: &[(&str, &[&str])] = &[(
     "0.1.0",
     &[
-        "Replay buffer through GPU Screen Recorder (Wayland) or FFmpeg (X11)",
-        "Separate Game, Chat, Mic and Music audio tracks with a per-clip mixer",
-        "Editor with trimming, splitting and an exporter that shows file sizes",
-        "Every major GPU encoder: NVENC, AMF, QSV, VA-API and Vulkan Video",
-        "Drag clips straight into Discord, a browser or a folder",
-        "Themes: Catgirl Café, Femboy Pastel, Sakura Dream, pride flags and more",
+        "Save full or short replays and mark moments as you play",
+        "Trim, split and slow down sections with a four-track audio mixer",
+        "Review audio waveforms and frame drops, then export in landscape or 9:16",
+        "Make size-limited Discord copies and drag clips into other apps on Wayland",
+        "Capture screenshots, crop and draw on a copy",
+        "Low-space warnings and automatic recorder restarts",
     ],
 )];
 
@@ -34,7 +23,6 @@ pub struct Release {
     pub prerelease: bool,
 }
 
-/// Parse GitHub's `GET /repos/{repo}/releases` response.
 pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("bad response: {e}"))?;
     let arr = v.as_array().ok_or("unexpected response")?;
@@ -43,42 +31,31 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
+            let parsed = version(tag)?;
+            let url = r["html_url"].as_str().unwrap_or_default();
             Some(Release {
                 version: tag.trim_start_matches(['v', 'V']).to_string(),
                 name: r["name"].as_str().unwrap_or(tag).to_string(),
-                url: r["html_url"].as_str().unwrap_or_default().to_string(),
+                url: if url.starts_with(&format!("{REPOSITORY}/releases/tag/")) {
+                    url.to_owned()
+                } else {
+                    format!("{REPOSITORY}/releases")
+                },
                 notes: r["body"].as_str().unwrap_or_default().to_string(),
-                prerelease: r["prerelease"].as_bool().unwrap_or(false),
+                prerelease: !parsed.pre.is_empty() || r["prerelease"].as_bool().unwrap_or(false),
             })
         })
         .collect())
 }
 
-fn parts(v: &str) -> (Vec<u64>, bool) {
-    let v = v.trim_start_matches(['v', 'V']);
-    let (core, pre) = match v.split_once('-') {
-        Some((c, _)) => (c, true),
-        None => (v, false),
-    };
-    (core.split('.').map(|p| p.parse().unwrap_or(0)).collect(), pre)
+fn version(tag: &str) -> Option<semver::Version> {
+    semver::Version::parse(tag.trim_start_matches(['v', 'V'])).ok()
 }
 
-/// Is `candidate` a newer version than `current`? (semver-ish: 1.2.10 > 1.2.9,
-/// and 1.0.0 > 1.0.0-beta.)
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    let (mut a, a_pre) = parts(candidate);
-    let (mut b, b_pre) = parts(current);
-    let n = a.len().max(b.len());
-    a.resize(n, 0);
-    b.resize(n, 0);
-    match a.cmp(&b) {
-        std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal => b_pre && !a_pre,
-    }
+fn is_newer(candidate: &str, current: &str) -> bool {
+    matches!((version(candidate), version(current)), (Some(a), Some(b)) if a.cmp_precedence(&b).is_gt())
 }
 
-/// Newest release on the chosen channel that's newer than this build.
 pub fn newest(releases: &[Release], beta: bool, current: &str) -> Option<Release> {
     releases
         .iter()
@@ -91,15 +68,25 @@ pub fn newest(releases: &[Release], beta: bool, current: &str) -> Option<Release
         .cloned()
 }
 
-/// Ask GitHub (via curl, so MimiClip needs no TLS stack of its own).
-/// Ok(None) means "you're up to date".
 pub fn check(beta: bool) -> Result<Option<Release>, String> {
-    let Some(repo) = RELEASES_REPO else {
+    let Some(repo) = REPOSITORY.strip_prefix("https://github.com/") else {
         return Err("Update checks aren't set up yet.".into());
     };
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
     let out = crate::process::command("curl")
-        .args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "-A", "MimiClip-update-check", &url])
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "15",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-A",
+            "MimiClip-update-check",
+            &url,
+        ])
         .output()
         .map_err(|_| "curl isn't installed".to_string())?;
     if !out.status.success() {
@@ -120,7 +107,10 @@ mod tests {
         assert!(is_newer("1.0.0", "1.0.0-beta.2"));
         assert!(!is_newer("1.0.0-beta.2", "1.0.0"));
         assert!(!is_newer("0.1.0", "0.1.0"));
-        assert!(!is_newer("0.0.9", "0.1"));
+        assert!(!is_newer("0.0.9", "0.1.0"));
+        assert!(is_newer("0.2.0-beta.10", "0.2.0-beta.2"));
+        assert!(!is_newer("1.2.0+test", "1.2.0"));
+        assert!(!is_newer("nightly", "0.1.0"));
     }
 
     #[test]

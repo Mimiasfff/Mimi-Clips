@@ -1,41 +1,22 @@
-//! The in-game popup ("Clip saved") shown in the corner of the screen, above
-//! fullscreen games.
-//!
-//! On Wayland an app can't put its own window above a fullscreen game, but
-//! a wlr-layer-shell surface on the overlay layer can (KDE Plasma, Hyprland,
-//! Sway, niri … not GNOME). The popup is painted with egui shapes and fonts,
-//! tessellated by egui and rasterised in software into a shared-memory
-//! buffer, so it looks like the rest of MimiClip without a GPU context. It
-//! takes no input: clicks go straight through to the game.
-
 use crate::theme::{self, BG1, DIM, LINE, R_LG, TEXT, font, font_bold};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, epaint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Logical size of the popup.
 const W: f32 = 360.0;
 const H: f32 = 78.0;
-/// Gap from the screen edges.
 const MARGIN: i32 = 28;
-/// How long it stays up, and the fade at the end.
 const SHOW: Duration = Duration::from_millis(2600);
 const FADE: Duration = Duration::from_millis(350);
-/// Rendered at twice the logical size so it stays sharp on scaled screens.
 const SCALE: i32 = 2;
 
-/// Bumped by every new popup; an older one still showing goes away.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// The compositor has no layer shell (GNOME, X11): don't keep trying.
 static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
-/// Can popups be shown on this desktop (as far as we know yet)?
 pub fn supported() -> bool {
     crate::config::is_wayland() && !UNSUPPORTED.load(Ordering::Relaxed)
 }
 
-/// Show a popup with a title and a line of detail. Returns false right
-/// away if this desktop can't show one (then send a notification instead).
 pub fn show(title: &str, body: &str) -> bool {
     if !supported() {
         return false;
@@ -56,14 +37,12 @@ pub fn show(title: &str, body: &str) -> bool {
     true
 }
 
-/// An ARGB8888 picture (little-endian BGRA bytes, premultiplied alpha).
 pub struct Pixels {
     pub w: usize,
     pub h: usize,
     pub data: Vec<u8>,
 }
 
-/// Paint the popup with egui and rasterise it.
 pub fn render(title: &str, body: &str) -> Pixels {
     let ctx = egui::Context::default();
     theme::install(&ctx);
@@ -81,7 +60,6 @@ pub fn render(title: &str, body: &str) -> Pixels {
     let mut textures: std::collections::HashMap<egui::TextureId, egui::ColorImage> = Default::default();
     let mut tex_handle = None;
     let mut out = None;
-    // Fonts set with `set_fonts` take effect on the next pass.
     for _ in 0..2 {
         let full = ctx.run_ui(input(), |ui| {
             let ctx = ui.ctx().clone();
@@ -119,7 +97,7 @@ pub fn render(title: &str, body: &str) -> Pixels {
     let full = out.unwrap_or_default();
     let prims = ctx.tessellate(full.shapes, ppp);
     let (w, h) = ((W * ppp) as usize, (H * ppp) as usize);
-    let mut px = vec![[0u8; 4]; w * h]; // premultiplied RGBA
+    let mut px = vec![[0u8; 4]; w * h];
     for p in &prims {
         let epaint::Primitive::Mesh(mesh) = &p.primitive else { continue };
         let Some(tex) = textures.get(&mesh.texture_id) else { continue };
@@ -138,7 +116,6 @@ fn paint(p: &egui::Painter, screen: Rect, title: &str, body: &str, kitty: Option
     ));
     p.rect_filled(r, CornerRadius::same(R_LG), BG1().gamma_multiply(0.97));
     p.rect_stroke(r, CornerRadius::same(R_LG), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
-    // A slim flag bar along the left edge.
     let band = Rect::from_min_size(Pos2::new(r.left() + 9.0, r.top() + 14.0), Vec2::new(5.0, r.height() - 28.0));
     theme::flag_bands(p, band, CornerRadius::same(3));
     let mut x = r.left() + 24.0;
@@ -175,7 +152,6 @@ fn paint(p: &egui::Painter, screen: Rect, title: &str, body: &str, kitty: Option
     p.galley(Pos2::new(x, y + t.size().y + 4.0), b, DIM());
 }
 
-/// Draw one egui mesh into a premultiplied-RGBA buffer.
 fn raster(px: &mut [[u8; 4]], w: usize, h: usize, mesh: &epaint::Mesh, tex: &egui::ColorImage, clip: Rect, ppp: f32) {
     let (tw, th) = (tex.width(), tex.height());
     let texels = tex.pixels();
@@ -257,7 +233,6 @@ mod wayland {
     }
 
     impl State {
-        /// Attach the picture, faded to `alpha`.
         fn draw(&mut self, alpha: f32) {
             let (w, h) = (self.pixels.w as i32, self.pixels.h as i32);
             let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -285,7 +260,6 @@ mod wayland {
         let layer_shell = LayerShell::bind(&globals, &qh).map_err(|_| "no layer shell on this desktop")?;
         let shm = Shm::bind(&globals, &qh).map_err(|_| "no wl_shm")?;
         let surface = compositor.create_surface(&qh);
-        // Clicks and keys go straight through to the game.
         if let Ok(empty) = Region::new(&compositor) {
             surface.set_input_region(Some(empty.wl_region()));
         }
@@ -389,8 +363,6 @@ mod wayland {
 mod tests {
     use super::*;
 
-    /// Renders the popup to a PNG (`MIMICLIP_POPUP_PNG`, else a temp file)
-    /// and checks it has the card, the flag and some text on it.
     #[test]
     fn popup_renders() {
         let p = render("Clip saved", "Pengvin · last 60 s · 77.0 MB");
@@ -401,7 +373,6 @@ mod tests {
         };
         assert!(at(0, 0)[3] < 40, "corner is see-through");
         assert!(at(p.w / 2, p.h / 2)[3] > 240, "card is opaque");
-        // Text: some pixels in the text area are much brighter than the card.
         let card = at(p.w - 30, p.h / 2);
         let bright = (0..p.w).filter(|x| at(*x, p.h / 2 - 14)[0] > card[0].saturating_add(80)).count();
         assert!(bright > 5, "no title text found");
@@ -413,8 +384,6 @@ mod tests {
 
 #[cfg(test)]
 mod live {
-    /// Shows the popup on the current Wayland desktop for 3 s. Run with
-    /// `cargo test --release popup_on_screen -- --ignored`.
     #[test]
     #[ignore]
     fn popup_on_screen() {

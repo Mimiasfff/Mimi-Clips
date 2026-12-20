@@ -1,26 +1,16 @@
-//! Games and folders: game icons, your own games (Settings › Games), your
-//! own folders in the sidebar, and the dialogs to change a clip's game or
-//! name a folder.
-
 use super::*;
 use crate::config::CustomGame;
 
-/// A dialog in progress.
 pub enum Edit {
-    /// New folder (`None`) or renaming one, with the text typed so far.
     Folder(Option<String>, String),
-    /// Changing the game of one or more clips.
     Game(Vec<PathBuf>, String),
-    /// Adding your own game: its file and the name typed so far.
     AddGame(PathBuf, String),
 }
 
 impl App {
-    /// A game's icon, loaded from the icon cache once it exists.
     pub(super) fn game_icon(&mut self, ctx: &egui::Context, game: &str) -> Option<TextureHandle> {
         let generation = self.games.icon_generation();
         if generation != self.icon_gen {
-            // New icons arrived: forget the misses so they're looked up again.
             self.icon_gen = generation;
             self.game_icons.retain(|_, t| t.is_some());
         }
@@ -37,7 +27,6 @@ impl App {
         tex
     }
 
-    /// "Now playing" line under the recorder card.
     pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
         let Some(game) = self.games.current() else { return };
         let icon = self.game_icon(ui.ctx(), &game);
@@ -51,7 +40,6 @@ impl App {
         });
     }
 
-    /// The Folders section of the sidebar.
     pub(super) fn sidebar_folders(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             theme::section_title(ui, "Folders");
@@ -112,17 +100,14 @@ impl App {
         }
     }
 
-    /// The home section last opened: Clips or Screenshots.
     pub(super) fn home_view(&self) -> View {
         if self.last_shots { View::Screenshots } else { View::Library }
     }
 
-    /// The selected clips, in library order.
     pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
         self.lib.clips.iter().filter(|c| self.selected.contains(&c.path)).map(|c| c.path.clone()).collect()
     }
 
-    /// Trash clips now, or ask first (Settings › General).
     pub(super) fn ask_trash(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -154,7 +139,6 @@ impl App {
         }
     }
 
-    /// The bar shown while clips are selected.
     pub(super) fn selection_bar(&mut self, ui: &mut egui::Ui) {
         let paths = self.selected_paths();
         let (all_fav, has, size, common) = {
@@ -252,7 +236,6 @@ impl App {
         });
     }
 
-    /// The folder / game dialogs.
     pub(super) fn games_dialogs(&mut self, ctx: &egui::Context) {
         let Some(edit) = self.edit.take() else { return };
         let mut keep = true;
@@ -351,7 +334,6 @@ impl App {
                     self.cfg.custom_games.push(g.clone());
                     self.cfg.save();
                     self.games.set_custom(&self.cfg.custom_games);
-                    // Fetch its icon in the background.
                     let src = if g.file_name().ends_with(".exe") {
                         crate::gameicon::IconSrc::Exe(path)
                     } else {
@@ -376,10 +358,8 @@ impl App {
         }
     }
 
-    /// Settings › Games.
     pub(super) fn page_games(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // An icon fetched for a game you just added: look again shortly.
         if let Some(t) = self.icon_retry
             && t.elapsed() > std::time::Duration::from_millis(800)
         {
@@ -472,7 +452,6 @@ impl App {
     }
 }
 
-/// Each folder gets a colour from a fixed set, by its position.
 pub(super) fn folder_color(all: &[String], f: &str) -> Color32 {
     let i = all.iter().position(|x| x == f).unwrap_or(0);
     let set = [

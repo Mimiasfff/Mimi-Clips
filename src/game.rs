@@ -1,18 +1,3 @@
-//! Work out which game is running so clips get tagged like GG does.
-//!
-//! While the replay buffer runs, a background watcher looks at the user's
-//! own processes every few seconds and picks, in order:
-//! 0. a game you added yourself (Settings › Games), matched by its file;
-//! 1. a Steam game, named from its `appmanifest` (so "Counter-Strike 2",
-//!    not the install folder), via `SteamAppId` or `steamapps/common/…`;
-//! 2. a Lutris game (`GAME_NAME` in its environment);
-//! 3. a Windows `.exe` run through Wine / Proton (Heroic, Bottles …);
-//! 4. any other program that is busy on the graphics card (native Linux
-//!    games), using the kernel's per-process GPU time, with desktop apps,
-//!    browsers and video players ignored.
-//!
-//! It costs a few milliseconds every 5 s, and nothing while the buffer is off.
-
 use crate::config::CustomGame;
 use crate::gameicon::IconSrc;
 use std::collections::{HashMap, HashSet};
@@ -24,7 +9,6 @@ use std::time::{Duration, Instant};
 
 const DESKTOP: &str = "Desktop";
 
-/// Wine helper processes that are never the game.
 const IGNORE_EXE: &[&str] = &[
     "wineserver",
     "wine",
@@ -62,11 +46,8 @@ const IGNORE_EXE: &[&str] = &[
     "iexplore.exe",
 ];
 
-/// Words that mark a Wine exe as a tool rather than the game.
 const JUNK_WORDS: &[&str] = &["update", "launcher", "helper", "crash", "install", "setup", "service", "redist", "webview", "overlay"];
 
-/// Native programs that use the GPU but aren't games (matched against the
-/// start of the executable's name, lowercase).
 const NOT_GAMES: &[&str] = &[
     "kwin",
     "xwayland",
@@ -156,15 +137,12 @@ const NOT_GAMES: &[&str] = &[
     "itch",
 ];
 
-/// One of the user's processes.
 #[derive(Clone, Debug, Default)]
 struct Proc {
     pid: u32,
     args: Vec<String>,
-    /// Executable file name, lowercase.
     exe: String,
     rss: u64,
-    /// Total GPU render time (ns) across the process's GPU clients.
     gpu_ns: Option<u64>,
 }
 
@@ -180,8 +158,6 @@ fn own_pids() -> Vec<u32> {
         .collect()
 }
 
-/// GPU render time of a process: the `drm-engine-gfx` counters of its
-/// render nodes, each client counted once.
 fn gpu_ns(pid: u32) -> Option<u64> {
     let dir = format!("/proc/{pid}/fd");
     let mut clients: HashMap<String, u64> = HashMap::new();
@@ -212,7 +188,7 @@ fn read_proc(pid: u32, with_gpu: bool) -> Option<Proc> {
     let cmd = fs::read(format!("{base}/cmdline")).ok()?;
     let args: Vec<String> = cmd.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
     if args.is_empty() {
-        return None; // kernel threads
+        return None;
     }
     let exe = fs::read_link(format!("{base}/exe"))
         .ok()
@@ -226,8 +202,6 @@ fn read_proc(pid: u32, with_gpu: bool) -> Option<Proc> {
     Some(Proc { pid, args, exe, rss, gpu_ns: if with_gpu { gpu_ns(pid) } else { None } })
 }
 
-/// All of the user's processes; GPU time is read for those `gpu_for` picks
-/// (reading open files is the expensive part of a scan).
 fn snapshot(gpu_for: impl Fn(u32) -> bool) -> Vec<Proc> {
     own_pids().into_iter().filter_map(|p| read_proc(p, gpu_for(p))).collect()
 }
@@ -245,9 +219,6 @@ fn environ(pid: u32) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-// ---------------------------------------------------------------------------
-// Steam names
-
 fn steam_roots() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut roots: Vec<PathBuf> = [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
@@ -255,7 +226,6 @@ fn steam_roots() -> Vec<PathBuf> {
         .map(|p| home.join(p))
         .filter(|p| p.join("steamapps").is_dir())
         .collect();
-    // Extra libraries on other drives.
     for r in roots.clone() {
         if let Ok(vdf) = fs::read_to_string(r.join("steamapps/libraryfolders.vdf")) {
             for l in vdf.lines().map(str::trim).filter(|l| l.starts_with("\"path\"")) {
@@ -271,7 +241,6 @@ fn steam_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// The store name of a Steam game, from `appmanifest_<id>.acf`.
 fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
     if appid.is_empty() || appid == "0" || !appid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -288,10 +257,6 @@ fn acf_name(acf: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Picking the game
-
-/// A detected game and where its icon can come from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub name: String,
@@ -302,8 +267,6 @@ fn found(name: impl Into<String>, icon: Option<IconSrc>) -> Option<Found> {
     Some(Found { name: name.into(), icon })
 }
 
-/// The file on disk behind a Wine/Proton path like `Z:\games\x.exe` or
-/// `C:\Games\x.exe` (inside the process's Wine prefix).
 fn wine_path(p: &Proc, arg: &str) -> Option<PathBuf> {
     let unix = arg.replace('\\', "/");
     let candidates = || -> Vec<PathBuf> {
@@ -326,7 +289,6 @@ fn wine_path(p: &Proc, arg: &str) -> Option<PathBuf> {
                 v.push(pre.join(format!("drive_{drive}")).join(unix[3..].trim_start_matches('/')));
             }
         }
-        // Many games start in their own folder.
         if let Ok(cwd) = fs::read_link(format!("/proc/{}/cwd", p.pid)) {
             v.push(cwd.join(unix.rsplit('/').next().unwrap_or(&unix)));
         }
@@ -335,7 +297,6 @@ fn wine_path(p: &Proc, arg: &str) -> Option<PathBuf> {
     candidates().into_iter().find(|c| c.is_file())
 }
 
-/// Your own games: matched by file name (a Linux program or a Wine exe).
 fn custom_match(procs: &[Proc], custom: &[CustomGame]) -> Option<Found> {
     for c in custom {
         let want = c.file_name();
@@ -357,7 +318,6 @@ fn is_tool_folder(game: &str) -> bool {
     game.is_empty() || game.starts_with("Proton") || game.starts_with("SteamLinuxRuntime") || game.starts_with("Steamworks")
 }
 
-/// The Wine exe in this process's arguments, if it looks like a game.
 fn wine_exe(p: &Proc) -> Option<String> {
     let a = p.args.iter().find(|a| a.to_lowercase().ends_with(".exe"))?;
     let lower = a.to_lowercase().replace('\\', "/");
@@ -371,13 +331,11 @@ fn not_a_game(exe: &str) -> bool {
     NOT_GAMES.iter().any(|n| exe.starts_with(n)) || exe.ends_with(".exe") || exe.starts_with("wine") || exe.contains("preloader")
 }
 
-/// A friendly name for a native program busy on the GPU.
 fn native_name(p: &Proc) -> String {
     let joined = p.args.join(" ").to_lowercase();
     if p.exe.starts_with("java") && joined.contains("minecraft") {
         return "Minecraft".into();
     }
-    // Prefer the launched file's name over a generic runtime's.
     let file = p.args[0].rsplit('/').next().unwrap_or(&p.exe);
     let file = file.strip_suffix(".x86_64").or_else(|| file.strip_suffix(".x86")).or_else(|| file.strip_suffix(".sh")).unwrap_or(file);
     let mut name = prettify(file);
@@ -387,15 +345,12 @@ fn native_name(p: &Proc) -> String {
     name
 }
 
-/// Picks the game from a process list. `gpu_share` is each pid's fraction
-/// of GPU time since the previous look (empty when unknown).
 fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom: &[CustomGame]) -> Option<Found> {
     let share = |pid: u32| gpu_share.get(&pid).copied().unwrap_or(0.0);
     if let Some(f) = custom_match(procs, custom) {
         return Some(f);
     }
 
-    // 1. Steam: the reaper carries AppId=…; game files live in steamapps/common.
     let mut steam_votes: HashMap<String, (f32, u64)> = HashMap::new();
     for p in procs {
         let joined = p.args.join(" ");
@@ -415,7 +370,6 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
     if let Some((folder, _)) =
         steam_votes.iter().max_by(|a, b| (a.1.0, a.1.1).partial_cmp(&(b.1.0, b.1.1)).unwrap_or(std::cmp::Ordering::Equal))
     {
-        // Its process environment usually holds the app id.
         let in_game = |p: &&Proc| p.args.iter().any(|a| a.contains(&format!("steamapps/common/{folder}")));
         let named = procs.iter().filter(in_game).find_map(|p| {
             let (_, id) = environ(p.pid).into_iter().find(|(k, _)| k == "SteamAppId" || k == "SteamGameId")?;
@@ -424,7 +378,6 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
         if let Some((name, id)) = named {
             return found(name, Some(IconSrc::Steam(id)));
         }
-        // No manifest: the game's own exe (Proton) may still have an icon.
         let exe = procs.iter().filter(in_game).find_map(|p| {
             let a = p.args.iter().find(|a| a.to_lowercase().ends_with(".exe"))?;
             wine_path(p, a)
@@ -432,7 +385,6 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
         return found(folder.clone(), exe.map(IconSrc::Exe));
     }
 
-    // 2./3. Wine games: busiest on the GPU, else biggest (real games are big).
     let wine = procs
         .iter()
         .filter_map(|p| wine_exe(p).map(|e| (p, e)))
@@ -452,7 +404,6 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
         return found(prettify(&exe), icon);
     }
 
-    // 4. A native program busy on the graphics card.
     let native =
         procs.iter().filter(|p| share(p.pid) >= 0.03 && !not_a_game(&p.exe)).max_by(|a, b| share(a.pid).total_cmp(&share(b.pid)))?;
     let icon = Some(IconSrc::Program(native.exe.clone()));
@@ -463,7 +414,6 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
     found(native_name(native), icon)
 }
 
-/// One-off guess without GPU timing (used when the watcher hasn't run).
 pub fn detect(custom: &[CustomGame]) -> String {
     pick(&snapshot(|_| false), &HashMap::new(), &steam_roots(), custom).map_or_else(|| DESKTOP.into(), |f| f.name)
 }
@@ -473,18 +423,13 @@ fn prettify(s: &str) -> String {
     s.trim().to_string()
 }
 
-/// Make a string safe to use as a file/folder name.
 pub fn sanitize(s: &str) -> String {
     let t: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' || c.is_control() { ' ' } else { c }).collect();
     let t = t.trim().trim_matches('.').to_string();
     if t.is_empty() { "Clip".into() } else { t }
 }
 
-// ---------------------------------------------------------------------------
-// Background watcher
-
 const EVERY: Duration = Duration::from_secs(5);
-/// A game that just closed still counts for clips saved this long after.
 const LINGER: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
@@ -492,7 +437,6 @@ struct WatchState {
     current: Option<String>,
     last: Option<(String, Instant)>,
     custom: Vec<CustomGame>,
-    /// Bumped whenever a new icon lands in the cache.
     icons: u64,
 }
 
@@ -525,8 +469,6 @@ impl Watch {
                         prev_at = Instant::now();
                         continue;
                     }
-                    // Every 30 s look at every process's GPU use; in between,
-                    // only at those already known to use the GPU.
                     let full = prev.is_empty() || cycle.is_multiple_of(6);
                     cycle = cycle.wrapping_add(1);
                     let procs = snapshot(|pid| full || prev.contains_key(&pid));
@@ -545,8 +487,6 @@ impl Watch {
                     let first = prev.is_empty();
                     (prev, prev_at) = (next, now);
                     let custom = s.lock().map(|st| st.custom.clone()).unwrap_or_default();
-                    // The first pass only primes the GPU counters (your own
-                    // games and Steam don't need them).
                     let hit = if first { custom_match(&procs, &custom) } else { pick(&procs, &share, &steam, &custom) };
                     let mut new_icon = false;
                     if let Some(Found { name, icon: Some(src) }) = &hit
@@ -574,14 +514,12 @@ impl Watch {
         Watch { state, active, thread: handle.thread().clone() }
     }
 
-    /// Watch only while it's useful (the replay buffer is on).
     pub fn set_active(&self, on: bool) {
         if self.active.swap(on, Ordering::Relaxed) != on {
             self.thread.unpark();
         }
     }
 
-    /// Your own games, checked before anything else.
     pub fn set_custom(&self, games: &[CustomGame]) {
         if let Ok(mut st) = self.state.lock()
             && st.custom != games
@@ -590,18 +528,14 @@ impl Watch {
         }
     }
 
-    /// Changes whenever a new game icon has been cached.
     pub fn icon_generation(&self) -> u64 {
         self.state.lock().map(|s| s.icons).unwrap_or(0)
     }
 
-    /// The game running right now, if any.
     pub fn current(&self) -> Option<String> {
         self.state.lock().ok()?.current.clone()
     }
 
-    /// The game to tag a clip with: the one running, or one that closed in
-    /// the last couple of minutes, or a quick fresh look.
     pub fn for_clip(&self) -> String {
         let mut custom = Vec::new();
         if let Ok(st) = self.state.lock() {
@@ -639,7 +573,6 @@ mod tests {
         .unwrap();
         let procs = [proc(10, &["/home/u/.local/share/Steam/ubuntu12_32/reaper", "SteamLaunch", "AppId=730", "--", "cs2"], 5)];
         assert_eq!(pick(&procs, &HashMap::new(), std::slice::from_ref(&dir), &[]).map(|f| f.name).as_deref(), Some("Counter-Strike 2"));
-        // Without a manifest, the install folder is used.
         let procs = [proc(11, &["/games/steamapps/common/Hades II/Hades2.exe"], 900)];
         assert_eq!(pick(&procs, &HashMap::new(), &[], &[]).map(|f| f.name).as_deref(), Some("Hades II"));
         let _ = fs::remove_dir_all(dir);
@@ -667,7 +600,6 @@ mod tests {
         assert_eq!(pick(&procs, &share, &[], &[]).map(|f| f.name).as_deref(), Some("Celeste.bin"));
         share.insert(4, 0.6);
         assert_eq!(pick(&procs, &share, &[], &[]).map(|f| f.name).as_deref(), Some("Minecraft"));
-        // Nothing busy on the GPU: no game.
         assert_eq!(pick(&procs[..2], &HashMap::from([(1, 0.3), (2, 0.2)]), &[], &[]), None);
     }
 
@@ -679,7 +611,6 @@ mod tests {
         let f = pick(&procs, &share, &[], &custom).unwrap();
         assert_eq!(f.name, "My Indie Game");
         assert_eq!(f.icon, Some(IconSrc::Program("indiegame.x86_64".into())));
-        // A Wine exe is matched by its file name, any case.
         let custom = [CustomGame { name: "Old Game".into(), path: PathBuf::from("/games/OLDGAME.EXE") }];
         let procs = [proc(3, &["Z:\\games\\oldgame.exe"], 10)];
         assert_eq!(pick(&procs, &HashMap::new(), &[], &custom).map(|f| f.name).as_deref(), Some("Old Game"));
@@ -687,7 +618,6 @@ mod tests {
 
     #[test]
     fn this_pc_can_be_scanned() {
-        // Smoke test: a real snapshot never panics, and we see ourselves.
         let me = std::process::id();
         assert!(snapshot(|_| true).iter().any(|p| p.pid == me));
     }

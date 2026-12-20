@@ -1,25 +1,17 @@
-//! Sharing from the library: copy clips to the clipboard, and make a
-//! Discord-sized copy in one click.
-
 use super::*;
 use crate::export::{self, ExportSettings, Fps, Preset, Res};
 
-/// A "Discord copy" being encoded in the background.
 pub struct DiscordJob {
     pub title: String,
     pub job: export::Job,
 }
 
 impl App {
-    /// Put clips (or screenshots) on the clipboard for Ctrl+V.
     pub(super) fn copy_files(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
         }
-        let res = match self.dnd.as_mut() {
-            Some(d) => d.copy(&files),
-            None => Err("The clipboard isn't available.".into()),
-        };
+        let res = self.copy_selection(&files);
         let what = match files.len() {
             1 if crate::library::is_image(&files[0]) => "Screenshot".to_string(),
             1 => "Clip".to_string(),
@@ -31,8 +23,10 @@ impl App {
         }
     }
 
-    /// Encode a clip to fit Discord's upload limit (Settings › Export),
-    /// then copy it to the clipboard.
+    fn copy_selection(&mut self, files: &[PathBuf]) -> Result<(), String> {
+        self.dnd.as_mut().ok_or_else(|| "The clipboard isn't available.".to_string())?.copy(files)
+    }
+
     pub(super) fn start_discord_copy(&mut self, clip: &Clip) {
         let Some(probe) = clip.meta.probe.clone() else {
             self.toast("Still reading this clip – try again in a second", PINK());
@@ -59,7 +53,8 @@ impl App {
             .filter(|e| e.codec == s.codec)
             .or_else(|| crate::encoders::best_for(&self.encoders, s.codec).cloned());
         let fallback = self.encoders.iter().find(|e| e.name == "libx264").cloned();
-        if encoder.is_none() && fallback.is_none() {
+        let encoder = encoder.or_else(|| fallback.clone());
+        if encoder.is_none() {
             self.toast("No video encoder found – see Settings › Encoders", RED());
             return;
         }
@@ -73,7 +68,6 @@ impl App {
         self.discord_jobs.push(DiscordJob { title: clip.title(), job });
     }
 
-    /// Collect finished Discord copies (call every frame).
     pub(super) fn poll_discord(&mut self) {
         let mut done = vec![];
         self.discord_jobs.retain(|j| {
@@ -91,8 +85,10 @@ impl App {
                 Ok((path, bytes)) => {
                     self.lib.rescan();
                     if self.window_focused {
-                        self.copy_files(vec![path]);
-                        self.toast(format!("Discord copy of \u{201c}{title}\u{201d} is ready ({}) and copied", human_size(bytes)), GREEN());
+                        match self.copy_selection(&[path]) {
+                            Ok(()) => self.toast(format!("Discord copy of “{title}” copied · {}", human_size(bytes)), GREEN()),
+                            Err(e) => self.toast(format!("Saved “{title}” in Exports. Couldn’t copy to clipboard: {e}"), PINK()),
+                        }
                     } else {
                         self.toast(format!("Discord copy of \u{201c}{title}\u{201d} is ready ({})", human_size(bytes)), GREEN());
                         self.announce("Discord copy ready", &format!("{title} · {} · in Exports", human_size(bytes)), false);
@@ -106,7 +102,6 @@ impl App {
         }
     }
 
-    /// "Discord copy 42 %" chips above the library while copies encode.
     pub(super) fn discord_progress(&self, ui: &mut egui::Ui) {
         if self.discord_jobs.is_empty() {
             return;

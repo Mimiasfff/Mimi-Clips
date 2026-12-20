@@ -1,13 +1,3 @@
-//! Replay buffer backends.
-//!
-//! * `Gsr` drives gpu-screen-recorder in replay mode (`-r`). Works on Wayland
-//!   through the desktop portal and on X11. Encodes with NVENC on NVIDIA,
-//!   VA-API on AMD / Intel, Vulkan Video, or x264 on the CPU, and records
-//!   each audio channel (Game / Chat / Mic / Music) as its own track.
-//! * `Ffmpeg` is a pure-ffmpeg ring buffer for X11 sessions: it writes short
-//!   MPEG-TS segments into RAM and stitches the last N seconds on save. It can
-//!   use any encoder ffmpeg detected (NVENC, AMF, QSV, VA-API, Vulkan, CPU).
-
 use crate::config::{self, Backend, Config, GsrEncoder, TrackKind};
 use crate::encoders::{self, Encoder, GsrInfo, RateControl};
 use std::collections::{HashSet, VecDeque};
@@ -43,12 +33,8 @@ pub struct Recorder {
     pending_save: Option<(SystemTime, Instant)>,
     seen: HashSet<PathBuf>,
     replay_seconds: u32,
-    /// Track names recorded into the current buffer, in stream order.
     pub tracks: Vec<TrackKind>,
-    /// Wakes the UI when a background thread has news.
     ctx: eframe::egui::Context,
-    /// Waits for a stopped recorder to exit (and tidies up after it), so
-    /// stopping never freezes the window.
     reaper: Option<thread::JoinHandle<()>>,
 }
 
@@ -73,7 +59,6 @@ impl Recorder {
         }
     }
 
-    /// Stop and wait until the recorder has really exited (restart, quit).
     pub fn stop_and_wait(&mut self) {
         self.stop();
         self.wait_for_reaper();
@@ -94,8 +79,6 @@ impl Recorder {
     }
 
     pub fn start(&mut self, cfg: &Config, encoders: &[Encoder], gsr: &GsrInfo) {
-        // The old recorder must be fully gone (it may hold the screen-capture
-        // session or the ring folder) before a new one starts.
         self.stop_and_wait();
         self.log.lock().unwrap().clear();
         self.backend = cfg.backend;
@@ -118,8 +101,6 @@ impl Recorder {
         }
     }
 
-    /// Ask the recorder to stop (SIGINT) and let a background thread wait
-    /// for it, killing it if it takes longer than 3 s.
     pub fn stop(&mut self) {
         let child = self.child.take();
         let ring = (self.backend == Backend::Ffmpeg && !self.ring_dir.as_os_str().is_empty()).then(|| self.ring_dir.clone());
@@ -148,14 +129,11 @@ impl Recorder {
         }
     }
 
-    /// Ask the backend to write out the replay buffer: all of it, or only
-    /// the last `secs` seconds.
     pub fn save(&mut self, secs: Option<u32>) -> bool {
         let Some(child) = &self.child else { return false };
         match self.backend {
             Backend::Gsr if secs.is_some() => {
                 let secs = secs.unwrap_or(self.replay_seconds);
-                // A shorter save goes through gsr's control socket.
                 self.pending_save = Some((SystemTime::now() - Duration::from_secs(1), Instant::now()));
                 let tx = self.tx.clone();
                 let ctx = self.ctx.clone();
@@ -191,7 +169,6 @@ impl Recorder {
         true
     }
 
-    /// Call every frame: notices crashed backends and finished saves.
     pub fn poll(&mut self) {
         if let Some(c) = &mut self.child
             && let Ok(Some(status)) = c.try_wait()
@@ -201,7 +178,6 @@ impl Recorder {
             self.child = None;
             self.state = RecState::Failed(msg);
         }
-        // Fallback detection of gsr saves: a new file in the staging folder.
         if let Some((since, asked)) = self.pending_save {
             for p in list_media(&self.staging) {
                 if self.seen.contains(&p) {
@@ -224,7 +200,6 @@ impl Recorder {
         }
     }
 
-    /// A save was handled (via stdout): stop the folder-watch fallback.
     pub fn mark_handled(&mut self, p: &Path) {
         self.seen.insert(p.to_path_buf());
         self.pending_save = None;
@@ -234,9 +209,6 @@ impl Recorder {
         self.log.lock().unwrap().iter().cloned().collect()
     }
 
-    // -- gpu-screen-recorder -------------------------------------------------
-
-    /// The recorder's process id, for the usage readout.
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
@@ -276,7 +248,6 @@ impl Recorder {
             }
         })?;
 
-        // stdout: one line per saved replay, the file path.
         let out = child.stdout.take().unwrap();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -288,7 +259,6 @@ impl Recorder {
                     ctx.request_repaint();
                 }
             }
-            // The recorder exited: let the UI notice.
             ctx.request_repaint();
         });
         self.spawn_log_reader(child.stderr.take().unwrap());
@@ -310,8 +280,6 @@ impl Recorder {
             }
         });
     }
-
-    // -- ffmpeg ring buffer (X11) ---------------------------------------------
 
     fn spawn_ffmpeg(&mut self, cfg: &Config, encoders: &[Encoder]) -> Result<Child, String> {
         if crate::config::is_wayland() && std::env::var_os("MIMICLIP_FORCE_X11GRAB").is_none() {
@@ -339,8 +307,6 @@ impl Recorder {
         cmd.args(["-f", "x11grab", "-framerate", &cfg.fps.to_string()]);
         cmd.args(["-draw_mouse", if cfg.show_cursor { "1" } else { "0" }, "-i", &display]);
 
-        // ffmpeg can only grab whole devices, so Chat / Music (per-app) tracks
-        // are gsr-only; here Game = desktop output, Mic = default input.
         let mut audio_inputs = vec![];
         let mut tracks = vec![];
         for t in cfg.audio_tracks.iter().filter(|t| t.enabled) {
@@ -397,14 +363,10 @@ impl Drop for Recorder {
 
 static DEBUG_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Settings › Advanced › "Detailed logging" (or MIMICLIP_DEBUG=1).
-/// gpu-screen-recorder's control socket (`-ipc`).
 fn gsr_socket() -> PathBuf {
     crate::config::runtime_dir().join("mimiclip-gsr.sock")
 }
 
-/// Ask gsr to save the last `secs` seconds; returns the saved file once it
-/// has been written.
 fn gsr_save_seconds(secs: u32) -> Result<PathBuf, String> {
     use std::io::Write;
     let mut s = std::os::unix::net::UnixStream::connect(gsr_socket()).map_err(|e| format!("recorder not reachable ({e})"))?;
@@ -435,34 +397,12 @@ fn debug_cmd(cmd: &Command) {
     }
 }
 
-/// The gsr `-a` arguments, one per recorded track, with the channel each
-/// track holds (so the editor labels them in the same order). Chat / Music
-/// with no apps listed record nothing and are left out; a merged recording
-/// is one track labelled Game.
-/// What `gsr_tuning` picked.
 #[derive(Debug, PartialEq)]
 pub struct Tuning {
     pub codec: String,
     pub args: Vec<String>,
 }
 
-/// Codec and extra gpu-screen-recorder options for this GPU and settings.
-///
-/// Measured on an RX 9060 XT (RDNA 4): the encoder itself costs ~1 % of a
-/// core; what grows in games is the encoding work per frame and the replay
-/// held in RAM. With the resource saver on:
-/// * `-fm content` encodes only frames that actually changed (portal and
-///   X11 capture; monitor capture falls back to gsr's default `vfr`).
-/// * `-bm vbr` caps the bitrate, so a fast game can't balloon the replay
-///   in RAM the way constant-quality (QP) mode does, without padding still
-///   scenes like CBR would.
-/// * AMD: `-low-power yes` lets the GPU clock down between frames (gsr
-///   recommends it together with `-fm content`).
-/// * NVIDIA (GTX 10 series and newer): `-tune performance`, NVENC's fastest
-///   preset.
-///
-/// Codecs the card can't encode (AV1 before RTX 40 / RX 7000, say) fall
-/// back to HEVC, then H.264.
 pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
     let vulkan = cfg.gsr_encoder == GsrEncoder::Vulkan;
     let name = |c: &str| if vulkan { format!("{c}_vulkan") } else { c.to_string() };
@@ -472,7 +412,6 @@ pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
     let mut push = |k: &str, v: &str| args.extend([k.to_string(), v.to_string()]);
     match cfg.max_res.gsr() {
         Some(s) => push("-s", s),
-        // gsr needs a size for the focused window.
         None if cfg.gsr_capture == "focused" => {
             let (w, h) = x11_screen_size().unwrap_or((1920, 1080));
             push("-s", &format!("{w}x{h}"));
@@ -484,7 +423,6 @@ pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
         let content = cfg.gsr_capture == "portal" || (!wayland && window);
         push("-fm", if content { "content" } else { "vfr" });
         if cfg.gsr_encoder != GsrEncoder::Cpu {
-            // (gsr's CPU encoder only does QP.)
             push("-bm", "vbr");
             match gsr.gpu.as_ref().map(|g| g.family) {
                 Some(f) if f.is_amd() => push("-low-power", "yes"),
@@ -527,8 +465,6 @@ pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     }
 }
 
-/// gsr wants `device:<name>` for a specific device (`default_input` and
-/// already-prefixed values pass through).
 fn mic_source(device: &str) -> String {
     match device {
         "" | "default_input" => "default_input".into(),
@@ -575,11 +511,7 @@ fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String
     if segs.is_empty() {
         return Err("The replay buffer is still empty.".into());
     }
-    // Snapshot the newest segments (the live one included, so the last
-    // second before the hotkey is kept). A segment ffmpeg has only just
-    // opened is empty and would stop the concat, so skip those.
     let need = (secs as usize).div_ceil(2) + 1;
-    // Own folder per save, so two quick saves can't trip over each other.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let snap = ring.join(format!("snapshot-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&snap);
@@ -603,14 +535,11 @@ fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String
     let list = snap.join("concat.txt");
     let body: String = take.iter().map(|p| format!("file '{}'\n", p.display())).collect();
     std::fs::write(&list, body).map_err(|e| e.to_string())?;
-    // Trim from the front so the clip is exactly the last `secs` seconds.
     let total: f64 = take.iter().filter_map(|p| crate::media::probe(p)).map(|p| p.duration).sum();
     let skip = (total - secs as f64).max(0.0);
-    let name = chrono::Local::now().format("Replay_%Y-%m-%d_%H-%M-%S").to_string();
+    let name = jiff::ZonedDateTime::now().strftime("Replay_%Y-%m-%d_%H-%M-%S").to_string();
     let out = crate::library::claim_unique_path(out_dir, &name, "mp4").map_err(|e| e.to_string())?;
     let st = crate::process::command("ffmpeg")
-        // Input-side seek lands on the keyframe at or before `skip`, so the
-        // clip is never shorter than requested.
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0"])
         .args(["-ss", &format!("{skip:.3}")])
         .arg("-i")
@@ -652,7 +581,6 @@ mod tests {
         assert_eq!(t.codec, "h264");
         assert_eq!(args(&t), "-fm content -bm vbr -low-power yes");
 
-        // Monitor capture can't sync to content; a resolution cap is passed on.
         let cfg = Config { gsr_capture: "DP-1".into(), max_res: config::MaxRes::P1080, ..cfg };
         assert_eq!(args(&gsr_tuning(&cfg, &info(Family::Rdna4, &["h264"]), true)), "-s 1920x1080 -fm vfr -bm vbr -low-power yes");
     }
@@ -661,11 +589,9 @@ mod tests {
     fn nvidia_gets_performance_tune_and_codec_fallback() {
         use crate::gpu::Family;
         let cfg = Config { gsr_capture: "portal".into(), codec: crate::encoders::Codec::Av1, ..Config::default() };
-        // A GTX 10 card has no AV1 encoder: HEVC is the next best.
         let t = gsr_tuning(&cfg, &info(Family::Pascal, &["h264", "hevc"]), true);
         assert_eq!(t.codec, "hevc");
         assert_eq!(args(&t), "-fm content -bm vbr -tune performance");
-        // An RTX 40 card keeps AV1.
         assert_eq!(gsr_tuning(&cfg, &info(Family::Ada, &["h264", "hevc", "av1"]), true).codec, "av1");
     }
 
@@ -685,7 +611,6 @@ mod tests {
         let out = dir.join("out");
         std::fs::create_dir_all(&ring).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        // 20 s of video as a wrapping 2 s segment ring, like the live recorder.
         let st = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=20"])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-force_key_frames", "expr:gte(t,n_forced*2)"])
@@ -694,7 +619,6 @@ mod tests {
             .status()
             .unwrap();
         assert!(st.success());
-        // Two saves at once (hotkey pressed twice) both work.
         let (r2, o2) = (ring.clone(), out.clone());
         let other = std::thread::spawn(move || super::stitch_ring(&r2, &o2, 10));
         let clip = super::stitch_ring(&ring, &out, 10).expect("stitch");

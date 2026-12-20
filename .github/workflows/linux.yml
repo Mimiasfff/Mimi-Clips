@@ -1,0 +1,50 @@
+name: Linux checks
+
+on:
+  push:
+    branches: [main, test-branch]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg pkg-config libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev desktop-file-utils
+      - name: Prepare stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Check formatting and desktop entry
+        run: |
+          cargo fmt --all -- --check
+          sh -n install.sh
+          desktop-file-validate packaging/*.desktop
+      - name: Lint
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --release -- --test-threads=1
+      - name: Verify the installer in a temporary prefix
+        run: |
+          export PREFIX="$RUNNER_TEMP/MimiClip test"
+          ./install.sh
+          "$PREFIX/bin/mimiclip" --version
+          desktop-file-validate "$PREFIX"/share/applications/*.desktop
+          ./install.sh uninstall
+          test ! -e "$PREFIX/bin/mimiclip"
+          test ! -e "$PREFIX/share/pixmaps/mimiclip.png"
+          test ! -e "$PREFIX/share/applications/io.github.mimiasfff.MimiClip.desktop"

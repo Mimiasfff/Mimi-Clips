@@ -1,102 +1,128 @@
-# MimiClip
+<div align="center">
+  <img src="assets/brand/mimi-kitty.png" width="96" alt="">
+  <h1>MimiClip</h1>
+  <p><strong>Save the last minute of your game on Linux.</strong><br>
+  Press <kbd>Alt</kbd> + <kbd>F10</kbd> to keep a replay, cut it down and mix the audio before you share it.</p>
+  <p><a href="#install">Install</a> · <a href="#first-clip">First clip</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose">Report a bug</a></p>
+  <p><img src="docs/editor.png" alt="MimiClip editing a sunset racing clip with two timeline sections, moment markers and separate Game, Chat, Mic and Music controls"></p>
+  <p><sub>Wayland and X11 &nbsp; · &nbsp; Rust and egui &nbsp; · &nbsp; GPL-3.0-or-later</sub></p>
+</div>
 
-A lightweight, open-source game clipper for Linux. Keep a replay buffer running while you play, hit a hotkey to save the last moments, then trim, rebalance the audio and export at the size you need. Think SteelSeries Moments, made for Linux and written in Rust.
+## What you can do
 
-## Features
-
-- **Replay buffer.** Saves the last 10–600 seconds when you press the hotkey (default **Alt+F10**). The buffer lives in RAM by default, so your disk doesn't wear down.
-- **Works on Wayland and X11.** On Wayland it captures through the desktop portal (KDE Plasma, GNOME, Hyprland and others). On X11 it can also capture a monitor or window directly.
-- **Every major GPU encoder.** MimiClip runs a quick test encode with each encoder ffmpeg offers and keeps only the ones that work on your PC:
-  - Video APIs: NVIDIA NVENC, AMD AMF, Intel Quick Sync, VA-API (AMD and Intel) and Vulkan Video.
-  - Codecs: H.264, HEVC and AV1.
-  - If no GPU encoder works, it falls back to x264, x265 or SVT-AV1 on the CPU.
-  - On multi-GPU systems you can choose which GPU encodes.
-- **Separate audio channels, like SteelSeries.** **Game**, **Chat** (Discord, Vesktop, TeamSpeak and so on), **Mic** and **Music** (Spotify and so on) are each saved as their own track. You can rebalance or mute each one for every clip.
-- **Clip library.** Clips are auto-tagged with the game you were playing (Steam, Proton, Lutris, Heroic, Wine). The library has thumbnails, favourites, search, sorting, rename and move-to-trash.
-- **Editor.**
-  - Preview with sound.
-  - Drag the trim handles and scrub the thumbnail timeline.
-  - Split a clip and cut sections out.
-  - Each audio track gets its own volume slider and mute button.
-- **Exporter with file sizes.**
-  - Presets: Original, High, Medium and Low, plus Discord (10 MB), Discord Nitro Basic (50 MB), Discord Nitro (500 MB) and a custom size.
-  - Each preset shows its file size before you export.
-  - Target-size exports are checked after encoding and re-encoded smaller if they overshoot. When the bitrate is tight, MimiClip lowers the resolution or frame rate the way GG does.
-  - "Original" does a lossless cut when nothing needs re-encoding.
-- **Drag out to share, like GG.** Drag any clip from the library straight into Discord, a browser, a chat app or a folder. In the editor, drag the video (or the **Drag to share** card) to send your edit. MimiClip renders it with your export settings, so a Discord preset stays under the upload limit, and it isn't added to your library. This needs a Wayland session; on X11, export and use **Show in folder**.
-- **Themes, lots of them.** Catgirl Café, Femboy Pastel, Neko Night, Sakura Dream, Bubblegum Kawaii, Magical Girl, Kitsune Autumn, Strawberry Milk, Idol Stage, Cyber Kitty, Vaporwave, Lavender Haze and Mint Choco, plus pride-flag themes (trans, lesbian, bi, pan, enby, ace, genderfluid, rainbow) and plain Midnight and OLED Black. Decorations such as paw prints, hearts, falling petals, stars, cat ears and thigh-high stripes are drawn by MimiClip itself, so no third-party art ships with the app. You can add your own header and background pictures, pick your own accent colours, and scale the whole interface.
-- **Settings for everything.** Launch at login, background start, save sounds, export defaults, automatic cleanup of old clips (favourites are never touched, and everything goes to the trash), an Updates page, logs and reset in Advanced.
-- **Light on resources.** While recording, the UI uses about 1% of one CPU core, and it doesn't redraw while the window is unfocused. Encoding runs on your GPU.
+| While you play | After the match |
+| --- | --- |
+| Keep the last 10–600 seconds in a rolling buffer, in RAM by default. | Hover over a clip for a silent preview. Find it later by game, folder or favourite. |
+| Save a short replay or mark a moment without leaving the game. | Find a marked moment on the timeline, trim the ends and slow a section to ½× or ¼×. |
+| Record game audio, chat, microphone and music on separate tracks with GPU Screen Recorder. | Mute a conversation or lower the music before export. Check the waveform and red frame-drop markers. |
+| Take a screenshot with <kbd>F7</kbd>. | Draw in your theme colours, crop the picture and save a separate PNG. |
 
 ## Install
 
-You need **ffmpeg** (thumbnails, editor, exporter) and **[gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** (recording).
+MimiClip builds from source. Use a recent stable Rust toolchain from [rustup](https://rustup.rs/), Git, a C compiler, pkg-config and the Wayland and xkbcommon development libraries. Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots. The app calls the command-line tools directly.
+
+On Arch Linux or CachyOS, install the system dependencies first.
 
 ```sh
-# Arch / CachyOS / Manjaro
-sudo pacman -S ffmpeg gpu-screen-recorder
+sudo pacman -S --needed base-devel git wayland libxkbcommon ffmpeg gpu-screen-recorder
+```
 
-# then, from this folder
+Then build and install as your regular user.
+
+```sh
+git clone https://github.com/Mimiasfff/Mimi-Clips.git
+cd Mimi-Clips
 ./install.sh
+~/.local/bin/mimiclip
 ```
 
-`install.sh` builds a release binary and installs it to `~/.local/bin`, along with a desktop entry. You need a Rust toolchain from [rustup.rs](https://rustup.rs).
+The installer adds a desktop launcher and places the executable in `~/.local/bin`. Add that directory to your PATH to run the commands below. To try the app without installing, run `cargo run --release --locked` from the checkout.
 
-## Hotkeys
+## First clip
 
-On desktops that support the XDG **GlobalShortcuts** portal (KDE Plasma 6, GNOME 48+, Hyprland), MimiClip registers its hotkeys the first time it starts. Your desktop asks you to confirm them, and you can rebind them in its shortcut settings.
+1. Open **Settings → Recording** and choose a capture source. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
+2. Look for the running replay buffer in the sidebar. Click **Start buffer** if it is off.
+3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
+4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it.
+5. Pick an export preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
 
-Anywhere else, bind these commands to keys yourself:
+> [!TIP]
+> Right-click a clip and choose **Make a Discord copy** to create a size-limited file in **Exports**. Set your limit in **Settings → Export**. For a private mix, mute unwanted tracks in the editor and export from there. The quick copy uses all tracks.
 
-```sh
-mimiclip save      # save a clip
-mimiclip toggle    # start / stop the replay buffer
-mimiclip show      # bring the window up
-mimiclip quit      # stop recording and close MimiClip completely
-mimiclip encoders  # list the encoders that work on this PC
-```
+<details>
+<summary><strong>Browse the library</strong> · Click to see the full view</summary>
 
-### Closing vs. quitting
+![MimiClip library with four racing clips, favourites, game filters and folders](docs/library.png)
 
-While the replay buffer is on, closing the window only minimizes MimiClip so it keeps recording, like GG. Hotkeys and `mimiclip save` keep working while it's minimized. To close it completely, click **Quit** in the sidebar, right-click MimiClip in your taskbar or app menu and choose **Quit MimiClip**, or run `mimiclip quit`. You can turn this off in Settings › Recording ("Keep recording when the window is closed").
+Use Ctrl+click to pick individual clips or Shift+click for a range. On Wayland, drag a clip into another app or use **Copy**. On X11, use **Show in folder** to share a file.
 
-## Recording engines
+</details>
 
-| Engine | Sessions | Encoders | Per-app audio tracks |
-|---|---|---|---|
-| **GPU Screen Recorder** (default) | Wayland + X11 | NVENC, VA-API (AMD / Intel), Vulkan Video, CPU | Yes: Game / Chat / Mic / Music |
-| **FFmpeg ring buffer** | X11 | Any ffmpeg encoder detected (NVENC, AMF, QSV, VA-API, Vulkan, CPU) | Desktop + Mic |
+## Shortcuts
 
-On Wayland the only unprivileged way to capture the screen is the desktop portal, which is why GPU Screen Recorder is the default there. Exporting always uses the full ffmpeg encoder list.
+These are the requested defaults. Your desktop decides which shortcuts it grants. Check **Settings → Hotkeys** for the actual bindings. If the GlobalShortcuts portal is unavailable, assign the commands in your desktop settings while MimiClip is running.
 
-## Where things live
+| Keys | Action | Command |
+| --- | --- | --- |
+| <kbd>Alt</kbd> + <kbd>F10</kbd> | Save the replay, 60 seconds by default | `mimiclip save` |
+| <kbd>Alt</kbd> + <kbd>F9</kbd> | Save the last 15 seconds by default | `mimiclip save-short` |
+| <kbd>Alt</kbd> + <kbd>F8</kbd> | Mark a moment | `mimiclip mark` |
+| <kbd>F7</kbd> | Take a screenshot | `mimiclip screenshot` |
+| <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Start or stop the buffer | `mimiclip toggle` |
 
-- Clips: `~/Videos/MimiClip/<Game>/` (exports go in `Exports/`). You can change this in Settings.
-- Drag-out renders: `~/Videos/MimiClip/.share/`. They are kept for a day so the receiving app can finish uploading, then removed the next time MimiClip starts.
-- Settings: `~/.config/mimiclip/config.toml`
-- Library data (titles, favourites, track names): `~/.local/share/mimiclip/library.json`
-- Thumbnails: `~/.cache/mimiclip/`
+By default, closing the window keeps an active recording running in the background. Use `mimiclip show` to bring it back. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer.
 
-## Building and hacking
+## Troubleshooting
 
-```sh
-cargo run --release
-cargo test --release          # exporter, ring-buffer stitching, player (needs ffmpeg)
-MIMICLIP_DEBUG=1 mimiclip     # print recorder commands and errors
-```
+<details>
+<summary><strong>Recording won't start</strong></summary>
 
-Code layout:
+Run `gpu-screen-recorder --version`, `ffmpeg -version` and `ffprobe -version` in a terminal. On Wayland, check that PipeWire and a desktop portal for your compositor are running. The alternative FFmpeg ring buffer uses X11 capture and supports desktop and microphone audio only.
 
-- `encoders.rs`: encoder detection and the per-API ffmpeg arguments.
-- `recorder.rs`: the two replay-buffer engines.
-- `export.rs`: presets, size estimates and target-size encoding.
-- `media.rs`: ffprobe, still frames and the preview player.
-- `editor.rs`, `app.rs`, `theme.rs`, `icons.rs`: the UI, built with [egui](https://github.com/emilk/egui).
+For an encoder list, run `mimiclip encoders`. The editor tries VA-API for large previews and falls back to software decoding. In **Settings → Encoders**, check which hardware and software encoders passed the local test.
 
-## License
+</details>
 
-The code is licensed under GPL-3.0-or-later (see `LICENSE`).
+<details>
+<summary><strong>A screenshot saves but won't paste, or a popup is missing</strong></summary>
 
-The fonts are Inter and JetBrains Mono, both under the SIL Open Font License (see `assets/fonts/`).
+For automatic screenshot copying, install `wl-clipboard` on Wayland or `xclip` on X11. File copying and dragging from the library use Wayland and depend on the receiving app. If copying fails, the file is still in the library.
 
-The artwork in `assets/brand/` is Mimi's branding and is **not** covered by the GPL. If you fork MimiClip, please replace it.
+In-game popups need a compositor with layer-shell support. Try **Settings → General → Preview**. Desktop notifications use `notify-send`. The optional save sound uses `pw-play` or `paplay`.
+
+</details>
+
+<details>
+<summary><strong>An export is too large or a cut starts early</strong></summary>
+
+Size presets aim for 10, 50 or 500 MB, or a custom limit. If retries cannot fit the file, shorten the clip or increase the limit. **Original** can copy streams without re-encoding, so a cut can start at a nearby keyframe. Use **High** for a re-encoded cut.
+
+</details>
+
+<details>
+<summary><strong>Storage, privacy and updates</strong></summary>
+
+| Item | Default location |
+| --- | --- |
+| Clips | `~/Videos/MimiClip/<Game>/` |
+| Screenshots and exported copies | `Screenshots/` and `Exports/` under the clips folder |
+| Temporary drag renders | `.share/` under the clips folder, cleaned on startup after a day |
+| Settings | `~/.config/mimiclip/config.toml` |
+| Library metadata | `~/.local/share/mimiclip/library.json` |
+| Thumbnails and cache | `~/.cache/mimiclip/` |
+
+MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it.
+
+Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
+
+**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. To update a clean source checkout, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
+
+</details>
+
+## Contributing
+
+See the [development and testing guide](CONTRIBUTING.md). When [reporting an issue](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose), include the desktop, session type, GPU and steps to reproduce it. Remove personal paths and private media from logs and screenshots.
+
+## Credits and licensing
+
+MimiClip is written in Rust with [egui](https://github.com/emilk/egui). The code uses [GPL-3.0-or-later](LICENSE). [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound. The artwork in `assets/brand/` belongs to Mimi and is excluded from the code licence. Please replace it in forks.

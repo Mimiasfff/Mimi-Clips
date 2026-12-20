@@ -1,11 +1,3 @@
-//! Hardware/software encoder detection.
-//!
-//! MimiClip never assumes a GPU vendor. At startup it asks ffmpeg which
-//! encoders it was built with, then runs a tiny real test encode for each
-//! one so only encoders that actually work on *this* machine are offered.
-//! This is the same idea OBS uses: NVENC, AMF, QSV, VAAPI and Vulkan Video
-//! for H.264 / HEVC / AV1, with x264 / x265 / SVT-AV1 as software fallbacks.
-
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -27,7 +19,6 @@ impl Codec {
             Codec::Av1 => "AV1",
         }
     }
-    /// Rough bits needed relative to H.264 for the same visual quality.
     pub fn efficiency(self) -> f64 {
         match self {
             Codec::H264 => 1.0,
@@ -65,7 +56,6 @@ impl Api {
             Api::Software => "Software (CPU)",
         }
     }
-    /// Lower is preferred when picking "Auto".
     pub fn rank(self) -> u8 {
         match self {
             Api::Nvenc => 0,
@@ -80,11 +70,9 @@ impl Api {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Encoder {
-    /// ffmpeg encoder name, e.g. `hevc_nvenc`.
     pub name: String,
     pub codec: Codec,
     pub api: Api,
-    /// Render node for VAAPI / Vulkan (multi-GPU systems have several).
     pub device: Option<PathBuf>,
 }
 
@@ -101,21 +89,15 @@ impl Encoder {
     }
 }
 
-/// How the encoder should spend bits.
 #[derive(Clone, Copy, Debug)]
 pub enum RateControl {
-    /// Average bitrate in kbit/s, with a peak cap (target-size exports).
     Bitrate { kbps: u32, two_pass_ok: bool },
 }
 
-/// Pieces of an ffmpeg command line for one encoder.
 #[derive(Default, Debug, Clone)]
 pub struct EncoderArgs {
-    /// Goes before `-i` (hardware device setup).
     pub global: Vec<String>,
-    /// Appended to the end of the video filter chain (upload to GPU etc).
     pub filter_tail: String,
-    /// `-c:v ...` and rate control options.
     pub codec: Vec<String>,
     pub supports_two_pass: bool,
 }
@@ -158,8 +140,6 @@ fn ffmpeg_lists() -> String {
         .map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// Probe every encoder ffmpeg knows about. Runs test encodes in parallel;
-/// takes about a second. The result is remembered for `detect_cached`.
 pub fn detect() -> Vec<Encoder> {
     let listing = ffmpeg_lists();
     let list = detect_with(&listing);
@@ -180,8 +160,6 @@ fn cache_path() -> PathBuf {
     crate::config::cache_dir().join("encoders.json")
 }
 
-/// What decides which encoders work: the ffmpeg build, the GPUs and (for
-/// NVIDIA) the driver version.
 fn fingerprint(listing: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -192,22 +170,19 @@ fn fingerprint(listing: &str) -> u64 {
 }
 
 fn save_cache(listing: &str, list: &[Encoder]) {
-    let c = Cached { key: fingerprint(listing), at: chrono::Utc::now().timestamp(), list: list.to_vec() };
+    let c = Cached { key: fingerprint(listing), at: jiff::Timestamp::now().as_second(), list: list.to_vec() };
     if let Ok(s) = serde_json::to_string(&c) {
         let _ = std::fs::create_dir_all(crate::config::cache_dir());
         let _ = std::fs::write(cache_path(), s);
     }
 }
 
-/// `detect`, but reuses the last result (no test encodes at every launch)
-/// while ffmpeg and the GPUs are unchanged, for up to a week. Settings ›
-/// Advanced › "Re-test encoders" forces a fresh check.
 pub fn detect_cached() -> Vec<Encoder> {
     let listing = ffmpeg_lists();
     let cached = std::fs::read_to_string(cache_path()).ok().and_then(|s| serde_json::from_str::<Cached>(&s).ok());
     if let Some(c) = cached
         && c.key == fingerprint(&listing)
-        && chrono::Utc::now().timestamp() - c.at < CACHE_MAX_AGE
+        && jiff::Timestamp::now().as_second() - c.at < CACHE_MAX_AGE
         && !c.list.is_empty()
     {
         return c.list;
@@ -236,7 +211,6 @@ fn detect_with(listing: &str) -> Vec<Encoder> {
     let handles: Vec<_> = jobs.into_iter().map(|e| thread::spawn(move || if test_encode(&e) { Some(e) } else { None })).collect();
     let mut ok: Vec<Encoder> = handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect();
     ok.sort_by_key(|e| (e.api.rank(), e.codec as u8, e.device.clone()));
-    // libaom is very slow; only keep it when SVT-AV1 is missing.
     if ok.iter().any(|e| e.name == "libsvtav1") {
         ok.retain(|e| e.name != "libaom-av1");
     }
@@ -254,7 +228,6 @@ fn test_encode(e: &Encoder) -> bool {
     cmd.args(&args.codec);
     cmd.args(["-f", "null", "-"]);
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    // Guard against drivers that hang.
     match cmd.spawn() {
         Ok(mut child) => {
             let start = std::time::Instant::now();
@@ -275,8 +248,6 @@ fn test_encode(e: &Encoder) -> bool {
     }
 }
 
-/// Build the ffmpeg arguments for one encoder. `fps` sets the keyframe
-/// interval (2 s), which keeps seeking and lossless cuts snappy.
 pub fn encoder_args(e: &Encoder, rc: RateControl, fps: u32) -> EncoderArgs {
     let RateControl::Bitrate { kbps, two_pass_ok } = rc;
     let gop = (fps.max(1) * 2).to_string();
@@ -310,8 +281,6 @@ pub fn encoder_args(e: &Encoder, rc: RateControl, fps: u32) -> EncoderArgs {
             a.global = if dev.is_empty() {
                 s(&["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"])
             } else {
-                // Vulkan selects devices by index/name, not render node; pick by
-                // node order which matches Mesa's enumeration on most systems.
                 let idx = render_nodes().iter().position(|n| n.display().to_string() == dev).unwrap_or(0);
                 s(&["-init_hw_device", &format!("vulkan=vk:{idx}"), "-filter_hw_device", "vk"])
             };
@@ -334,7 +303,6 @@ pub fn encoder_args(e: &Encoder, rc: RateControl, fps: u32) -> EncoderArgs {
         }
     }
     if e.name == "libsvtav1" {
-        // SVT-AV1 rejects -maxrate in VBR mode.
         a.codec.extend(s(&["-b:v", &b, "-g", &gop]));
     } else {
         a.codec.extend(s(&["-b:v", &b, "-maxrate", &max, "-bufsize", &buf, "-g", &gop]));
@@ -342,23 +310,17 @@ pub fn encoder_args(e: &Encoder, rc: RateControl, fps: u32) -> EncoderArgs {
     a
 }
 
-/// Pick the best encoder for a codec ("Auto").
 pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
     list.iter().filter(|e| e.codec == codec).min_by_key(|e| e.api.rank())
 }
-
-// ---------------------------------------------------------------------------
-// gpu-screen-recorder capabilities
 
 #[derive(Clone, Debug, Default)]
 pub struct GsrInfo {
     pub installed: bool,
     pub version: String,
-    /// Codec names gsr reports it can encode (h264, hevc, av1, *_vulkan …).
     pub video_codecs: Vec<String>,
     pub capture_options: Vec<(String, String)>,
     pub audio_devices: Vec<(String, String)>,
-    /// The GPU gsr records with (from its `card_path`).
     pub gpu: Option<crate::gpu::Gpu>,
 }
 
@@ -409,8 +371,6 @@ pub fn gsr_info() -> GsrInfo {
 }
 
 impl GsrInfo {
-    /// Whether gsr supports this codec name. When `--info` could not be
-    /// parsed we optimistically allow everything and let gsr report errors.
     pub fn supports(&self, codec: &str) -> bool {
         self.video_codecs.is_empty() || self.video_codecs.iter().any(|c| c == codec)
     }

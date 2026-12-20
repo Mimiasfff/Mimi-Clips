@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to MimiClip.
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Tell us about the game, desktop or workflow where this would help.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What would make that easier?
+      description: Describe the behaviour you want and any workaround you use today.
+    validations:
+      required: true

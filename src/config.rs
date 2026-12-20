@@ -4,9 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
-    /// gpu-screen-recorder: Wayland (portal) + X11, zero-copy GPU capture.
     Gsr,
-    /// Pure ffmpeg ring buffer (X11 only), any ffmpeg encoder.
     Ffmpeg,
 }
 
@@ -25,22 +23,18 @@ impl ShotFormat {
     }
 }
 
-/// A game you added yourself, recognised by its program file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomGame {
     pub name: String,
-    /// The game's executable (a Linux program or a Windows `.exe`).
     pub path: PathBuf,
 }
 
 impl CustomGame {
-    /// The file name processes are matched against, lowercase.
     pub fn file_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
     }
 }
 
-/// Largest size clips are recorded at (scaled on the GPU before encoding).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaxRes {
     Native,
@@ -59,7 +53,6 @@ impl MaxRes {
             MaxRes::P720 => "720p",
         }
     }
-    /// The `-s` box for gpu-screen-recorder (a limit; aspect is kept).
     pub fn gsr(self) -> Option<&'static str> {
         match self {
             MaxRes::Native => None,
@@ -72,11 +65,8 @@ impl MaxRes {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GsrEncoder {
-    /// gsr picks: NVENC on NVIDIA, VA-API on AMD / Intel.
     Gpu,
-    /// Vulkan Video (`h264_vulkan` …).
     Vulkan,
-    /// x264 on the CPU.
     Cpu,
 }
 
@@ -106,7 +96,6 @@ impl Quality {
             Quality::Ultra => "ultra",
         }
     }
-    /// Bits per pixel per frame used by the ffmpeg backend.
     pub fn bpp(self) -> f64 {
         match self {
             Quality::Medium => 0.05,
@@ -136,15 +125,11 @@ impl TrackKind {
     }
 }
 
-/// One recorded audio track, like SteelSeries Sonar's channels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioTrack {
     pub kind: TrackKind,
     pub enabled: bool,
-    /// Applications (PipeWire `application.name`, case-insensitive) routed to
-    /// this track. Unused for Game (everything not claimed elsewhere) and Mic.
     pub apps: Vec<String>,
-    /// Device for Mic (`default_input` or a source name).
     pub device: String,
 }
 
@@ -201,100 +186,67 @@ pub struct Config {
     pub backend: Backend,
     pub autostart_buffer: bool,
     pub replay_seconds: u32,
-    /// Length of the "save a short clip" hotkey, in seconds.
     pub short_save_seconds: u32,
     pub fps: u32,
     pub quality: Quality,
     pub codec: Codec,
-    /// gpu-screen-recorder settings
     pub gsr_capture: String,
     pub gsr_encoder: GsrEncoder,
     pub show_cursor: bool,
     pub replay_in_ram: bool,
-    /// Pick the lightest recorder settings for this GPU (see recorder::gsr_tuning).
     pub resource_saver: bool,
     pub max_res: MaxRes,
-    /// Games you added (Settings › Games), detected before anything else.
     pub custom_games: Vec<CustomGame>,
-    /// Your own folders for sorting clips (a clip can be in several).
     pub folders: Vec<String>,
-    // --- Screenshots (F7)
     pub screenshot_format: ShotFormat,
-    /// A monitor name (DP-1 …), or "auto": the one being recorded, else the first.
     pub screenshot_monitor: String,
     pub screenshot_clipboard: bool,
-    /// ffmpeg backend: encoder key from `encoders::Encoder::key`.
     pub ffmpeg_encoder: String,
     pub audio_tracks: Vec<AudioTrack>,
-    /// Record one mixed track instead of separate tracks.
     pub merge_audio: bool,
     pub notifications: bool,
-    /// Pop up a small card over games when a clip is saved (Wayland
-    /// compositors with layer shell: KDE, Hyprland, Sway …).
     pub ingame_popup: bool,
     pub close_to_background: bool,
     pub organize_by_game: bool,
-    /// Last-used export encoder key ("auto" = best hardware).
     pub export_encoder: String,
 
-    // --- General
-    /// The welcome tour has been shown (or skipped).
     pub welcome_seen: bool,
-    /// When started at login, go straight to the background.
     pub start_minimized: bool,
     pub save_sound: bool,
-    /// Your own sound for saved clips (WAV, OGG, FLAC, MP3 …); None = the default.
     pub save_sound_file: Option<PathBuf>,
-    /// 0.0 – 1.0.
     pub save_sound_volume: f32,
     pub confirm_trash: bool,
     pub open_editor_after_save: bool,
 
-    // --- Appearance
     pub theme: String,
     pub decorations: bool,
-    /// 0.25 – 2.0
     pub deco_density: f32,
     pub animations: bool,
     pub flag_ribbon: bool,
     pub accent_override: Option<[u8; 3]>,
     pub accent2_override: Option<[u8; 3]>,
-    /// Your own picture for the library header (instead of the banner).
     pub hero_image: Option<PathBuf>,
-    /// Your own picture behind the whole app.
     pub bg_image: Option<PathBuf>,
-    /// 0.0 – 1.0
     pub bg_opacity: f32,
     pub ui_scale: f32,
     pub card_size: CardSize,
 
-    // --- Export defaults
-    /// Index into the editor's preset list (0 Original, 1 High, …).
     pub export_preset: usize,
     pub export_codec: Codec,
     pub export_audio_kbps: u32,
-    /// Upload limit "Make a Discord copy" aims for, in MB.
     pub discord_mb: f64,
-    /// `{title}`, `{game}`, `{date}` are filled in.
     pub export_name_template: String,
     pub reveal_after_export: bool,
 
-    // --- Storage
     pub cleanup_enabled: bool,
-    /// 0 = no size limit
     pub cleanup_max_gb: f32,
-    /// 0 = no age limit
     pub cleanup_max_days: u32,
 
-    // --- Updates
     pub update_check: bool,
     pub update_channel: UpdateChannel,
-    /// Unix seconds of the last successful check.
     pub last_update_check: Option<i64>,
-    /// Version the user chose to skip.
     pub skipped_version: Option<String>,
 
-    // --- Advanced
     pub debug_log: bool,
 }
 
@@ -404,8 +356,6 @@ pub fn data_dir() -> PathBuf {
 pub fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_default().join("mimiclip")
 }
-/// Where the control socket lives: `$XDG_RUNTIME_DIR`, or a private folder
-/// (mode 700) in the cache dir, never the shared /tmp.
 pub fn runtime_dir() -> PathBuf {
     dirs::runtime_dir().unwrap_or_else(|| {
         use std::os::unix::fs::PermissionsExt;
@@ -417,10 +367,6 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 impl Config {
-    /// Load the settings. A file that doesn't fully read is never thrown
-    /// away: every setting that still makes sense is kept, the rest go back
-    /// to their defaults, the original is copied to `config.toml.broken`, and
-    /// the returned message says what happened.
     pub fn load() -> (Config, Option<String>) {
         let p = config_dir().join("config.toml");
         let Ok(text) = std::fs::read_to_string(&p) else { return (Config::default(), None) };
@@ -438,8 +384,6 @@ impl Config {
         (cfg, Some(format!("{what}, so they were reset. The old file is saved as {}.", backup.display())))
     }
 
-    /// Parse settings, keeping every valid key. Returns the keys that had to
-    /// be dropped (`["*"]` when the file isn't TOML at all).
     fn parse_lenient(text: &str) -> (Config, Vec<String>) {
         if let Ok(c) = toml::from_str(text) {
             return (c, vec![]);

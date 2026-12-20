@@ -10,7 +10,7 @@ Categories=AudioVideo;Video;Recorder;
 Keywords=clip;replay;record;shadowplay;moments;gameplay;
 StartupWMClass=io.github.mimiasfff.MimiClip
 StartupNotify=true
-Actions=save;toggle;quit;
+Actions=save;short;mark;screenshot;toggle;quit;
 
 [Desktop Action save]
 Name=Save clip
@@ -23,3 +23,15 @@ Exec=mimiclip toggle
 [Desktop Action quit]
 Name=Quit MimiClip
 Exec=mimiclip quit
+
+[Desktop Action short]
+Name=Save short clip
+Exec=mimiclip save-short
+
+[Desktop Action mark]
+Name=Mark moment
+Exec=mimiclip mark
+
+[Desktop Action screenshot]
+Name=Take screenshot
+Exec=mimiclip screenshot

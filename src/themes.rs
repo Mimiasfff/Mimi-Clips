@@ -1,10 +1,3 @@
-//! Themes: colour palettes, flag stripes and hand-drawn decorations.
-//!
-//! Every decoration is drawn with vector shapes at runtime (paw prints,
-//! hearts, petals …), so themes ship no third-party artwork. People who
-//! want a picture can set their own header and background image in
-//! Settings › Appearance.
-
 use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, epaint::Vertex};
 use std::f32::consts::{PI, TAU};
 use std::sync::RwLock;
@@ -26,15 +19,11 @@ pub struct Palette {
     pub text: Color32,
     pub dim: Color32,
     pub faint: Color32,
-    /// First accent (buttons, selection). Shown as "BLUE" in the code.
     pub accent: Color32,
-    /// Second accent (sizes, highlights). Shown as "PINK" in the code.
     pub accent2: Color32,
-    /// Brightest text / flag white.
     pub hi: Color32,
     pub red: Color32,
     pub green: Color32,
-    /// Fourth audio track colour.
     pub music: Color32,
 }
 
@@ -52,9 +41,7 @@ pub enum Deco {
     Bows,
     Notes,
     Leaves,
-    /// Thigh-high sock stripes across the header.
     Stripes,
-    /// Vaporwave perspective grid across the header.
     Grid,
 }
 
@@ -70,15 +57,12 @@ pub struct Theme {
     pub blurb: &'static str,
     pub group: &'static str,
     pub pal: Palette,
-    /// Stripes for the top ribbon and selection bars.
     pub flag: &'static [Color32],
     pub deco: &'static [Deco],
-    /// Cat (or fox) ears on the sidebar avatar.
     pub ears: bool,
 }
 
-/// Builds a dark palette from a few key colours.
-#[allow(clippy::too_many_arguments)] // reads as one row per theme in THEMES
+#[allow(clippy::too_many_arguments)]
 const fn dark(base: [u32; 4], line: u32, text: u32, dim: u32, faint: u32, accent: u32, accent2: u32, hi: u32, music: u32) -> Palette {
     Palette {
         bg0: hex(base[0]),
@@ -103,7 +87,6 @@ const fn dark(base: [u32; 4], line: u32, text: u32, dim: u32, faint: u32, accent
 const NEUTRAL: [u32; 4] = [0x0B0B10, 0x111117, 0x18181F, 0x212129];
 
 pub static THEMES: &[Theme] = &[
-    // --- Signature ----------------------------------------------------------
     Theme {
         id: "trans",
         name: "Trans Midnight",
@@ -118,7 +101,6 @@ pub static THEMES: &[Theme] = &[
         deco: &[Deco::Sparkles],
         ears: false,
     },
-    // --- Anime --------------------------------------------------------------
     Theme {
         id: "catgirl",
         name: "Catgirl Café",
@@ -249,7 +231,6 @@ pub static THEMES: &[Theme] = &[
         deco: &[Deco::Dots],
         ears: false,
     },
-    // --- Pride --------------------------------------------------------------
     Theme {
         id: "lesbian",
         name: "Lesbian Sunset",
@@ -320,7 +301,6 @@ pub static THEMES: &[Theme] = &[
         deco: &[Deco::Hearts],
         ears: false,
     },
-    // --- Minimal ------------------------------------------------------------
     Theme {
         id: "midnight",
         name: "Midnight",
@@ -358,7 +338,6 @@ pub fn find(id: &str) -> usize {
     THEMES.iter().position(|t| t.id == id).unwrap_or(0)
 }
 
-/// Switch theme, with optional accent overrides from Settings.
 pub fn set(ctx: &egui::Context, id: &str, accent: Option<[u8; 3]>, accent2: Option<[u8; 3]>) {
     let ix = find(id);
     CURRENT.store(ix, Ordering::Relaxed);
@@ -376,15 +355,10 @@ pub fn set(ctx: &egui::Context, id: &str, accent: Option<[u8; 3]>, accent2: Opti
     ctx.request_repaint();
 }
 
-/// Does this theme draw anything that moves?
 pub fn has_motion(t: &Theme) -> bool {
     t.deco.iter().any(|d| d.animated())
 }
 
-// ---------------------------------------------------------------------------
-// Decorations
-
-/// Small deterministic hash → [0, 1).
 fn rnd(seed: u32) -> f32 {
     let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
     x ^= x >> 15;
@@ -398,13 +372,10 @@ fn rnd(seed: u32) -> f32 {
 pub struct DecoOpts {
     pub time: f32,
     pub animate: bool,
-    /// 0 = none … 2 = lots
     pub density: f32,
-    /// Overall strength (0.0 – 1.0) of the scattered shapes.
     pub strength: f32,
 }
 
-/// Scatter the theme's decorations over `rect` (backgrounds, headers).
 pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) {
     let kinds: Vec<Deco> = theme.deco.iter().copied().filter(|d| !matches!(d, Deco::Stripes | Deco::Grid)).collect();
     if kinds.is_empty() || o.density <= 0.0 {
@@ -438,7 +409,6 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
                 let ph = rnd(k ^ 23) * TAU;
                 match kind {
                     Deco::Petals | Deco::Leaves => {
-                        // drift down and sway
                         let speed = 10.0 + rnd(k ^ 29) * 14.0;
                         let h = rect.height() + cell;
                         let y = (c.y - rect.top() + o.time * speed).rem_euclid(h);
@@ -464,13 +434,11 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
     }
 }
 
-/// Decorations specific to wide headers (stripes, grid), drawn under text.
 pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts) {
     let pal = palette();
     for d in theme.deco {
         match d {
             Deco::Stripes => {
-                // thigh-high sock stripes: diagonal bands fading out to the right
                 let band = 16.0;
                 let cols = [pal.accent2, pal.hi, pal.accent];
                 let w = rect.width() * 0.5;
@@ -495,7 +463,6 @@ pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts) {
                 let horizon = rect.top() + rect.height() * 0.55;
                 let col = pal.accent.gamma_multiply(0.22 * o.strength * 2.0);
                 let st = Stroke::new(1.0, col);
-                // sun
                 let sun_c = Pos2::new(rect.left() + rect.width() * 0.28, horizon);
                 let sun_r = rect.height() * 0.32;
                 for i in 0..8 {
@@ -531,7 +498,6 @@ pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts) {
     }
 }
 
-/// Cat/fox ears on top of a circular avatar.
 pub fn ears(p: &Painter, center: Pos2, radius: f32) {
     let pal = palette();
     for side in [-1.0f32, 1.0] {
@@ -551,7 +517,6 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Draw one decoration centred at `c`, `s` ≈ its radius.
 pub fn draw(p: &Painter, kind: Deco, c: Pos2, s: f32, rot: f32, col: Color32, bg: Color32) {
     let r = |v: Vec2| rotate(v, rot);
     match kind {
@@ -577,7 +542,6 @@ pub fn draw(p: &Painter, kind: Deco, c: Pos2, s: f32, rot: f32, col: Color32, bg
             p.line_segment([c + r(Vec2::new(-s * 0.9, 0.0)), c + r(Vec2::new(s * 0.7, 0.0))], Stroke::new(1.2, bg.gamma_multiply(0.6)));
         }
         Deco::Moons => {
-            // crescent: strip between an outer arc and an inner, offset arc
             let mut mesh = Mesh::default();
             let n = 18;
             for i in 0..=n {
@@ -651,7 +615,6 @@ fn ellipse(p: &Painter, c: Pos2, radii: Vec2, rot: f32, col: Color32) {
 }
 
 fn heart(p: &Painter, c: Pos2, s: f32, rot: f32, col: Color32) {
-    // classic construction: a diamond plus two circles
     let r = s * 0.36;
     let d = r * std::f32::consts::SQRT_2;
     let top = c + rotate(Vec2::new(0.0, -s * 0.12), rot);

@@ -66,7 +66,6 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Some("--background") => {
-            // At login: if MimiClip is already running, leave it alone.
             if hotkeys::send("noop") {
                 return Ok(());
             }
@@ -79,7 +78,6 @@ fn main() -> eframe::Result {
         None => {}
     }
 
-    // Single instance: if one is running, just raise it.
     if hotkeys::send(&hotkeys::show_request()) {
         return Ok(());
     }

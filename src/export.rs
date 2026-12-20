@@ -1,7 +1,3 @@
-//! Exporter: GG-style presets with live file-size estimates, size-targeted
-//! encodes (Discord 10 MB etc.) that are verified after encoding, and a
-//! lossless "Original" cut when nothing needs re-encoding.
-
 use crate::encoders::{self, Codec, Encoder, RateControl};
 use crate::media::Probe;
 use std::io::{BufRead, BufReader};
@@ -17,7 +13,6 @@ pub enum Preset {
     High,
     Medium,
     Low,
-    /// Target a file size in MB.
     Target(f64),
 }
 
@@ -83,7 +78,6 @@ impl Fps {
 
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
-    /// Horizontal position in the available travel for a 9:16 crop.
     pub crop: Option<f32>,
     pub preset: Preset,
     pub res: Res,
@@ -94,7 +88,6 @@ pub struct ExportSettings {
     pub name: String,
 }
 
-/// What the exporter will actually do, plus the estimate shown in the UI.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub crop: Option<f32>,
@@ -106,7 +99,6 @@ pub struct Plan {
     pub audio_kbps: u32,
     pub duration: f64,
     pub est_bytes: u64,
-    /// Upper bound for target-size presets.
     pub limit_bytes: Option<u64>,
 }
 
@@ -152,7 +144,6 @@ pub fn plan(
     };
     let (mut w, mut h) = if s.crop.is_some() { (1080, 1920) } else { dims(probe, s.res.height()) };
 
-    // Lossless: one segment, original preset, untouched audio, no scaling.
     if s.preset == Preset::Original
         && segments.len() == 1
         && segments[0].2 == crate::media::Speed::Normal
@@ -181,15 +172,13 @@ pub fn plan(
 
     match s.preset {
         Preset::Target(mb) => {
-            let limit = (mb * 1000.0 * 1000.0) as u64; // Discord counts in MB (10^6)
+            let limit = (mb * 1000.0 * 1000.0) as u64;
             let budget_kbps = limit as f64 * 8.0 * 0.95 / duration / 1000.0;
             let mut a = audio_kbps as f64;
             if has_audio && budget_kbps < 1200.0 {
                 a = 64.0;
             }
             let v = (budget_kbps - a).max(150.0);
-            // Like GG: shrink resolution / fps automatically so the clip
-            // still looks clean at low bitrates (unless the user picked one).
             if s.res == Res::Source && s.crop.is_none() {
                 for cand in [Some(1440), Some(1080), Some(720), Some(540), Some(480), Some(360)] {
                     let (cw, ch) = dims(probe, cand);
@@ -249,8 +238,6 @@ pub fn plan(
     }
 }
 
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, Default)]
 pub struct JobStatus {
     pub progress: f32,
@@ -280,16 +267,25 @@ pub struct JobInput {
     pub fallback: Option<Encoder>,
 }
 
-/// Hidden name an export is written under until it has finished, so an
-/// unfinished file never shows up in the library or in someone's chat.
-pub fn partial_path(out: &Path) -> PathBuf {
-    let name = out.file_stem().map_or_default(|s| s.to_string_lossy().into_owned());
-    out.with_file_name(format!(".{name}.partial.mp4"))
+fn partial_path(out: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    out.with_file_name(format!(".mimiclip-{}-{id}.partial.mp4", std::process::id()))
 }
 
-/// Is this a leftover `partial_path` file?
+fn finish_export(part: &Path, destination: &Path) -> Result<(), String> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, part, CWD, destination, RenameFlags::NOREPLACE).map_err(|error| {
+        if error == rustix::io::Errno::EXIST {
+            "Another file already has that name. Choose a different export name.".into()
+        } else {
+            format!("Couldn't save the export: {error}")
+        }
+    })
+}
+
 pub fn is_partial(p: &Path) -> bool {
-    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.') && n.ends_with(".partial.mp4"))
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".mimiclip-") && n.ends_with(".partial.mp4"))
 }
 
 pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
@@ -300,7 +296,7 @@ pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
     input.out = partial_path(&final_out);
     thread::spawn(move || {
         let res = run(&input, &st, &cc, &ctx).and_then(|(part, size)| {
-            std::fs::rename(&part, &final_out).map_err(|e| format!("Couldn't save the export: {e}"))?;
+            finish_export(&part, &final_out)?;
             Ok((final_out, size))
         });
         if res.is_err() {
@@ -312,6 +308,14 @@ pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
         ctx.request_repaint();
     });
     Job { status, cancel }
+}
+
+fn output_size(path: &Path) -> Result<u64, String> {
+    let bytes = std::fs::metadata(path).map_err(|e| format!("Cannot read encoded file: {e}"))?.len();
+    if bytes == 0 {
+        return Err("The encoder returned an empty file.".into());
+    }
+    Ok(bytes)
 }
 
 fn run(
@@ -339,14 +343,13 @@ fn run(
         cmd.args(["-t", &format!("{:.3}", b - a), "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"]);
         cmd.arg(&input.out);
         run_ffmpeg(cmd, input.plan.duration, 0.1, 1.0, st, cancel, ctx)?;
-        let size = std::fs::metadata(&input.out).map_or(0, |m| m.len());
+        let size = output_size(&input.out)?;
         return Ok((input.out.clone(), size));
     }
 
     let mut enc = input.encoder.clone().ok_or("No encoder available for this codec.")?;
     let mut plan = input.plan.clone();
-    // Up to two size retries, plus one more run if the fallback encoder
-    // has to take over.
+    let mut retries = 0;
     for attempt in 0..4 {
         let res = encode(input, &plan, &enc, st, cancel, ctx, attempt);
         if cancel.load(Ordering::Relaxed) {
@@ -355,12 +358,18 @@ fn run(
         }
         match res {
             Ok(()) => {
-                let size = std::fs::metadata(&input.out).map_or(0, |m| m.len());
+                let size = output_size(&input.out)?;
                 if let Some(limit) = plan.limit_bytes
                     && size > limit
-                    && attempt < 2
                 {
-                    // Encoder overshot: shrink the bitrate and retry.
+                    if retries >= 2 {
+                        return Err(format!(
+                            "Export is still {} after two retries. Trim the clip or raise the {} size limit.",
+                            crate::media::human_size(size),
+                            crate::media::human_size(limit)
+                        ));
+                    }
+                    retries += 1;
                     let ratio = limit as f64 / size as f64 * 0.95;
                     plan.video_kbps = ((plan.video_kbps as f64 * ratio) as u32).max(100);
                     st.lock().unwrap().note = Some(format!("{} was over the limit, re-encoding smaller…", crate::media::human_size(size)));
@@ -381,7 +390,6 @@ fn run(
             }
         }
     }
-    // Only reached when the fallback encoder was needed on the last attempt.
     Err("The export failed with every encoder MimiClip tried.".into())
 }
 
@@ -412,7 +420,6 @@ fn encode(
     let audible: Vec<(usize, f32)> = input.volumes.iter().copied().enumerate().filter(|(_, v)| *v > 0.001).collect();
     let n = input.segments.len();
 
-    // Mix the chosen audio tracks at their editor volumes.
     if !audible.is_empty() {
         for (i, v) in &audible {
             fc.push_str(&format!("[0:a:{i}]volume={v:.3},aresample=48000[t{i}];"));
@@ -454,7 +461,6 @@ fn encode(
     }
 
     let _ = std::fs::create_dir_all(crate::config::cache_dir());
-    // Unique per job: an export and a drag-out render can run at once.
     static NEXT_PASSLOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let passlog =
         crate::config::cache_dir().join(format!("x264pass-{}-{}", std::process::id(), NEXT_PASSLOG.fetch_add(1, Ordering::Relaxed)));
@@ -486,8 +492,6 @@ fn encode(
             cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", &format!("{}k", plan.audio_kbps.max(32)), "-ac", "2"]);
         }
         if first_pass {
-            // Audio is still mapped (the filter graph needs every output
-            // connected) but goes to the null muxer.
             cmd.args(["-f", "null", "/dev/null"]);
         } else {
             cmd.args(["-movflags", "+faststart"]);
@@ -561,7 +565,6 @@ mod tests {
     use crate::encoders::Codec;
     use std::time::Duration;
 
-    /// 12 s 1080p60 clip with two audio tracks (like Game + Mic).
     fn make_clip(dir: &Path) -> PathBuf {
         let p = dir.join("src.mp4");
         let st = Command::new("ffmpeg")
@@ -601,9 +604,6 @@ mod tests {
         }
     }
 
-    /// Exports 12–18 s of `MIMICLIP_EXPORT_FILE` to `MIMICLIP_EXPORT_OUT`
-    /// the way the editor does. Run with `cargo test --release
-    /// export_real_clip -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn export_real_clip() {
@@ -630,6 +630,22 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_exports_keep_independent_files() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-exports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("clip.mp4");
+        let one = partial_path(&output);
+        let two = partial_path(&output);
+        assert_ne!(one, two);
+        std::fs::write(&one, b"first").unwrap();
+        std::fs::write(&two, b"second").unwrap();
+        finish_export(&one, &output).unwrap();
+        assert!(finish_export(&two, &output).is_err());
+        assert_eq!(std::fs::read(output).unwrap(), b"first");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn export_pipeline() {
         let dir = std::env::temp_dir().join(format!("mimiclip-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -644,8 +660,6 @@ mod tests {
         let sw = encs.iter().find(|e| e.name == "libx264").cloned();
         println!("hardware pick: {:?}", best.as_ref().map(super::super::encoders::Encoder::label));
 
-        // 1. Size target (like Discord) on the auto-picked encoder, two segments,
-        //    second track muted.
         let segs = vec![(1.0, 4.0, crate::media::Speed::Normal), (6.0, 10.0, crate::media::Speed::Normal)];
         let vols = vec![1.0, 0.0];
         let plan1 = plan(&settings(Preset::Target(2.0)), &probe, size, &segs, &vols, 1.0);
@@ -667,7 +681,6 @@ mod tests {
         assert!((p1.duration - 7.0).abs() < 0.25, "segments joined to {}", p1.duration);
         assert_eq!(p1.audio_streams, 1, "tracks mixed into one");
 
-        // Portrait slow motion must re-encode even with the Original preset.
         use crate::media::Speed;
         let mut vertical = settings(Preset::Original);
         vertical.crop = Some(0.75);
@@ -684,7 +697,26 @@ mod tests {
             assert!((result.duration - 2.).abs() < 0.08, "{result:?}");
         }
 
-        // 2. Software two-pass target.
+        let impossible = dir.join("too-small.mp4");
+        let segments = vec![(0., 0.5, crate::media::Speed::Normal)];
+        let volumes = vec![1., 0.];
+        let mut tiny = plan(&settings(Preset::Target(1.)), &probe, size, &segments, &volumes, 1.);
+        tiny.limit_bytes = Some(1);
+        tiny.width = 320;
+        tiny.height = 180;
+        let err = run_job(JobInput {
+            src: src.clone(),
+            out: impossible.clone(),
+            plan: tiny,
+            segments,
+            volumes,
+            encoder: sw.clone(),
+            fallback: None,
+        })
+        .unwrap_err();
+        assert!(err.contains("size limit"), "{err}");
+        assert!(!impossible.exists());
+
         let plan2 = plan(&settings(Preset::Target(1.0)), &probe, size, &[(0.0, 8.0, crate::media::Speed::Normal)], &[1.0, 1.0], 1.0);
         let out2 = dir.join("x264.mp4");
         let (_, s2) = run_job(JobInput {
@@ -700,7 +732,6 @@ mod tests {
         println!("x264 two-pass: {s2} bytes");
         assert!(s2 <= 1_000_000 && s2 > 600_000, "two-pass size {s2}");
 
-        // 3. Quality preset: estimate vs reality.
         let plan3 = plan(&settings(Preset::Medium), &probe, size, &[(0.0, 12.0, crate::media::Speed::Normal)], &[1.0, 0.5], 1.0);
         let est = plan3.est_bytes;
         let out3 = dir.join("medium.mp4");
@@ -716,7 +747,6 @@ mod tests {
         .expect("medium export");
         println!("medium: estimate {est} actual {s3} ({:.0}%)", s3 as f64 / est as f64 * 100.0);
 
-        // 4. Lossless cut keeps every track.
         let plan4 = plan(&settings(Preset::Original), &probe, size, &[(2.0, 10.0, crate::media::Speed::Normal)], &[1.0, 1.0], 1.0);
         assert!(plan4.copy);
         let out4 = dir.join("copy.mp4");
@@ -734,7 +764,6 @@ mod tests {
         println!("copy: est {} actual {s4}, dur {}", plan4.est_bytes, p4.duration);
         assert_eq!(p4.audio_streams, 2);
         assert!((p4.duration - 8.0).abs() < 0.6);
-        // Finished exports were renamed into place; no hidden partials remain.
         assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !is_partial(&e.path())));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -754,7 +783,6 @@ mod tests {
         let mut d = cfg.clone();
         d.audio_tracks[2].device = "alsa_input.usb-fifine.mono-fallback".into();
         assert_eq!(args(&d)[2], "device:alsa_input.usb-fifine.mono-fallback");
-        // Chat switched on with no apps records nothing: Mic must stay "Mic".
         let mut e = cfg.clone();
         e.audio_tracks[1].apps.clear();
         use crate::config::TrackKind::{Game, Mic, Music};

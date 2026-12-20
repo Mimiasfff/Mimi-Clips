@@ -2,21 +2,26 @@
 name = "mimiclip"
 description = "A lightweight, open-source game clipper for Linux"
 license = "GPL-3.0-or-later"
-repository = ""
+repository = "https://github.com/Mimiasfff/Mimi-Clips"
+readme = "README.md"
+keywords = ["linux", "gameplay", "replay", "wayland", "video"]
+categories = ["multimedia::video", "gui"]
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 ashpd = { version = "0.14.3", features = ["global_shortcuts"] }
-chrono = "0.4.46"
 dirs = "7.0.0"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
 futures-util = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2.192"
 raw-window-handle = "0.6"
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
+rustix = { version = "1.1.6", features = ["fs"] }
+semver = "1.0.28"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt"] }
 toml = "1.2.3"

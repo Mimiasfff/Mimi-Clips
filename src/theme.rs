@@ -1,7 +1,3 @@
-//! Shared look and widgets: fonts, egui style, colour accessors for the
-//! active theme (see `themes.rs` for the catalogue), flag stripes, buttons
-//! and cards.
-
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Pos2, Rect, Stroke, StrokeKind, TextStyle, Vec2,
     epaint::Vertex,
@@ -10,10 +6,6 @@ use std::sync::Arc;
 
 pub use crate::themes::{current_theme, palette};
 
-// Colour accessors. They read the active theme, so switching themes in
-// Settings recolours the whole app on the next frame. The names are kept
-// from the original trans-flag palette: BLUE() / PINK() / WHITE() are the
-// theme's first accent, second accent and highlight.
 macro_rules! colour_fns {
     ($($name:ident => $field:ident),* $(,)?) => {$(
         #[allow(non_snake_case)]
@@ -74,7 +66,6 @@ pub fn install(ctx: &egui::Context) {
     apply_style(ctx);
 }
 
-/// (Re)apply egui's widget style from the active palette.
 pub fn apply_style(ctx: &egui::Context) {
     let pal = palette();
     ctx.set_theme(egui::Theme::Dark);
@@ -137,7 +128,6 @@ pub fn apply_style(ctx: &egui::Context) {
     });
 }
 
-/// The theme's flag (trans flag by default) as horizontal bands.
 pub fn flag_bands(p: &egui::Painter, rect: Rect, rounding: CornerRadius) {
     let cols = current_theme().flag;
     let n = cols.len();
@@ -157,7 +147,6 @@ pub fn flag_bands(p: &egui::Painter, rect: Rect, rounding: CornerRadius) {
     }
 }
 
-/// Vertical flag stripe (for accent bars on selected items).
 pub fn flag_bar(p: &egui::Painter, rect: Rect) {
     let cols = current_theme().flag;
     let h = rect.height() / cols.len() as f32;
@@ -167,7 +156,6 @@ pub fn flag_bar(p: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Horizontal gradient between colors (used for the hero fade and accents).
 pub fn hgradient(p: &egui::Painter, rect: Rect, stops: &[Color32]) {
     if stops.len() < 2 {
         return;
@@ -207,7 +195,6 @@ pub fn card_frame() -> egui::Frame {
         .inner_margin(egui::Margin::same(16))
 }
 
-/// A filled, accent-colored button.
 pub fn primary_button(ui: &mut egui::Ui, text: &str, color: Color32, enabled: bool) -> egui::Response {
     let txt = egui::RichText::new(text).font(font_bold(14.0)).color(if enabled { BG0() } else { DIM() });
     let b = egui::Button::new(txt)

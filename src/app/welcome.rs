@@ -1,31 +1,18 @@
-//! The welcome tour: a short animated walkthrough of what MimiClip does and
-//! how to use it. Shown on first launch and from Settings › About.
-//!
-//! Every illustration is drawn live with the active theme's colours. With
-//! Settings › Appearance › "Animate" switched off, pages appear without
-//! motion and each illustration shows its finished state.
-
 use super::*;
 use crate::themes::{self, Deco, THEMES};
 use std::f32::consts::{PI, TAU};
 
 const PAGES: usize = 8;
-/// Seconds for a page to slide in, and for the tour to open / close.
 const SLIDE: f32 = 0.5;
 const FADE: f32 = 0.35;
-/// The moment each illustration is frozen at when animations are off.
 const STILL: f32 = 2.4;
 
 pub struct Welcome {
     page: usize,
-    /// +1 when moving forward, -1 when going back (slide direction).
     dir: f32,
-    /// When the current page appeared, the tour opened, and it started closing.
     since: f64,
     opened: f64,
     closing: Option<f64>,
-    /// Not drawn yet: the clock starts on the first frame it's shown (the
-    /// window may open long after the tour was queued at startup).
     pending: bool,
 }
 
@@ -43,8 +30,6 @@ impl Welcome {
     }
 }
 
-// --- easing ------------------------------------------------------------------
-
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
@@ -54,14 +39,12 @@ fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
 }
 
-/// Overshoots a little, then settles (for things that "pop" in).
 fn ease_back(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let c1 = 1.70158;
     1.0 + (c1 + 1.0) * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
 }
 
-/// 0 → 1 while `t` goes from `start` to `start + len`.
 fn span(t: f32, start: f32, len: f32) -> f32 {
     ((t - start) / len).clamp(0.0, 1.0)
 }
@@ -71,9 +54,6 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-// --- what each page says -----------------------------------------------------
-
-/// Live details shown in the tour.
 struct Facts {
     profile: egui::TextureId,
     secs: u32,
@@ -128,8 +108,6 @@ fn copy(page: usize, f: &Facts) -> (String, String) {
     };
     (title, body)
 }
-
-// --- the overlay ---------------------------------------------------------------
 
 enum Act {
     None,
@@ -196,7 +174,6 @@ impl App {
         let enter = ease_out(age(w.since) / SLIDE);
         let t = if motion { (now - w.since) as f32 } else { STILL };
         if motion {
-            // ~60 fps is plenty for these animations, even on 144 Hz+ screens.
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
 
@@ -205,7 +182,6 @@ impl App {
         let last = page == PAGES - 1;
         let mut act = Act::None;
 
-        // Keyboard: ← → Enter, Esc.
         ctx.input(|i| {
             if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::Enter) {
                 act = if last { Act::Close } else { Act::Go(page + 1) };
@@ -218,7 +194,6 @@ impl App {
 
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("welcome-tour")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            // Swallow clicks so nothing behind the tour reacts.
             let _ = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
             ui.multiply_opacity(vis);
             let p = ui.painter().clone();
@@ -234,7 +209,6 @@ impl App {
             let band = Rect::from_min_size(card.min, Vec2::new(card.width(), 5.0));
             theme::flag_bands(&p, band, CornerRadius { nw: R_LG + 4, ne: R_LG + 4, sw: 0, se: 0 });
 
-            // Page content slides in from the side it's coming from.
             let slide = Vec2::new(dir * 44.0 * (1.0 - enter), 0.0);
             let art = Rect::from_min_size(card.min + Vec2::new(28.0, 30.0), Vec2::new(card.width() - 56.0, card.height() * 0.5));
             let mut pp = p.with_clip_rect(art.expand(8.0));
@@ -257,7 +231,6 @@ impl App {
                 ui.label(RichText::new(body).font(font(14.5)).color(DIM()));
             });
 
-            // Footer: progress dots, then the buttons.
             let foot = Rect::from_min_max(
                 Pos2::new(card.left() + 40.0, card.bottom() - 62.0),
                 Pos2::new(card.right() - 32.0, card.bottom() - 18.0),
@@ -327,8 +300,6 @@ impl App {
     }
 }
 
-// --- illustrations -----------------------------------------------------------------
-
 fn draw_page(p: &egui::Painter, page: usize, r: Rect, t: f32, f: &Facts) {
     match page {
         0 => art_hello(p, r, t, f),
@@ -342,7 +313,6 @@ fn draw_page(p: &egui::Painter, page: usize, r: Rect, t: f32, f: &Facts) {
     }
 }
 
-/// Mimi's picture in a circle, with the theme's two accent rings.
 fn avatar(p: &egui::Painter, tex: egui::TextureId, c: Pos2, radius: f32) {
     if radius < 1.0 {
         return;
@@ -364,7 +334,6 @@ fn arc(p: &egui::Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: 
     p.add(egui::Shape::line(pts, stroke));
 }
 
-/// The theme's favourite decoration (paws for catgirls, petals for sakura …).
 fn theme_deco() -> Deco {
     themes::current_theme().deco.iter().copied().find(|d| !matches!(d, Deco::Stripes | Deco::Grid)).unwrap_or(Deco::Sparkles)
 }
@@ -405,7 +374,6 @@ fn art_hello(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     twinkles(p, c, 150.0, t, 10, t - 0.5);
 }
 
-/// A thumbnail-ish frame: two-tone scene with a horizon.
 fn frame_tile(p: &egui::Painter, rect: Rect, k: i32, alpha: f32) {
     let hue = (k as f32 * 0.9).sin() * 0.5 + 0.5;
     let top = mix(BLUE(), PINK(), hue).gamma_multiply(0.55 * alpha);
@@ -426,7 +394,6 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let offset = (t * speed) % pitch;
     let base = (t * speed / pitch).floor() as i32;
     let appear = ease_out(span(t, 0.0, 0.6));
-    // film strip
     let strip = Rect::from_center_size(Pos2::new(r.center().x, y), Vec2::new(r.width(), h + 22.0));
     p.rect_filled(strip, CornerRadius::same(8), BG0().gamma_multiply(appear));
     let mut x = r.left() - offset;
@@ -447,12 +414,10 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
             );
         }
     }
-    // old footage fades away on the left
     let fade = Rect::from_min_max(strip.min - Vec2::new(2.0, 2.0), Pos2::new(r.left() + r.width() * 0.38, strip.bottom() + 2.0));
     theme::hgradient(p, fade, &[BG1(), BG1().gamma_multiply(0.85), BG1().gamma_multiply(0.0)]);
     p.text(Pos2::new(r.left() + 6.0, strip.bottom() + 16.0), egui::Align2::LEFT_TOP, "older moments are let go", font(12.0), FAINT());
 
-    // the kept window
     let keep = ease_out(span(t, 0.5, 0.7));
     let win =
         Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.56, strip.top() - 10.0), Pos2::new(r.right() - 2.0, strip.bottom() + 10.0));
@@ -465,7 +430,6 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let pill = Rect::from_center_size(lp, g.size() + Vec2::new(18.0, 8.0));
     p.rect_filled(pill, CornerRadius::same(255), BLUE().gamma_multiply(keep));
     p.galley(pill.center() - g.size() / 2.0, g, BG0());
-    // recording light
     let pulse = 0.55 + 0.45 * (t * 4.0).sin();
     let rec = Pos2::new(win.right() - 16.0, strip.bottom() + 26.0);
     p.circle_filled(rec, 5.0, RED().gamma_multiply(pulse * keep));
@@ -514,7 +478,6 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
             x += 34.0;
         }
     }
-    // flash when the keys go down
     let flash = span(ph, 0.6, 0.6);
     if flash > 0.0 && flash < 1.0 {
         p.circle_stroke(
@@ -523,7 +486,6 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
             Stroke::new(3.0 * (1.0 - flash), PINK().gamma_multiply(1.0 - flash)),
         );
     }
-    // the library on the right
     let lib = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.56, r.top() + 30.0), Pos2::new(r.right() - 6.0, r.bottom() - 20.0));
     p.rect_filled(lib, CornerRadius::same(12), BG0());
     p.text(lib.left_top() + Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, "Your clips", font_bold(13.0), TEXT());
@@ -536,7 +498,6 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
             Vec2::new(cw, ch),
         )
     };
-    // a new clip arrives in the first slot; the others move along
     let fly = ease_in_out(span(ph, 0.95, 0.8));
     for i in 0..5 {
         let from = slot(i);
@@ -552,7 +513,6 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
         let glow = 1.0 - span(ph, 2.2, 0.8);
         mini_card(p, Rect::from_center_size(c, size), 7, 1.0, glow);
     }
-    // toast
     let toast_in = ease_out(span(ph, 1.7, 0.35)) * (1.0 - span(ph, 3.0, 0.35));
     if toast_in > 0.0 {
         let tr = Rect::from_min_size(Pos2::new(lib.right() - 190.0, lib.top() - 22.0 + 10.0 * (1.0 - toast_in)), Vec2::new(184.0, 34.0));
@@ -582,7 +542,6 @@ fn art_audio(p: &egui::Painter, r: Rect, t: f32) {
         let col = theme::track_color(*kind);
         p.circle_filled(Pos2::new(x0 + dx, y), 6.0, col.gamma_multiply(a));
         p.text(Pos2::new(x0 + 16.0 + dx, y), egui::Align2::LEFT_CENTER, kind.label(), font_bold(15.0), WHITE().gamma_multiply(a));
-        // per-clip volume: Chat dips, the rest stay
         let vol =
             if *kind == TrackKind::Chat { 1.0 - 0.6 * ease_in_out(span(t % 5.0, 1.2, 0.9)) * (1.0 - span(t % 5.0, 3.8, 0.9)) } else { 1.0 };
         let meter = Rect::from_min_max(Pos2::new(x0 + 100.0 + dx, y - 7.0), Pos2::new(x1 - 70.0 + dx, y + 7.0));
@@ -634,7 +593,6 @@ fn art_editor(p: &egui::Painter, r: Rect, t: f32) {
     p.circle_filled(Pos2::new(play, tl.top() - 10.0), 4.0, WHITE());
     p.text(Pos2::new(tl.left(), tl.bottom() + 20.0), egui::Align2::LEFT_TOP, "drag the blue and pink handles to trim", font(12.0), FAINT());
 
-    // export size
     let panel = Rect::from_min_max(Pos2::new(tl.right() + 28.0, r.top() + 34.0), Pos2::new(r.right() - 4.0, r.bottom() - 26.0));
     p.rect_filled(panel, CornerRadius::same(12), BG0());
     p.text(panel.left_top() + Vec2::new(16.0, 14.0), egui::Align2::LEFT_TOP, "EXPORT SIZE", font_bold(11.0), DIM());
@@ -675,7 +633,6 @@ fn cursor(p: &egui::Painter, tip: Pos2, grab: bool) {
         tip + Vec2::new(17.0, 15.5) * s,
     ];
     p.add(egui::Shape::closed_line(pts.clone(), Stroke::new(3.0, Color32::from_black_alpha(160))));
-    // fill the arrow as two convex halves
     p.add(egui::Shape::convex_polygon(vec![pts[0], pts[1], pts[2], pts[5], pts[6]], WHITE(), Stroke::NONE));
     p.add(egui::Shape::convex_polygon(vec![pts[2], pts[3], pts[4], pts[5]], WHITE(), Stroke::NONE));
     if grab {
@@ -687,11 +644,9 @@ fn art_share(p: &egui::Painter, r: Rect, t: f32) {
     let cycle = 4.2;
     let ph = t % cycle;
     let fade_all = 1.0 - span(ph, 3.85, 0.3);
-    // the clip in MimiClip
     let card = Rect::from_min_size(Pos2::new(r.left() + 20.0, r.center().y - 52.0), Vec2::new(150.0, 112.0));
     mini_card(p, card, 4, 1.0, 0.0);
     p.text(card.center_bottom() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_TOP, "MimiClip", font_semi(12.0), FAINT());
-    // a chat app
     let win = Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.46, r.top() + 14.0), Pos2::new(r.right() - 4.0, r.bottom() - 14.0));
     let over = span(ph, 1.4, 0.2) * (1.0 - span(ph, 1.9, 0.2));
     p.rect_filled(win, CornerRadius::same(12), BG0());
@@ -709,14 +664,12 @@ fn art_share(p: &egui::Painter, r: Rect, t: f32) {
     let input = Rect::from_min_max(Pos2::new(win.left() + 12.0, win.bottom() - 36.0), Pos2::new(win.right() - 12.0, win.bottom() - 12.0));
     p.rect_filled(input, CornerRadius::same(8), BG2());
     p.text(win.center_top() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, "any app", font_semi(11.5), FAINT());
-    // the dropped clip shows up as a message
     let sent = ease_back(span(ph, 1.95, 0.45)) * fade_all;
     if sent > 0.0 {
         let w = win.width() * 0.5;
         let msg = Rect::from_min_size(Pos2::new(win.right() - 14.0 - w * sent, win.top() + 106.0), Vec2::new(w, w * 0.62) * sent);
         mini_card(p, msg, 4, fade_all, 0.0);
     }
-    // the drag
     let grab_at = card.center();
     let drop_at = win.center() + Vec2::new(0.0, 10.0);
     let start = card.right_bottom() + Vec2::new(60.0, 40.0);
@@ -801,7 +754,6 @@ fn check(p: &egui::Painter, c: Pos2, ok: bool, draw: f32) {
     }
 }
 
-/// Shorten `text` in the middle ("~/Vid…/MimiClip") until it fits `max_w`.
 fn fit(p: &egui::Painter, text: &str, font: &egui::FontId, max_w: f32) -> String {
     let width = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), WHITE()).size().x;
     if width(text) <= max_w {

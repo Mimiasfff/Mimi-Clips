@@ -1,5 +1,3 @@
-//! ffmpeg / ffprobe helpers: probing, still frames, and the preview player.
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -14,18 +12,13 @@ pub struct Probe {
     pub height: u32,
     pub fps: f64,
     pub vcodec: String,
-    /// Total bitrate in bits/s.
     pub bitrate: u64,
     pub audio_streams: usize,
-    /// Stream titles if the file has them.
     pub audio_titles: Vec<String>,
-    /// `PROBE_REV` when this was taken; older cached probes are redone.
     #[serde(default)]
     pub rev: u32,
 }
 
-/// Bump when `probe` learns something new, so cached probes are redone.
-/// 1: `fps` is the rate the clip was recorded at, not its average.
 pub const PROBE_REV: u32 = 1;
 
 pub fn probe(path: &Path) -> Option<Probe> {
@@ -51,10 +44,6 @@ pub fn probe(path: &Path) -> Option<Probe> {
                 p.fps = if r > 0.0 && (avg - r).abs() < r * 0.01 {
                     snap_rate(r)
                 } else {
-                    // Variable frame rate (gpu-screen-recorder writes these):
-                    // the average is dragged down wherever the game ran slow,
-                    // and showing a 60 fps clip at, say, 56.6 fps drops a
-                    // frame every few hundred ms.
                     recorded_rate(path).or((avg > 0.0).then_some(avg)).or((r > 0.0).then_some(r)).unwrap_or(60.0)
                 };
                 p.fps = p.fps.clamp(1.0, 1000.0);
@@ -78,12 +67,9 @@ pub fn probe(path: &Path) -> Option<Probe> {
     (p.width > 0).then_some(p)
 }
 
-/// Frame rates recordings are usually made at.
 const COMMON_RATES: [f64; 18] =
     [23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0, 72.0, 75.0, 90.0, 100.0, 119.88, 120.0, 144.0, 165.0, 240.0];
 
-/// The nearest common rate if `fps` is within 3 % of one, else `fps`
-/// rounded.
 fn snap_rate(fps: f64) -> f64 {
     let near = COMMON_RATES.iter().copied().min_by(|a, b| (a - fps).abs().total_cmp(&(b - fps).abs()));
     match near {
@@ -92,8 +78,6 @@ fn snap_rate(fps: f64) -> f64 {
     }
 }
 
-/// The rate a variable-frame-rate video was recorded at, from the frame
-/// timestamps of its first minute.
 fn recorded_rate(path: &Path) -> Option<f64> {
     let out = crate::process::command("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+60"])
@@ -107,9 +91,6 @@ fn recorded_rate(path: &Path) -> Option<f64> {
     rate_from_timestamps(&mut pts)
 }
 
-/// The usual gap between frames, taken at the lower quartile: slow
-/// stretches (a game hitching, a loading screen) only make gaps longer,
-/// so most of the short gaps are frames at the full rate.
 fn rate_from_timestamps(pts: &mut [f64]) -> Option<f64> {
     pts.sort_by(f64::total_cmp);
     let mut gaps: Vec<f64> = pts.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0005).collect();
@@ -136,7 +117,6 @@ pub struct RgbaFrame {
     pub data: Vec<u8>,
 }
 
-/// Decode one frame at `t` seconds, scaled to `width` (height keeps aspect).
 pub fn frame_at(path: &Path, t: f64, width: u32, src_w: u32, src_h: u32) -> Option<RgbaFrame> {
     let (w, h) = scaled(width, src_w, src_h);
     let out = crate::process::command("ffmpeg")
@@ -157,7 +137,6 @@ pub fn scaled(width: u32, src_w: u32, src_h: u32) -> (usize, usize) {
     (w.max(2) as usize, h.max(2) as usize)
 }
 
-/// Write a JPEG thumbnail for the library grid.
 pub fn make_thumbnail(path: &Path, out: &Path, duration: f64) -> bool {
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -174,55 +153,30 @@ pub fn make_thumbnail(path: &Path, out: &Path, duration: f64) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-// ---------------------------------------------------------------------------
-// Preview player. Picture and sound are two ffmpeg processes:
-//
-// * video is decoded to RGBA at real time (`-re`) into a short queue, and
-//   the UI shows each frame when the wall clock says it is due;
-// * sound is mixed and played through PulseAudio/PipeWire, paced by the
-//   sound card.
-//
-// They used to share one process, but then the sound card's bursty pacing
-// held up the picture and frames arrived late (about one in five dropped).
-// The sound process starts when the first frame is ready, and pictures are
-// shown `AV_DELAY` later than that, which is about how long the sound takes
-// to come out of the speakers.
-
-/// How long after the first frame is ready the sound is heard: ffmpeg
-/// start-up plus the PulseAudio buffer below.
 const AV_DELAY: f64 = 0.075;
-/// PulseAudio buffer for the sound process, in ms.
 const PULSE_BUFFER_MS: u32 = 40;
 
 pub struct Player {
     speed: f64,
     audio: Mutex<Option<Child>>,
-    /// The sound process, spawned once the first frame is ready.
     audio_cmd: Mutex<Option<std::process::Command>>,
-    /// Volume changes for the sound process (see `set_volumes`).
     mixer: Mutex<Mixer>,
     stop: Arc<AtomicBool>,
-    /// Decoded frames waiting for their presentation time.
     queue: Arc<Mutex<std::collections::VecDeque<(f64, RgbaFrame)>>>,
-    /// (wall time, clip time) the clock is anchored at.
     clock: Mutex<Option<(std::time::Instant, f64)>>,
-    /// When to start the sound process.
     audio_at: Mutex<Option<std::time::Instant>>,
     reader_done: Arc<AtomicBool>,
-    /// Seconds a frame lasts.
     frame_dt: f64,
     pub start_pos: f64,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: players started on this thread write their sound here.
     static TEST_AUDIO_WAV: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 struct Mixer {
     stdin: Option<std::process::ChildStdin>,
-    /// Gains the sound process has now.
     sent: Vec<f32>,
     last: Option<std::time::Instant>,
 }
@@ -250,8 +204,6 @@ impl Speed {
     }
 }
 
-// Prefer the discrete AMD card on hybrid desktops. Other drivers may
-// not expose VRAM size, so retain render node order as a tie-breaker.
 fn preview_device() -> Option<&'static Path> {
     static DEVICE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DEVICE
@@ -275,14 +227,9 @@ pub struct PlayRequest<'a> {
     pub src_w: u32,
     pub src_h: u32,
     pub fps: f64,
-    /// Per-track gain (0.0 = muted), in stream order.
     pub volumes: Vec<f32>,
 }
 
-/// Frames shown this much after the clock starts: the sound delay rounded
-/// to whole frames, plus half a frame so each frame falls due halfway
-/// between two screen refreshes (when the screen runs at the clip's rate)
-/// and timer jitter can't push it a refresh early or late.
 fn lead(fps: f64) -> f64 {
     ((AV_DELAY * fps).round() + 0.5) / fps
 }
@@ -322,13 +269,9 @@ impl Player {
             }
         };
 
-        // Every track goes into the mix, muted ones at 0, so volume and mute
-        // changes are sent to the running process (`set_volumes`) instead of
-        // restarting playback.
         let tracks = req.volumes.len();
         let audio_cmd = (tracks > 0).then(|| {
             let mut cmd = crate::process::command("ffmpeg");
-            // ffmpeg reads filter commands from stdin; check it often.
             cmd.args(["-nostats", "-stats_period", "0.02"]);
             seek(&mut cmd, 0.);
             let mut fc = String::new();
@@ -340,7 +283,6 @@ impl Player {
             fc.push_str(req.speed.audio());
             #[cfg(test)]
             if let Some(wav) = TEST_AUDIO_WAV.with(|w| w.borrow().clone()) {
-                // Tests: write the sound to a file, paced like a sound card.
                 fc.push_str(",arealtime[aout]");
                 cmd.args(["-filter_complex", &fc, "-map", "[aout]", "-ac", "2", "-y"]).arg(wav);
                 cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -358,17 +300,11 @@ impl Player {
         let queue: Arc<Mutex<std::collections::VecDeque<(f64, RgbaFrame)>>> = Arc::new(Mutex::new(Default::default()));
         let reader_done = Arc::new(AtomicBool::new(false));
         let (s2, q2, d2) = (stop.clone(), queue.clone(), reader_done.clone());
-        // Room for the frames decoded while the clock waits out the lead,
-        // plus slack for decoding hiccups.
         let cap = ((lead(fps) + 0.1) * fps).ceil() as usize + 2;
         thread::spawn(move || {
             let size = w * h * 4;
             let mut n: u64 = 0;
-            // The spawning thread owns the decoder until it is reaped.
-            // Poll even during partial reads so cancellation and a stalled
-            // hardware startup never block the UI.
             use std::os::fd::AsRawFd;
-            // At thumbnail sizes device setup costs more than the short decode.
             let gpu = if w > 640 { preview_device() } else { None };
             for device in gpu.map(Some).into_iter().chain([None]) {
                 let hardware = device.is_some();
@@ -391,7 +327,6 @@ impl Player {
                         if s2.load(Ordering::Relaxed) || (hardware && n == 0 && began.elapsed().as_secs() >= 1) {
                             break 'decode;
                         }
-                        // SAFETY: fd points to one live pollfd and out owns its descriptor.
                         match unsafe { libc::poll(&mut fd, 1, 40) } {
                             0 => continue,
                             -1 => break 'decode,
@@ -431,9 +366,6 @@ impl Player {
         })
     }
 
-    /// The newest frame that is due now. The clock starts (and the sound
-    /// with it) the first time this is called with a frame ready; call it
-    /// from the UI thread, which outlives the sound process.
     pub fn take_frame(&self) -> Option<(f64, RgbaFrame)> {
         let now = std::time::Instant::now();
         let mut q = self.queue.lock().unwrap();
@@ -444,7 +376,6 @@ impl Player {
             *self.audio_at.lock().unwrap() = Some(now);
         }
         let (t0, p0) = (*clock)?;
-        // The sound starts AV_DELAY before it should be heard.
         let start_audio = self.audio_at.lock().unwrap().is_some_and(|t| now >= t);
         if start_audio
             && let Some(mut cmd) = self.audio_cmd.lock().unwrap().take()
@@ -464,26 +395,17 @@ impl Player {
         out
     }
 
-    /// Start playing exactly at `at` (instead of when the first frame is
-    /// ready): the first frame is shown then and the sound is heard then.
-    /// Used to join the next kept section on seamlessly at a cut. Call it
-    /// before the first `take_frame`.
     pub fn schedule(&self, at: std::time::Instant) {
         *self.clock.lock().unwrap() = Some((at, self.start_pos));
         let audio = at.checked_sub(std::time::Duration::from_secs_f64(AV_DELAY)).unwrap_or(at);
         *self.audio_at.lock().unwrap() = Some(audio);
     }
 
-    /// When the picture reaches clip time `t` (once the clock runs).
     pub fn wall_time_of(&self, t: f64) -> Option<std::time::Instant> {
         let (t0, p0) = (*self.clock.lock().unwrap())?;
         Some(t0 + std::time::Duration::from_secs_f64((t - p0).max(0.0) / self.speed))
     }
 
-    /// Apply per-track gains (0 = muted) to the sound that is playing. Call
-    /// it every frame: ffmpeg takes about one command per 100 ms, so changes
-    /// are sent one track at a time at that pace and the newest value wins
-    /// (dragging a slider never builds up a backlog).
     pub fn set_volumes(&self, gains: &[f32]) {
         let mut m = self.mixer.lock().unwrap();
         if m.last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(100)) {
@@ -491,7 +413,6 @@ impl Player {
         }
         let Some(i) = gains.iter().zip(&m.sent).position(|(g, s)| (g - s).abs() > 0.004) else { return };
         let Some(stdin) = m.stdin.as_mut() else { return };
-        // `c` is ffmpeg's "send a command to a filter" key.
         let line = format!("cvolume@t{i} -1 volume {:.3}\n", gains[i].max(0.0));
         if stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_ok() {
             m.sent[i] = gains[i];
@@ -519,9 +440,6 @@ impl Drop for Player {
     }
 }
 
-// ---------------------------------------------------------------------------
-
-/// "Decode the frame at `t`, `width` pixels wide, of a `src_w`×`src_h` video."
 struct FrameRequest {
     path: PathBuf,
     t: f64,
@@ -530,7 +448,6 @@ struct FrameRequest {
     src_h: u32,
 }
 
-/// Background worker that serves "frame at t" requests, newest wins.
 pub struct FrameWorker {
     req: Arc<Mutex<Option<FrameRequest>>>,
     pub result: Arc<Mutex<Option<(f64, RgbaFrame)>>>,
@@ -564,31 +481,21 @@ impl FrameWorker {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Timeline extras: audio waveforms and the places the recording dropped frames.
-
-/// Waveform resolution: peaks per track across the whole clip.
 pub const WAVE_BUCKETS: usize = 800;
 
-/// A stretch where the recording has fewer frames than its rate (the game
-/// or the PC was running slow, or the recorder skipped frames).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameDrop {
     pub start: f64,
     pub end: f64,
-    /// Frames per second actually recorded there.
     pub fps: f64,
 }
 
 #[derive(Default)]
 pub struct Analysis {
-    /// Per audio track, `WAVE_BUCKETS` peak levels from 0 to 1.
     pub peaks: Vec<Vec<f32>>,
     pub drops: Vec<FrameDrop>,
 }
 
-/// Waveforms and frame drops for the editor timeline (a second or so of
-/// work; run it on a background thread).
 pub fn analyze(path: &Path, probe: &Probe) -> Analysis {
     let mut a = Analysis { drops: frame_drops(path, probe.fps), ..Default::default() };
     for i in 0..probe.audio_streams {
@@ -597,7 +504,6 @@ pub fn analyze(path: &Path, probe: &Probe) -> Analysis {
     a
 }
 
-/// Peak level of audio track `track` in `WAVE_BUCKETS` slices.
 fn waveform(path: &Path, track: usize, duration: f64) -> Option<Vec<f32>> {
     const RATE: f64 = 2000.0;
     let out = crate::process::command("ffmpeg")
@@ -635,9 +541,6 @@ fn frame_drops(path: &Path, fps: f64) -> Vec<FrameDrop> {
     drops_from_timestamps(&mut pts, fps)
 }
 
-/// Stretches with frames missing: gaps longer than 1.5 frames, merged when
-/// less than a quarter second apart, kept if they last at least 0.3 s or
-/// hold a hitch of 3+ frames.
 fn drops_from_timestamps(pts: &mut [f64], fps: f64) -> Vec<FrameDrop> {
     if fps <= 0.0 || pts.len() < 2 {
         return vec![];
@@ -645,10 +548,7 @@ fn drops_from_timestamps(pts: &mut [f64], fps: f64) -> Vec<FrameDrop> {
     pts.sort_by(f64::total_cmp);
     let dt = 1.0 / fps;
     let mut out: Vec<FrameDrop> = vec![];
-    // (start, end of the last slow gap, frames, biggest gap)
     let mut cur: Option<(f64, f64, usize, f64)> = None;
-    // Normal frames since the last slow gap: part of the stretch only if
-    // another slow gap follows soon.
     let mut pending = 0;
     let flush = |c: (f64, f64, usize, f64), out: &mut Vec<FrameDrop>| {
         let len = c.1 - c.0;
@@ -724,7 +624,6 @@ mod tests {
         );
         let wav = dir.join("out.wav");
         TEST_AUDIO_WAV.with(|w| *w.borrow_mut() = Some(wav.clone()));
-        // Track 2 starts muted, track 1 at full volume.
         let p = Player::start(PlayRequest {
             speed: Speed::Normal,
             path: &src,
@@ -743,7 +642,6 @@ mod tests {
             if p.take_frame().is_some() {
                 frames += 1;
             }
-            // At 1 s, turn track 1 down to 10 %.
             if t0.elapsed().as_secs_f64() > 1.0 {
                 p.set_volumes(&[0.1, 0.0]);
             }
@@ -770,7 +668,6 @@ mod tests {
 
     #[test]
     fn slow_stretches_are_found() {
-        // 2 s at 60, 1.5 s at 37, 2 s at 60, one 100 ms hitch, 1 s at 60.
         let mut pts = vec![];
         let mut t = 0.0;
         for (n, step, pause) in [(120, 1.0 / 60.0, 0.0), (55, 1.0 / 37.0, 0.0), (120, 1.0 / 60.0, 0.1), (60, 1.0 / 60.0, 0.0)] {
@@ -785,15 +682,12 @@ mod tests {
         assert!((d[0].start - 2.0).abs() < 0.05 && (d[0].end - 3.5).abs() < 0.1, "{d:?}");
         assert!((d[0].fps - 37.0).abs() < 2.0, "{d:?}");
         assert!(d[1].end - d[1].start < 0.2, "{d:?}");
-        // A clean recording has none.
         let mut clean: Vec<f64> = (0..600).map(|i| i as f64 / 60.0).collect();
         assert!(drops_from_timestamps(&mut clean, 60.0).is_empty());
     }
 
     #[test]
     fn variable_rate_clips_get_the_rate_they_were_recorded_at() {
-        // 11 s of a game at 37 fps, then 50 s at a steady 60 (with jitter):
-        // the average is about 56.6, which is what made exports stutter.
         let mut pts = Vec::new();
         let mut t = 0.0;
         for i in 0..407 {
@@ -829,7 +723,6 @@ mod tests {
                 .success()
         );
         let pr = probe(&src).unwrap();
-        // Sound goes to a file, not the speakers.
         TEST_AUDIO_WAV.with(|w| *w.borrow_mut() = Some(dir.join("a.wav")));
         let p = Player::start(PlayRequest {
             speed: Speed::Normal,
@@ -863,8 +756,6 @@ mod tests {
         let still = frame_at(&src, 3.0, 320, pr.width, pr.height).unwrap();
         assert_eq!((still.w, still.h), (320, 180));
         drop(p);
-        // A muted quarter-speed preview advances the source by 250 ms per
-        // second of wall time, with no sound process.
         let slow = Player::start(PlayRequest {
             path: &src,
             start: 1.,
@@ -897,8 +788,6 @@ mod tests {
 mod pacing {
     use super::*;
 
-    /// Plays 10–12 s then 15–17 s of `MIMICLIP_PACE_FILE` joined like the
-    /// editor joins kept sections, and counts 60 Hz ticks with no new frame.
     #[test]
     #[ignore]
     fn seamless_cut() {
@@ -969,9 +858,6 @@ mod pacing {
         println!("shown {shown}, ticks with no new frame {empty}; around the cut: {}", around_cut.join(" "));
     }
 
-    /// Plays `MIMICLIP_PACE_FILE` (from 10 s, 8 s long) the way the editor
-    /// does on a 60 Hz screen and counts ticks that show no new frame or
-    /// skip one. Run with `cargo test --release pacing -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn preview_pacing() {
