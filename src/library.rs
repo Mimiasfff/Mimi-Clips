@@ -294,6 +294,7 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 /// Like `unique_path`, but creates the (empty) file so a second writer
 /// running at the same moment can't pick the same name.
+#[cfg(unix)]
 pub fn claim_unique_path(dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
     loop {
         let p = unique_path(dir, stem, ext);

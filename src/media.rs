@@ -177,6 +177,9 @@ impl Player {
         cmd.args(["-filter_complex", &fc]);
         cmd.args(["-map", "[v]", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         if !audible.is_empty() {
+            #[cfg(windows)]
+            cmd.args(["-map", "[aout]", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:2"]);
+            #[cfg(unix)]
             // A short PulseAudio buffer makes the sound card pace the whole
             // pipeline, which keeps picture and sound together.
             cmd.args([
@@ -196,7 +199,15 @@ impl Player {
             ]);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        if !audible.is_empty() {
+            cmd.args(["-loglevel", "quiet"]).stderr(Stdio::piped());
+        }
         let mut child = cmd.spawn().ok()?;
+        #[cfg(windows)]
+        if let Some(pcm) = child.stderr.take() {
+            thread::spawn(move || crate::audio::play(pcm));
+        }
         let mut out = child.stdout.take()?;
         let stop = Arc::new(AtomicBool::new(false));
         let queue: Arc<Mutex<std::collections::VecDeque<(f64, RgbaFrame)>>> = Arc::new(Mutex::new(Default::default()));

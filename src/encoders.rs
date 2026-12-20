@@ -186,7 +186,11 @@ fn fingerprint(listing: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     listing.hash(&mut h);
+    #[cfg(windows)]
+    crate::desktop::gpu_names().hash(&mut h);
+    #[cfg(unix)]
     render_nodes().hash(&mut h);
+    #[cfg(unix)]
     std::fs::read_to_string("/proc/driver/nvidia/version").unwrap_or_default().lines().next().hash(&mut h);
     h.finish()
 }
@@ -220,10 +224,16 @@ pub fn detect_cached() -> Vec<Encoder> {
 fn detect_with(listing: &str) -> Vec<Encoder> {
     let built: Vec<&(&str, Codec, Api)> = CANDIDATES.iter().filter(|(name, _, _)| listing.split_whitespace().any(|w| w == *name)).collect();
 
+    #[cfg(unix)]
     let nodes = render_nodes();
     let mut jobs: Vec<Encoder> = Vec::new();
     for (name, codec, api) in built {
         match api {
+            #[cfg(windows)]
+            Api::Vulkan => jobs.push(Encoder { name: name.to_string(), codec: *codec, api: *api, device: None }),
+            #[cfg(windows)]
+            Api::Vaapi => (),
+            #[cfg(unix)]
             Api::Vaapi | Api::Vulkan => {
                 for n in &nodes {
                     jobs.push(Encoder { name: name.to_string(), codec: *codec, api: *api, device: Some(n.clone()) });
@@ -353,6 +363,7 @@ pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
 #[derive(Clone, Debug, Default)]
 pub struct GsrInfo {
     pub installed: bool,
+    #[cfg(unix)]
     pub version: String,
     /// Codec names gsr reports it can encode (h264, hevc, av1, *_vulkan …).
     pub video_codecs: Vec<String>,
@@ -360,6 +371,12 @@ pub struct GsrInfo {
     pub audio_devices: Vec<(String, String)>,
 }
 
+#[cfg(windows)]
+pub fn gsr_info() -> GsrInfo {
+    GsrInfo { audio_devices: crate::audio::microphones(), ..Default::default() }
+}
+
+#[cfg(unix)]
 pub fn gsr_info() -> GsrInfo {
     let mut info = GsrInfo::default();
     let Ok(out) = crate::process::command("gpu-screen-recorder").arg("--version").output() else {

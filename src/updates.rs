@@ -16,10 +16,14 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const CHANGELOG: &[(&str, &[&str])] = &[(
     "0.1.0",
     &[
-        "Replay buffer through GPU Screen Recorder (Wayland) or FFmpeg (X11)",
+        if cfg!(windows) {
+            "Windows screen capture with an FFmpeg replay buffer"
+        } else {
+            "Replay buffer through GPU Screen Recorder (Wayland) or FFmpeg (X11)"
+        },
         "Separate Game, Chat, Mic and Music audio tracks with a per-clip mixer",
         "Editor with trimming, splitting and an exporter that shows file sizes",
-        "Every major GPU encoder: NVENC, AMF, QSV, VA-API and Vulkan Video",
+        "Hardware encoder detection and software fallback",
         "Drag clips straight into Discord, a browser or a folder",
         "Themes: Catgirl Café, Femboy Pastel, Sakura Dream, pride flags and more",
     ],

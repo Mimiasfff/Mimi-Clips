@@ -1,6 +1,8 @@
 # MimiClip
 
-A lightweight, open-source game clipper for Linux. Keep a replay buffer running while you play, hit a hotkey to save the last moments, then trim, rebalance the audio and export at the size you need. Think SteelSeries Moments, made for Linux and written in Rust.
+**Windows test build** · This local port is based on [test-branch](https://github.com/Mimiasfff/Mimi-Clips/tree/test-branch) at e3198ed, including the welcome tour. See [Windows setup and controls](WINDOWS.md) for capture, audio, startup and build instructions. The Linux instructions below apply to the Linux build.
+
+A lightweight, open-source game clipper for Windows and Linux. Keep a replay buffer running while you play, hit a hotkey to save the last moments, then trim, rebalance the audio and export at the size you need. Written in Rust.
 
 ## Features
 
@@ -28,7 +30,7 @@ A lightweight, open-source game clipper for Linux. Keep a replay buffer running 
 - **Settings for everything.** Launch at login, background start, save sounds, export defaults, automatic cleanup of old clips (favourites are never touched, and everything goes to the trash), an Updates page, logs and reset in Advanced.
 - **Light on resources.** While recording, the UI uses about 1% of one CPU core, and it doesn't redraw while the window is unfocused. Encoding runs on your GPU.
 
-## Install
+## Linux install
 
 You need **ffmpeg** (thumbnails, editor, exporter) and **[gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** (recording).
 
@@ -42,7 +44,7 @@ sudo pacman -S ffmpeg gpu-screen-recorder
 
 `install.sh` builds a release binary and installs it to `~/.local/bin`, along with a desktop entry. You need a Rust toolchain from [rustup.rs](https://rustup.rs).
 
-## Hotkeys
+## Linux hotkeys
 
 On desktops that support the XDG **GlobalShortcuts** portal (KDE Plasma 6, GNOME 48+, Hyprland), MimiClip registers its hotkeys the first time it starts. Your desktop asks you to confirm them, and you can rebind them in its shortcut settings.
 
@@ -60,7 +62,7 @@ mimiclip encoders  # list the encoders that work on this PC
 
 While the replay buffer is on, closing the window only minimizes MimiClip so it keeps recording, like GG. Hotkeys and `mimiclip save` keep working while it's minimized. To close it completely, click **Quit** in the sidebar, right-click MimiClip in your taskbar or app menu and choose **Quit MimiClip**, or run `mimiclip quit`. You can turn this off in Settings › Recording ("Keep recording when the window is closed").
 
-## Recording engines
+## Linux recording engines
 
 | Engine | Sessions | Encoders | Per-app audio tracks |
 |---|---|---|---|
@@ -69,7 +71,7 @@ While the replay buffer is on, closing the window only minimizes MimiClip so it 
 
 On Wayland the only unprivileged way to capture the screen is the desktop portal, which is why GPU Screen Recorder is the default there. Exporting always uses the full ffmpeg encoder list.
 
-## Where things live
+## Where things live on Linux
 
 - Clips: `~/Videos/MimiClip/<Game>/` (exports go in `Exports/`). You can change this in Settings.
 - Drag-out renders: `~/Videos/MimiClip/.share/`. They are kept for a day so the receiving app can finish uploading, then removed the next time MimiClip starts.

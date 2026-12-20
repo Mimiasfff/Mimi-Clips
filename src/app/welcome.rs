@@ -86,12 +86,12 @@ fn copy(page: usize, f: &Facts) -> (String, String) {
     let (title, body) = match page {
         0 => (
             "Hi, I'm Mimi – welcome to MimiClip!".to_string(),
-            "MimiClip is a lightweight game clipper for Linux. It quietly remembers the last moments of your game, so when something amazing happens, one key press turns it into a clip. Here's how it works – it only takes a minute.".to_string(),
+            "MimiClip is a lightweight game clipper. It quietly remembers the last moments of your game, so when something amazing happens, one key press turns it into a clip. Here's how it works – it only takes a minute.".to_string(),
         ),
         1 => (
             "The replay buffer is always rolling".into(),
             format!(
-                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. Nothing is written to disk until you save, and recording runs on your graphics card's video encoder, so your games keep their frames.",
+                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. By default the buffer stays in memory. MimiClip looks for a GPU encoder and can also use your CPU.",
                 f.secs
             ),
         ),
@@ -166,8 +166,8 @@ impl App {
             .map_or_else(|| "Alt+F10".to_string(), |(_, t)| t.clone());
         let home = dirs::home_dir().unwrap_or_default();
         let folder = match self.cfg.clips_dir.strip_prefix(&home) {
-            Ok(rel) => format!("~/{}", rel.display()),
-            Err(_) => self.cfg.clips_dir.display().to_string(),
+            Ok(rel) if !cfg!(windows) => format!("~/{}", rel.display()),
+            _ => self.cfg.clips_dir.display().to_string(),
         };
         Facts { profile: self.brand.profile.id(), secs: self.cfg.replay_seconds, hotkey, running: self.rec.is_running(), folder }
     }

@@ -463,7 +463,7 @@ fn encode(
         if first_pass {
             // Audio is still mapped (the filter graph needs every output
             // connected) but goes to the null muxer.
-            cmd.args(["-f", "null", "/dev/null"]);
+            cmd.args(["-f", "null", "-"]);
         } else {
             cmd.args(["-movflags", "+faststart"]);
             cmd.arg(&input.out);
@@ -669,6 +669,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn gsr_audio_tracks() {
         let cfg = crate::config::Config::default();

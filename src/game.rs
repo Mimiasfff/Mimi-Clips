@@ -5,7 +5,9 @@
 //! Wine / Proton (Lutris, Heroic, Bottles …), or a few native launchers.
 //! Falls back to "Desktop".
 
+#[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs;
 
 const IGNORE_EXE: &[&str] = &[
@@ -51,6 +53,24 @@ const IGNORE_EXE: &[&str] = &[
     "pressure-vessel-wrap",
 ];
 
+#[cfg(windows)]
+pub fn detect() -> String {
+    let Some(path) = crate::desktop::foreground() else { return "Desktop".into() };
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return "Desktop".into() };
+    if IGNORE_EXE.contains(&name.to_lowercase().as_str()) || name.eq_ignore_ascii_case("mimiclip.exe") {
+        return "Desktop".into();
+    }
+    for dir in path.ancestors().skip(1) {
+        if dir.parent().and_then(|p| p.file_name()).is_some_and(|s| s.eq_ignore_ascii_case("common"))
+            && let Some(title) = dir.file_name()
+        {
+            return title.to_string_lossy().into_owned();
+        }
+    }
+    prettify(&path.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+#[cfg(unix)]
 pub fn detect() -> String {
     // Candidates are ranked by resident memory: the game is almost always
     // the biggest process, launchers and updaters are small.
@@ -131,7 +151,29 @@ fn prettify(s: &str) -> String {
 
 /// Make a string safe to use as a file/folder name.
 pub fn sanitize(s: &str) -> String {
-    let t: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' || c.is_control() { ' ' } else { c }).collect();
-    let t = t.trim().trim_matches('.').to_string();
+    let t: String = s
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' || (cfg!(windows) && r#"<>"/\|?*"#.contains(c)) || c.is_control() { ' ' } else { c })
+        .collect();
+    let t = t.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    #[cfg(windows)]
+    {
+        let base = t.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+        if matches!(base.as_str(), "CON" | "AUX" | "NUL" | "PRN" | "CONIN$" | "CONOUT$")
+            || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.as_bytes()[3].is_ascii_digit())
+        {
+            return format!("_{t}");
+        }
+    }
     if t.is_empty() { "Clip".into() } else { t }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn filenames_are_safe() {
+        assert_eq!(super::sanitize("con.mp4"), "_con.mp4");
+        assert_eq!(super::sanitize(".."), "Clip");
+        assert_eq!(super::sanitize("Level:1?*."), "Level 1");
+    }
 }
