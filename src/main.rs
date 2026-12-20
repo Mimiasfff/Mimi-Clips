@@ -11,6 +11,7 @@ mod hotkeys;
 mod icons;
 mod library;
 mod media;
+mod overlay;
 mod process;
 mod recorder;
 mod theme;
@@ -24,6 +25,8 @@ const HELP: &str = "MimiClip – a lightweight game clipper for Linux
 USAGE:
     mimiclip            open MimiClip (or focus the running one)
     mimiclip save       save a clip from the running replay buffer
+    mimiclip save-short save a short clip (the last 15 s by default)
+    mimiclip mark       mark this moment (shows up on the clip's timeline)
     mimiclip screenshot take a screenshot
     mimiclip toggle     start / stop the replay buffer
     mimiclip show       bring the window to the front
@@ -54,7 +57,7 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
-        Some(cmd @ ("save" | "toggle" | "show" | "screenshot" | "quit")) => {
+        Some(cmd @ ("save" | "save-short" | "mark" | "toggle" | "show" | "screenshot" | "quit")) => {
             let req = if cmd == "show" { hotkeys::show_request() } else { cmd.to_string() };
             if !hotkeys::send(&req) {
                 eprintln!("MimiClip isn't running.");

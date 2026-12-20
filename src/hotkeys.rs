@@ -15,6 +15,10 @@ use std::thread;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Save,
+    /// Save only the last `short_save_seconds`.
+    SaveShort,
+    /// Bookmark this moment in the replay buffer.
+    Mark,
     Toggle,
     /// Raise the window. Carries the launcher's Wayland activation token
     /// (`XDG_ACTIVATION_TOKEN`), which lets us un-minimize and focus it.
@@ -28,6 +32,8 @@ impl Command {
         let mut words = s.split_whitespace();
         match words.next()? {
             "save" | "save-clip" => Some(Command::Save),
+            "save-short" => Some(Command::SaveShort),
+            "mark" => Some(Command::Mark),
             "toggle" | "toggle-replay" => Some(Command::Toggle),
             "show" => Some(Command::Show(words.next().map(str::to_string))),
             "screenshot" => Some(Command::Screenshot),
@@ -144,6 +150,8 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     let session = gs.create_session(CreateSessionOptions::default()).await?;
     let shortcuts = [
         NewShortcut::new("save-clip", "Save clip (last N seconds)").preferred_trigger("ALT+F10"),
+        NewShortcut::new("save-short", "Save a short clip").preferred_trigger("ALT+F9"),
+        NewShortcut::new("mark", "Mark this moment").preferred_trigger("ALT+F8"),
         NewShortcut::new("toggle-replay", "Start / stop the replay buffer").preferred_trigger("ALT+SHIFT+F10"),
         NewShortcut::new("screenshot", "Take a screenshot").preferred_trigger("F7"),
     ];
@@ -163,6 +171,8 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     while let Some(ev) = activated.next().await {
         let cmd = match ev.shortcut_id() {
             "save-clip" => Command::Save,
+            "save-short" => Command::SaveShort,
+            "mark" => Command::Mark,
             "toggle-replay" => Command::Toggle,
             "screenshot" => Command::Screenshot,
             _ => continue,
@@ -175,6 +185,17 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     }
     drop(session);
     Ok(())
+}
+
+/// A short-lived notification that replaces the previous one of its kind
+/// (pressing "mark" several times doesn't stack them up).
+pub fn notify_brief(title: &str, body: &str, icon: Option<&std::path::Path>) {
+    let mut cmd = std::process::Command::new("notify-send");
+    cmd.args(["-a", "MimiClip", "-u", "low", "-t", "2000", "-h", "string:x-canonical-private-synchronous:mimiclip-brief"]);
+    if let Some(i) = icon {
+        cmd.arg("-i").arg(i);
+    }
+    crate::process::spawn_detached(cmd.arg(title).arg(body));
 }
 
 pub fn notify(title: &str, body: &str, icon: Option<&std::path::Path>) {

@@ -69,8 +69,13 @@ impl App {
                 let size = std::fs::metadata(&p).map_or(0, |m| m.len());
                 let copied = if self.cfg.screenshot_clipboard && clipboard_tool().is_some() { " · copied" } else { "" };
                 self.toast(format!("Screenshot saved · {}{copied}", human_size(size)), GREEN());
-                if self.cfg.notifications {
-                    hotkeys::notify("Screenshot saved", &p.display().to_string(), Some(&p));
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !(self.cfg.ingame_popup
+                    && !self.window_focused
+                    && crate::overlay::show("Screenshot saved", &format!("{}{copied}", human_size(size))))
+                    && self.cfg.notifications
+                {
+                    hotkeys::notify("Screenshot saved", &name, Some(&p));
                 }
             }
             Err(e) => self.toast(format!("Screenshot failed: {e}"), RED()),
@@ -169,6 +174,8 @@ fn copy_image(path: &Path, ext: &str) {
 
 /// The full-size screenshot viewer.
 pub struct Viewer {
+    edit: Option<ShotEdit>,
+    saving: Option<Receiver<Result<PathBuf, String>>>,
     path: PathBuf,
     /// The screenshots shown in the grid when it was opened, for ← / →.
     list: Vec<PathBuf>,
@@ -178,7 +185,7 @@ pub struct Viewer {
 
 impl App {
     pub(super) fn open_viewer(&mut self, path: PathBuf, list: Vec<PathBuf>) {
-        self.viewer = Some(Viewer { path, list, tex: None, loading: None });
+        self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None });
     }
 
     /// The key bound to "Take a screenshot", as the desktop reports it.
@@ -194,6 +201,25 @@ impl App {
 
     pub(super) fn viewer_overlay(&mut self, ctx: &egui::Context) {
         let Some(v) = &mut self.viewer else { return };
+        if let Some(rx) = &v.saving {
+            match rx.try_recv() {
+                Ok(Ok(path)) => {
+                    let game = self.lib.clips.iter().find(|c| c.path == v.path).map_or_default(|c| c.meta.game.clone());
+                    self.lib.add_new(&path, ClipMeta { game, ..Default::default() });
+                    v.list.insert(0, path.clone());
+                    v.path = path;
+                    v.edit = None;
+                    v.saving = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                result => {
+                    v.saving = None;
+                    let err = result.ok().and_then(Result::err).unwrap_or_else(|| "Image worker stopped".into());
+                    self.toast(format!("Couldn't save copy: {err}"), RED());
+                    return;
+                }
+            }
+        }
         // Load the full image off the UI thread.
         if v.tex.as_ref().is_none_or(|(p, _)| *p != v.path) && v.loading.as_ref().is_none_or(|(p, _)| *p != v.path) {
             let (tx, rx) = channel();
@@ -233,7 +259,7 @@ impl App {
         let mut close = false;
         let mut act: Option<&str> = None;
         let modal_open = self.confirm_trash.is_some() || self.rename.is_some() || self.edit.is_some();
-        if !modal_open {
+        if !modal_open && v.edit.is_none() {
             ctx.input(|i| {
                 if i.key_pressed(egui::Key::Escape) {
                     close = true;
@@ -261,43 +287,67 @@ impl App {
             let mut bar_ui = ui.new_child(
                 egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(24.0, 12.0))).layout(Layout::left_to_right(Align::Center)),
             );
-            bar_ui.vertical(|ui| {
-                ui.label(RichText::new(clip.title()).font(font_bold(17.0)).color(WHITE()));
-                let when: chrono::DateTime<chrono::Local> = clip.modified.into();
-                let dims = clip.dims.map_or_default(|(w, h)| format!(" · {w}×{h}"));
-                let pos = idx.map_or_default(|i| format!("  ·  {} of {}", i + 1, v.list.len()));
-                ui.label(
-                    RichText::new(format!("{} · {}{dims} · {}{pos}", clip.game(), when.format("%b %-d, %H:%M"), human_size(clip.size)))
-                        .font(font(12.5))
-                        .color(DIM()),
-                );
-            });
-            bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.button("Close").on_hover_text("Close (Esc)").clicked() {
-                    close = true;
+            if let Some(edit) = &mut v.edit {
+                if v.saving.is_some() {
+                    bar_ui.label("Saving copy…");
+                } else if bar_ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    v.edit = None;
+                } else {
+                    edit.toolbar(&mut bar_ui);
+                    if theme::primary_button(&mut bar_ui, "Save as copy", BLUE(), true).clicked() {
+                        let (tx, rx) = channel();
+                        let src = v.path.clone();
+                        let edits = edit.clone();
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(edits.save(&src).map_err(|e| e.to_string()));
+                            ctx.request_repaint();
+                        });
+                        v.saving = Some(rx);
+                    }
                 }
-                if ui.button(RichText::new("Move to trash…").color(RED())).on_hover_text("Delete").clicked() {
-                    act = Some("trash");
-                }
-                if ui.button("Show in folder").clicked() {
-                    act = Some("reveal");
-                }
-                if ui.button("Open in image viewer").clicked() {
-                    act = Some("open");
-                }
-                if clipboard_tool().is_some() && ui.button("Copy").clicked() {
-                    act = Some("copy");
-                }
-                let fav = clip.meta.favorite;
-                if ui
-                    .button(RichText::new(if fav { "★ Favorite" } else { "☆ Favorite" }).color(if fav { PINK() } else { TEXT() }))
-                    .clicked()
-                {
-                    act = Some("fav");
-                }
-            });
-
+            } else {
+                bar_ui.vertical(|ui| {
+                    ui.set_max_width((bar.width() - 700.).max(120.));
+                    ui.add(egui::Label::new(RichText::new(clip.title()).font(font_bold(17.0)).color(WHITE())).truncate());
+                    let when: chrono::DateTime<chrono::Local> = clip.modified.into();
+                    let dims = clip.dims.map_or_default(|(w, h)| format!(" · {w}×{h}"));
+                    let pos = idx.map_or_default(|i| format!("  ·  {} of {}", i + 1, v.list.len()));
+                    ui.label(
+                        RichText::new(format!("{} · {}{dims} · {}{pos}", clip.game(), when.format("%b %-d, %H:%M"), human_size(clip.size)))
+                            .font(font(12.5))
+                            .color(DIM()),
+                    );
+                });
+                bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui.button("Close").on_hover_text("Close (Esc)").clicked() {
+                        close = true;
+                    }
+                    if ui.button(RichText::new("Move to trash…").color(RED())).on_hover_text("Delete").clicked() {
+                        act = Some("trash");
+                    }
+                    if ui.button("Show in folder").clicked() {
+                        act = Some("reveal");
+                    }
+                    if ui.button("Open in image viewer").clicked() {
+                        act = Some("open");
+                    }
+                    if ui.add_enabled(tex.is_some(), egui::Button::new("Edit")).clicked() {
+                        v.edit = Some(ShotEdit::default());
+                    }
+                    if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
+                        act = Some("copy");
+                    }
+                    let fav = clip.meta.favorite;
+                    if ui
+                        .button(RichText::new(if fav { "★ Favorite" } else { "☆ Favorite" }).color(if fav { PINK() } else { TEXT() }))
+                        .clicked()
+                    {
+                        act = Some("fav");
+                    }
+                });
+            }
             // The picture, fitted, with arrows at the sides.
             let area =
                 Rect::from_min_max(Pos2::new(rect.left() + 70.0, bar.bottom() + 8.0), Pos2::new(rect.right() - 70.0, rect.bottom() - 24.0));
@@ -308,10 +358,16 @@ impl App {
                     let r = Rect::from_center_size(area.center(), ts * s);
                     egui::Image::new(t).corner_radius(CornerRadius::same(R_MD)).paint_at(ui, r);
                     theme::stroke_rect(ui.painter(), r, R_MD, Stroke::new(1.0, LINE()));
+                    if let Some(edit) = &mut v.edit {
+                        edit.canvas(ui, r, v.saving.is_none());
+                    }
                 }
                 None => {
                     ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", font(15.0), DIM());
                 }
+            }
+            if v.edit.is_some() {
+                return;
             }
             for (target, left) in [(&prev, true), (&next, false)] {
                 let Some(t) = target else { continue };
@@ -343,11 +399,7 @@ impl App {
                 let f = !clip.meta.favorite;
                 self.lib.update_meta(&clip.path, |m| m.favorite = f);
             }
-            Some("copy") => {
-                let ext = clip.path.extension().map_or_default(|e| e.to_string_lossy().to_lowercase());
-                copy_image(&clip.path, if ext == "png" { "png" } else { "jpg" });
-                self.toast("Copied to clipboard", GREEN());
-            }
+            Some("copy") => self.copy_files(vec![clip.path.clone()]),
             Some("open") => open_external(&clip.path),
             Some("reveal") => reveal(&clip.path),
             Some("trash") => {
@@ -371,5 +423,155 @@ impl App {
         } else if let (Some(v), Some(p)) = (&mut self.viewer, go) {
             v.path = p;
         }
+    }
+}
+
+/// Keep edits in normalized coordinates so window resizing and the viewer's
+/// texture size cap never affect the full-resolution copy.
+#[derive(Clone, Default)]
+struct ShotEdit {
+    pen: bool,
+    color: Option<Color32>,
+    anchor: Option<Pos2>,
+    crop: Option<Rect>,
+    lines: Vec<(Color32, Vec<Pos2>)>,
+}
+
+impl ShotEdit {
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.selectable_value(&mut self.pen, false, "Crop");
+        ui.selectable_value(&mut self.pen, true, "Pen");
+        for &color in theme::current_theme().flag {
+            let selected = self.pen && self.color.unwrap_or(theme::current_theme().flag[0]) == color;
+            let stroke = Stroke::new(if selected { 2.5 } else { 1. }, if selected { WHITE() } else { LINE() });
+            if ui.add(egui::Button::new("").min_size(Vec2::splat(23.)).fill(color).stroke(stroke)).clicked() {
+                self.color = Some(color);
+                self.pen = true;
+            }
+        }
+        if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Undo pen")).clicked() {
+            self.lines.pop();
+        }
+        if ui.add_enabled(self.crop.is_some(), egui::Button::new("Reset crop")).clicked() {
+            self.crop = None;
+        }
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui, r: Rect, enabled: bool) {
+        let resp = ui.interact(r, ui.scope_id().with("edit-shot"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Crosshair);
+        let space = egui::emath::RectTransform::from_to(Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)), r);
+        if enabled
+            && resp.dragged()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let uv = space.inverse().transform_pos_clamped(pos);
+            if resp.drag_started() {
+                let start = space.inverse().transform_pos_clamped(ui.input(|i| i.pointer.press_origin()).unwrap_or(pos));
+                self.anchor = Some(start);
+                if self.pen {
+                    self.lines.push((self.color.unwrap_or(theme::current_theme().flag[0]), vec![start]));
+                }
+            }
+            if self.pen {
+                if let Some((_, line)) = self.lines.last_mut()
+                    && line.last() != Some(&uv)
+                {
+                    line.push(uv);
+                }
+            } else if let Some(start) = self.anchor {
+                let crop = Rect::from_two_pos(start, uv);
+                if space.transform_rect(crop).size().min_elem() > 2. {
+                    self.crop = Some(crop);
+                }
+            }
+        }
+        let painter = ui.painter_at(r);
+        for (color, line) in &self.lines {
+            let radius = r.height() * 0.003;
+            painter.circle_filled(space * line[0], radius, *color);
+            painter.add(egui::Shape::line(line.iter().map(|pt| space * *pt).collect(), Stroke::new(radius * 2., *color)));
+        }
+        if let Some(crop) = self.crop {
+            let c = space.transform_rect(crop);
+            for mask in [
+                Rect::from_min_max(r.min, Pos2::new(r.right(), c.top())),
+                Rect::from_min_max(Pos2::new(r.left(), c.bottom()), r.max),
+                Rect::from_min_max(Pos2::new(r.left(), c.top()), c.left_bottom()),
+                Rect::from_min_max(c.right_top(), Pos2::new(r.right(), c.bottom())),
+            ] {
+                painter.rect_filled(mask, 0., Color32::from_black_alpha(150));
+            }
+            theme::stroke_rect(&painter, c, 0, Stroke::new(2., WHITE()));
+        }
+    }
+
+    fn save(&self, src: &Path) -> image::ImageResult<PathBuf> {
+        let mut img = image::open(src)?.into_rgba8();
+        let (w, h) = img.dimensions();
+        let size = Vec2::new(w as f32, h as f32);
+        let radius = (size.y * 0.003).round().max(1.) as i32;
+        for (color, line) in &self.lines {
+            let ink = image::Rgba(color.to_array());
+            let mut from = line[0].to_vec2() * size;
+            for point in line {
+                let to = point.to_vec2() * size;
+                let steps = (to - from).length().ceil().max(1.) as u32;
+                for i in 0..=steps {
+                    let center = from + (to - from) * (i as f32 / steps as f32);
+                    for y in -radius..=radius {
+                        for x in -radius..=radius {
+                            if x * x + y * y <= radius * radius
+                                && let Some(px) = img.get_pixel_mut_checked((center.x as i32 + x) as u32, (center.y as i32 + y) as u32)
+                            {
+                                *px = ink;
+                            }
+                        }
+                    }
+                }
+                from = to;
+            }
+        }
+        if let Some(c) = self.crop {
+            let x = ((c.left() * size.x).round() as u32).min(w - 1);
+            let y = ((c.top() * size.y).round() as u32).min(h - 1);
+            let right = ((c.right() * size.x).round() as u32).clamp(x + 1, w);
+            let bottom = ((c.bottom() * size.y).round() as u32).clamp(y + 1, h);
+            img = image::imageops::crop_imm(&img, x, y, right - x, bottom - y).to_image();
+        }
+        let path = crate::library::unique_path(
+            src.parent().unwrap_or(Path::new(".")),
+            &format!("{} (edited)", src.file_stem().unwrap_or_default().to_string_lossy()),
+            "png",
+        );
+        let mut file = std::fs::File::create_new(&path)?;
+        if let Err(err) = img.write_to(&mut file, image::ImageFormat::Png) {
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edit_keeps_original_and_crops_ink() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-draw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("shot.png");
+        image::RgbaImage::new(200, 100).save(&src).unwrap();
+        let edit = ShotEdit {
+            crop: Some(Rect::from_min_max(Pos2::new(0.25, 0.2), Pos2::new(0.75, 0.8))),
+            lines: vec![(Color32::RED, vec![Pos2::new(0., 0.5), Pos2::new(1., 0.5)])],
+            ..Default::default()
+        };
+        let out = edit.save(&src).unwrap();
+        assert_ne!(out, edit.save(&src).unwrap());
+        let result = image::open(out).unwrap().into_rgba8();
+        assert_eq!(result.dimensions(), (100, 60));
+        assert_eq!(result.get_pixel(50, 30).0, [255, 0, 0, 255]);
+        assert_eq!(image::open(src).unwrap().into_rgba8().get_pixel(100, 50).0, [0; 4]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

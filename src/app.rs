@@ -1,6 +1,8 @@
 mod games;
+pub(crate) mod health;
 mod screenshot;
 mod settings;
+mod share;
 mod welcome;
 
 use crate::config::{self, Backend, Config, GsrEncoder, MaxRes, Quality, TrackKind};
@@ -18,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -100,6 +102,7 @@ pub struct App {
     /// the sidebar's folders and games count that section.
     last_shots: bool,
     /// The screenshot shown full size, and the list it's browsed in.
+    hover: Option<HoverPreview>,
     viewer: Option<screenshot::Viewer>,
     /// Clips picked with Ctrl / Shift + click or Select all.
     selected: HashSet<PathBuf>,
@@ -129,6 +132,18 @@ pub struct App {
     startup_jobs_done: bool,
     created: Instant,
     settings_ui: settings::SettingsUi,
+    /// Disk space and recorder crash tracking.
+    health: health::Health,
+    /// The window is in front (then the in-game popup isn't needed).
+    window_focused: bool,
+    /// For background jobs that need to wake the UI.
+    ctx: egui::Context,
+    /// "Make a Discord copy" encodes in progress.
+    discord_jobs: Vec<share::DiscordJob>,
+    /// Moments marked with the "mark" hotkey, still inside the buffer.
+    marks: Vec<Instant>,
+    /// The last save request: when, and how many seconds it asked for.
+    save_req: Option<(Instant, u32)>,
     /// Live usage readout (Settings › Recording).
     meter: crate::gpu::Meter,
     /// Finished screenshots (path or error), from the capture thread.
@@ -233,7 +248,7 @@ impl App {
             enc_rx: Some(erx),
             gsr: GsrInfo::default(),
             gsr_rx: Some(grx),
-            rec: Recorder::new(ctx),
+            rec: Recorder::new(ctx.clone()),
             lib,
             view: View::Library,
             tab: Tab::All,
@@ -258,6 +273,7 @@ impl App {
             confirm_trash: None,
             selected: HashSet::new(),
             last_shots: false,
+            hover: None,
             viewer: None,
             sel_anchor: None,
             settings_page: SettingsPage::General,
@@ -273,6 +289,12 @@ impl App {
             bg_tex: None,
             start_hidden: START_IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed),
             settings_ui: Default::default(),
+            health: Default::default(),
+            window_focused: true,
+            ctx: cc.egui_ctx.clone(),
+            discord_jobs: Vec::new(),
+            marks: Vec::new(),
+            save_req: None,
             meter: Default::default(),
             games,
             shot_tx,
@@ -346,6 +368,7 @@ impl App {
     }
 
     fn toggle_buffer(&mut self) {
+        self.reset_crashes();
         if self.rec.is_running() {
             self.rec.stop();
             self.toast("Replay buffer stopped", DIM());
@@ -354,14 +377,35 @@ impl App {
         }
     }
 
-    fn save_clip(&mut self) {
+    /// Save the whole buffer, or only the last `secs` seconds.
+    fn save_clip(&mut self, secs: Option<u32>) {
         if !self.rec.is_running() {
             self.toast("Start the replay buffer first", PINK());
             return;
         }
-        if self.rec.save() {
-            self.toast(format!("Saving the last {} s…", self.cfg.replay_seconds), BLUE());
+        let secs = secs.filter(|s| *s < self.cfg.replay_seconds);
+        let len = secs.unwrap_or(self.cfg.replay_seconds);
+        if !self.has_room_for(self.save_estimate(len), "this clip") {
+            return;
         }
+        if self.rec.save(secs) {
+            self.save_req = Some((Instant::now(), len));
+            self.toast(format!("Saving the last {len} s…"), BLUE());
+        }
+    }
+
+    /// Bookmark this moment; it shows up on the timeline of clips saved
+    /// while it is still in the buffer.
+    fn mark_moment(&mut self) {
+        if !self.rec.is_running() {
+            self.toast("Start the replay buffer first", PINK());
+            return;
+        }
+        let keep = Duration::from_secs(self.cfg.replay_seconds as u64 + 5);
+        self.marks.retain(|t| t.elapsed() < keep);
+        self.marks.push(Instant::now());
+        self.toast("Moment marked", WHITE());
+        self.announce("Moment marked", "It shows up on the timeline when you save the clip", true);
     }
 
     fn on_saved(&mut self, path: PathBuf) {
@@ -379,19 +423,22 @@ impl App {
         let moved = std::fs::rename(&path, &dest).is_ok() || (std::fs::copy(&path, &dest).is_ok() && std::fs::remove_file(&path).is_ok());
         let final_path = if moved { dest } else { path };
         let size = std::fs::metadata(&final_path).map_or(0, |m| m.len());
-        self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks: self.rec.tracks.clone(), ..Default::default() });
+        let (asked, len) = self.save_req.take().unwrap_or((Instant::now(), self.cfg.replay_seconds));
+        let marks: Vec<f64> = self
+            .marks
+            .iter()
+            .filter_map(|m| asked.checked_duration_since(*m))
+            .map(|d| d.as_secs_f64())
+            .filter(|d| *d <= len as f64)
+            .collect();
+        self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks: self.rec.tracks.clone(), marks, ..Default::default() });
         self.toast(format!("Clip saved · {game} · {}", human_size(size)), GREEN());
-        if self.cfg.notifications {
-            hotkeys::notify(
-                "Clip saved",
-                &format!("{game} · last {} s · {}", self.cfg.replay_seconds, human_size(size)),
-                Some(&self.icon_path),
-            );
-        }
+        self.announce("Clip saved", &format!("{game} · last {len} s · {}", human_size(size)), false);
         if self.cfg.save_sound {
             settings::play_save_sound(&self.cfg);
         }
         self.run_cleanup();
+        self.refresh_disk(true);
         if self.cfg.open_editor_after_save && self.view != View::Editor {
             self.pending_open = Some(final_path);
         }
@@ -457,7 +504,9 @@ impl App {
         }
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
-                HotCmd::Save => self.save_clip(),
+                HotCmd::Save => self.save_clip(None),
+                HotCmd::SaveShort => self.save_clip(Some(self.cfg.short_save_seconds)),
+                HotCmd::Mark => self.mark_moment(),
                 HotCmd::Screenshot => self.take_screenshot(ctx),
                 HotCmd::Toggle => self.toggle_buffer(),
                 HotCmd::Show(token) => {
@@ -477,8 +526,11 @@ impl App {
             if crate::recorder::debug() {
                 eprintln!("[recorder] failed: {e}");
             }
-            self.toast(format!("Recorder stopped: {}", e.lines().last().unwrap_or("")), RED());
+            self.recorder_crashed(ctx, e.lines().last().unwrap_or(""));
         }
+        self.poll_restart(ctx);
+        self.poll_discord();
+        self.refresh_disk(false);
         while let Ok(ev) = self.rec.rx.try_recv() {
             match ev {
                 RecEvent::Saved(p) => self.on_saved(p),
@@ -551,6 +603,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.window_focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
 
         // Keep running in the background like GG when the window is closed.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background && self.rec.is_running() {
@@ -586,7 +639,13 @@ impl eframe::App for App {
             if matches!(self.view, View::Library | View::Screenshots) {
                 self.decorate(ui, r, 0.06, 29);
             }
+            if let Some(h) = &mut self.hover {
+                h.visible = false;
+            }
             self.main_view(ui);
+            if self.hover.as_ref().is_some_and(|h| !h.visible) {
+                self.hover = None;
+            }
         });
 
         self.overlays(&ctx);
@@ -941,7 +1000,7 @@ impl App {
                         .on_hover_text(self.hotkey_hint())
                         .clicked()
                     {
-                        self.save_clip();
+                        self.save_clip(None);
                     }
                     let txt = if running { "Stop buffer" } else { "Start buffer" };
                     if ui
@@ -960,7 +1019,7 @@ impl App {
 
     fn hotkey_hint(&self) -> String {
         let p = self.portal.lock().unwrap();
-        if let Some((_, trig)) = p.bound.iter().find(|(d, _)| d.starts_with("Save"))
+        if let Some((_, trig)) = p.bound.iter().find(|(d, _)| d.starts_with("Save clip"))
             && !trig.is_empty()
         {
             return format!("Hotkey: {trig}");
@@ -1045,6 +1104,8 @@ impl App {
         let ctx = ui.ctx().clone();
         self.hero(ui);
         ui.add_space(16.0);
+        self.low_space_banner(ui);
+        self.discord_progress(ui);
 
         // Toolbar
         let shots = self.view == View::Screenshots;
@@ -1154,6 +1215,10 @@ impl App {
         let (ctrl_a, esc, del) = ctx.input(|i| {
             (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
         });
+        // Ctrl+C arrives as a Copy event, not a key press.
+        let ctrl_c = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        let mut copy: Option<Vec<PathBuf>> = None;
+        let mut discord: Option<Clip> = None;
         if !typing && self.confirm_trash.is_none() && self.edit.is_none() && self.viewer.is_none() {
             if ctrl_a {
                 select_all = true;
@@ -1163,6 +1228,9 @@ impl App {
             }
             if del && !self.selected.is_empty() {
                 self.ask_trash(self.selected_paths());
+            }
+            if ctrl_c && !self.selected.is_empty() {
+                copy = Some(self.selected_paths());
             }
         }
         if select_all {
@@ -1200,9 +1268,13 @@ impl App {
                         let tex = self.thumb(&ctx, clip, &mut budget);
                         let icon = if clip.is_export { None } else { self.game_icon(&ctx, clip.game()) };
                         let sel = (selecting || modifiers.command || modifiers.shift).then(|| self.selected.contains(&clip.path));
-                        let action = clip_card(ui, clip, tex.as_ref(), icon.as_ref(), &self.cfg.folders, sel, w);
+                        let preview = self.hover.as_ref().filter(|h| h.path == clip.path).and_then(|h| h.texture.as_ref());
+                        let action = clip_card(ui, clip, (tex.as_ref(), preview), icon.as_ref(), &self.cfg.folders, sel, w);
                         match action {
-                            CardAction::None => {}
+                            CardAction::Hover if self.window_focused && self.viewer.is_none() => {
+                                HoverPreview::update(&mut self.hover, &ctx, clip)
+                            }
+                            CardAction::None | CardAction::Hover => {}
                             CardAction::Open if modifiers.shift || modifiers.command || selecting => {
                                 let i = clips.iter().position(|c| c.path == clip.path).unwrap_or(0);
                                 pick = Some((i, modifiers.shift));
@@ -1226,6 +1298,8 @@ impl App {
                                 }
                             }
                             CardAction::DragOut => drag = Some(clip.clone()),
+                            CardAction::Copy => copy = Some(vec![clip.path.clone()]),
+                            CardAction::Discord => discord = Some(clip.clone()),
                             CardAction::ToggleFolder(f) => self.toggle_folder(&clip.path, &f),
                             CardAction::NewFolder => self.edit = Some(games::Edit::Folder(None, String::new())),
                             CardAction::ChangeGame => self.edit = Some(games::Edit::Game(vec![clip.path.clone()], clip.meta.game.clone())),
@@ -1238,6 +1312,12 @@ impl App {
                 ctx.request_repaint();
             }
         });
+        if let Some(files) = copy {
+            self.copy_files(files);
+        }
+        if let Some(c) = discord {
+            self.start_discord_copy(&c);
+        }
         if let Some((i, range)) = pick {
             let path = clips[i].path.clone();
             let anchor = self.sel_anchor.as_ref().and_then(|a| clips.iter().position(|c| &c.path == a));
@@ -1382,7 +1462,58 @@ impl App {
     }
 }
 
+struct HoverPreview {
+    path: PathBuf,
+    since: Instant,
+    visible: bool,
+    player: Option<media::Player>,
+    texture: Option<TextureHandle>,
+}
+
+impl HoverPreview {
+    fn update(slot: &mut Option<Self>, ctx: &egui::Context, clip: &Clip) {
+        let Some(probe) = &clip.meta.probe else { return };
+        if slot.as_ref().is_none_or(|h| h.path != clip.path) {
+            *slot = Some(Self { path: clip.path.clone(), since: Instant::now(), visible: true, player: None, texture: None });
+        }
+        let Some(h) = slot else { return };
+        h.visible = true;
+        let delay = Duration::from_millis(300);
+        if h.since.elapsed() < delay {
+            ctx.request_repaint_after(delay.saturating_sub(h.since.elapsed()));
+            return;
+        }
+        if h.player.is_none() {
+            h.player = media::Player::start(media::PlayRequest {
+                path: &clip.path,
+                start: 0.,
+                end: probe.duration,
+                speed: media::Speed::Normal,
+                width: 480,
+                src_w: probe.width,
+                src_h: probe.height,
+                fps: probe.fps.min(30.),
+                volumes: vec![],
+            });
+        }
+        if let Some(player) = &h.player {
+            if let Some((_, frame)) = player.take_frame() {
+                let image = egui::ColorImage::from_rgba_unmultiplied([frame.w, frame.h], &frame.data);
+                match &mut h.texture {
+                    Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                    None => h.texture = Some(ctx.load_texture("hover-preview", image, egui::TextureOptions::LINEAR)),
+                }
+                ctx.request_repaint();
+            }
+            if !player.is_finished() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+    }
+}
+
 enum CardAction {
+    Hover,
     None,
     Open,
     Favorite,
@@ -1391,6 +1522,8 @@ enum CardAction {
     Play,
     Trash,
     DragOut,
+    Copy,
+    Discord,
     ToggleFolder(String),
     NewFolder,
     ChangeGame,
@@ -1401,7 +1534,7 @@ enum CardAction {
 fn clip_card(
     ui: &mut egui::Ui,
     clip: &Clip,
-    tex: Option<&TextureHandle>,
+    (tex, preview): (Option<&TextureHandle>, Option<&TextureHandle>),
     icon: Option<&TextureHandle>,
     folders: &[String],
     selected: Option<bool>,
@@ -1421,7 +1554,8 @@ fn clip_card(
     let trect = Rect::from_min_size(rect.min, Vec2::new(w, thumb_h));
     let tr = CornerRadius { nw: R_LG, ne: R_LG, sw: 0, se: 0 };
     p.rect_filled(trect, tr, Color32::BLACK);
-    if let Some(t) = tex {
+    let preview = preview.filter(|_| hovered);
+    if let Some(t) = preview.or(tex) {
         let ts = t.resolution_vec2();
         let scale = (trect.width() / ts.x).max(trect.height() / ts.y);
         let shown = Vec2::new(trect.width() / (ts.x * scale), trect.height() / (ts.y * scale));
@@ -1430,7 +1564,7 @@ fn clip_card(
     } else {
         p.text(trect.center(), egui::Align2::CENTER_CENTER, "…", font(18.0), FAINT());
     }
-    if hovered {
+    if hovered && preview.is_none() {
         theme::vgradient(
             &p,
             Rect::from_min_max(trect.left_top(), trect.right_bottom()),
@@ -1571,6 +1705,16 @@ fn clip_card(
             action = CardAction::Rename;
             ui.close();
         }
+        if ui.button("Copy").on_hover_text("Paste it into Discord, a chat or a folder with Ctrl+V").clicked() {
+            action = CardAction::Copy;
+            ui.close();
+        }
+        if !clip.is_shot
+            && ui.button("Make a Discord copy").on_hover_text("Shrinks it to fit Discord's upload limit, then copies it").clicked()
+        {
+            action = CardAction::Discord;
+            ui.close();
+        }
         if !clip.is_export {
             ui.menu_button("Folders", |ui| {
                 for f in folders {
@@ -1602,6 +1746,9 @@ fn clip_card(
             ui.close();
         }
     });
+    if hovered && !clip.is_shot && selected.is_none() && matches!(action, CardAction::None) && !resp.context_menu_opened() {
+        return CardAction::Hover;
+    }
     action
 }
 
@@ -2200,6 +2347,24 @@ impl App {
             );
         });
         ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Short clips and marks");
+            ui.horizontal(|ui| {
+                ui.label("\u{201c}Save a short clip\u{201d} saves the last");
+                let max = self.cfg.replay_seconds;
+                egui::ComboBox::from_id_salt("short-save").width(90.0).selected_text(format!("{} s", self.cfg.short_save_seconds)).show_ui(ui, |ui| {
+                    for s in [5, 10, 15, 20, 30, 45, 60, 90, 120].into_iter().filter(|s| *s < max) {
+                        ui.selectable_value(&mut self.cfg.short_save_seconds, s, format!("{s} s"));
+                    }
+                });
+            });
+            settings::hint(
+                ui,
+                "\u{201c}Mark this moment\u{201d} drops a marker into the replay buffer. When you save, the marks inside the clip show up on its timeline in the editor.",
+            );
+        });
+        ui.add_space(12.0);
         self.screenshot_settings(ui);
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
@@ -2208,6 +2373,8 @@ impl App {
             ui.label(RichText::new("Bind these to any key in your desktop or window manager, or use them in scripts:").color(DIM()));
             for (cmd, what) in [
                 ("mimiclip save", "save a clip"),
+                ("mimiclip save-short", "save a short clip"),
+                ("mimiclip mark", "mark this moment"),
                 ("mimiclip screenshot", "take a screenshot"),
                 ("mimiclip toggle", "start / stop the buffer"),
                 ("mimiclip show", "bring the window up"),
@@ -2248,6 +2415,7 @@ impl App {
             ui.label(
                 RichText::new(format!("{n} file{} · {}", if n == 1 { "" } else { "s" }, human_size(self.lib.total_size()))).color(DIM()),
             );
+            self.disk_line(ui);
         });
     }
 

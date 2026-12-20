@@ -1367,6 +1367,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "smithay-client-toolkit 0.20.0",
  "tokio",
  "toml",
  "trash",

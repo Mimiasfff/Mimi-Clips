@@ -34,6 +34,10 @@ pub struct ClipMeta {
     pub folders: Vec<String>,
     /// Names of the audio tracks, in stream order.
     pub tracks: Vec<TrackKind>,
+    /// Moments marked with the "mark" hotkey while recording, as seconds
+    /// before the end of the clip (the end is when it was saved).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<f64>,
     pub probe: Option<Probe>,
     /// File size + mtime when `probe` was taken, to know when to re-probe.
     pub probe_key: Option<(u64, u64)>,
@@ -198,7 +202,7 @@ impl Library {
                     let _ = self.tx.send(ProbeJob { path: p, stamp: None, duration: 0.0, thumb, image: true });
                 }
             } else {
-                let need_probe = clip.meta.probe_key != Some(stamp) || clip.meta.probe.is_none();
+                let need_probe = clip.meta.probe_key != Some(stamp) || clip.meta.probe.as_ref().is_none_or(|p| p.rev < media::PROBE_REV);
                 if need_probe || !thumb.exists() {
                     let _ = self.tx.send(ProbeJob {
                         path: p,

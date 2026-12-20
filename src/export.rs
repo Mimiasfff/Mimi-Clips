@@ -83,6 +83,8 @@ impl Fps {
 
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
+    /// Horizontal position in the available travel for a 9:16 crop.
+    pub crop: Option<f32>,
     pub preset: Preset,
     pub res: Res,
     pub fps: Fps,
@@ -95,6 +97,7 @@ pub struct ExportSettings {
 /// What the exporter will actually do, plus the estimate shown in the UI.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub crop: Option<f32>,
     pub copy: bool,
     pub width: u32,
     pub height: u32,
@@ -130,8 +133,15 @@ fn dims(probe: &Probe, h: Option<u32>) -> (u32, u32) {
     }
 }
 
-pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &[(f64, f64)], volumes: &[f32], codec_eff: f64) -> Plan {
-    let duration: f64 = segments.iter().map(|(a, b)| b - a).sum::<f64>().max(0.05);
+pub fn plan(
+    s: &ExportSettings,
+    probe: &Probe,
+    file_size: u64,
+    segments: &[(f64, f64, crate::media::Speed)],
+    volumes: &[f32],
+    codec_eff: f64,
+) -> Plan {
+    let duration: f64 = segments.iter().map(|(a, b, s)| (b - a) / s.rate()).sum::<f64>().max(0.05);
     let has_audio = volumes.iter().any(|v| *v > 0.001);
     let untouched_audio = volumes.iter().all(|v| (*v - 1.0).abs() < 0.001);
     let src_fps = if probe.fps > 0.0 { probe.fps } else { 60.0 };
@@ -140,13 +150,21 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &[(f64,
         Fps::F60 => src_fps.min(60.0),
         Fps::F30 => src_fps.min(30.0),
     };
-    let (mut w, mut h) = dims(probe, s.res.height());
+    let (mut w, mut h) = if s.crop.is_some() { (1080, 1920) } else { dims(probe, s.res.height()) };
 
     // Lossless: one segment, original preset, untouched audio, no scaling.
-    if s.preset == Preset::Original && segments.len() == 1 && untouched_audio && s.res == Res::Source && s.fps == Fps::Source {
+    if s.preset == Preset::Original
+        && segments.len() == 1
+        && segments[0].2 == crate::media::Speed::Normal
+        && s.crop.is_none()
+        && untouched_audio
+        && s.res == Res::Source
+        && s.fps == Fps::Source
+    {
         let frac = duration / probe.duration.max(0.05);
         return Plan {
             copy: true,
+            crop: None,
             width: w,
             height: h,
             fps,
@@ -172,7 +190,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &[(f64,
             let v = (budget_kbps - a).max(150.0);
             // Like GG: shrink resolution / fps automatically so the clip
             // still looks clean at low bitrates (unless the user picked one).
-            if s.res == Res::Source {
+            if s.res == Res::Source && s.crop.is_none() {
                 for cand in [Some(1440), Some(1080), Some(720), Some(540), Some(480), Some(360)] {
                     let (cw, ch) = dims(probe, cand);
                     if ch > probe.height {
@@ -196,6 +214,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &[(f64,
             let est = ((v + a) * 1000.0 / 8.0 * duration) as u64;
             Plan {
                 copy: false,
+                crop: s.crop,
                 width: w,
                 height: h,
                 fps,
@@ -216,6 +235,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &[(f64,
             let v = v.max(300.0);
             Plan {
                 copy: false,
+                crop: s.crop,
                 width: w,
                 height: h,
                 fps,
@@ -254,7 +274,7 @@ pub struct JobInput {
     pub src: PathBuf,
     pub out: PathBuf,
     pub plan: Plan,
-    pub segments: Vec<(f64, f64)>,
+    pub segments: Vec<(f64, f64, crate::media::Speed)>,
     pub volumes: Vec<f32>,
     pub encoder: Option<Encoder>,
     pub fallback: Option<Encoder>,
@@ -312,7 +332,7 @@ fn run(
 
     if input.plan.copy {
         set("Cutting (lossless)…", 0.1);
-        let (a, b) = input.segments[0];
+        let (a, b, _) = input.segments[0];
         let mut cmd = crate::process::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &format!("{a:.3}")]);
         cmd.arg("-i").arg(&input.src);
@@ -379,10 +399,11 @@ fn encode(
     let args = encoders::encoder_args(enc, RateControl::Bitrate { kbps: plan.video_kbps, two_pass_ok: two_pass }, plan.fps.round() as u32);
     let two_pass = two_pass && args.supports_two_pass;
 
-    let single = input.segments.len() == 1;
+    let single = input.segments.len() == 1 && input.segments[0].2 == crate::media::Speed::Normal;
     let mut fc = String::new();
+    let crop = plan.crop.map_or_default(|x| format!("crop=trunc(ih*9/32)*2:ih:(iw-ow)*{x:.6}:0,"));
     let tail = format!(
-        "scale={}:{}:flags=lanczos,fps={:.3}{}",
+        "{crop}scale={}:{}:flags=lanczos,setsar=1,fps={:.3}{}",
         plan.width,
         plan.height,
         plan.fps,
@@ -412,11 +433,15 @@ fn encode(
             fc.push_str(&format!("[amix]asplit={n}{as_};"));
         }
         let mut cat = String::new();
-        for (i, (a, b)) in input.segments.iter().enumerate() {
-            fc.push_str(&format!("[vs{i}]trim=start={a:.3}:end={b:.3},setpts=PTS-STARTPTS[v{i}];"));
+        for (i, (a, b, speed)) in input.segments.iter().enumerate() {
+            fc.push_str(&format!("[vs{i}]trim=start={a:.3}:end={b:.3},setpts=(PTS-STARTPTS)/{}[v{i}];", speed.rate()));
             cat.push_str(&format!("[v{i}]"));
             if !audible.is_empty() {
-                fc.push_str(&format!("[as{i}]atrim=start={a:.3}:end={b:.3},asetpts=PTS-STARTPTS[a{i}];"));
+                fc.push_str(&format!(
+                    "[as{i}]atrim=start={a:.3}:end={b:.3},asetpts=PTS-STARTPTS{},apad,atrim=duration={:.6}[a{i}];",
+                    speed.audio(),
+                    (b - a) / speed.rate()
+                ));
                 cat.push_str(&format!("[a{i}]"));
             }
         }
@@ -447,7 +472,7 @@ fn encode(
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         cmd.args(&args.global);
         if single {
-            let (a, b) = input.segments[0];
+            let (a, b, _) = input.segments[0];
             cmd.args(["-ss", &format!("{a:.3}"), "-t", &format!("{:.3}", b - a)]);
         }
         cmd.arg("-i").arg(&input.src);
@@ -567,12 +592,41 @@ mod tests {
         ExportSettings {
             preset,
             res: Res::Source,
+            crop: None,
             fps: Fps::Source,
             codec: Codec::H264,
             encoder_key: "auto".into(),
             audio_kbps: 160,
             name: "t".into(),
         }
+    }
+
+    /// Exports 12–18 s of `MIMICLIP_EXPORT_FILE` to `MIMICLIP_EXPORT_OUT`
+    /// the way the editor does. Run with `cargo test --release
+    /// export_real_clip -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn export_real_clip() {
+        let (Ok(src), Ok(out)) = (std::env::var("MIMICLIP_EXPORT_FILE"), std::env::var("MIMICLIP_EXPORT_OUT")) else { return };
+        let (src, out) = (PathBuf::from(src), PathBuf::from(out));
+        let probe = crate::media::probe(&src).expect("probe");
+        let size = std::fs::metadata(&src).unwrap().len();
+        let encs = crate::encoders::detect();
+        let segs = vec![(12.0, 18.0, crate::media::Speed::Normal)];
+        let vols = vec![1.0; probe.audio_streams];
+        let plan = plan(&settings(Preset::High), &probe, size, &segs, &vols, 1.0);
+        println!("plan: {}", plan.summary());
+        let (_, bytes) = run_job(JobInput {
+            src,
+            out,
+            plan,
+            segments: segs,
+            volumes: vols,
+            encoder: crate::encoders::best_for(&encs, Codec::H264).cloned(),
+            fallback: encs.iter().find(|e| e.name == "libx264").cloned(),
+        })
+        .expect("export");
+        println!("exported {bytes} bytes");
     }
 
     #[test]
@@ -592,7 +646,7 @@ mod tests {
 
         // 1. Size target (like Discord) on the auto-picked encoder, two segments,
         //    second track muted.
-        let segs = vec![(1.0, 4.0), (6.0, 10.0)];
+        let segs = vec![(1.0, 4.0, crate::media::Speed::Normal), (6.0, 10.0, crate::media::Speed::Normal)];
         let vols = vec![1.0, 0.0];
         let plan1 = plan(&settings(Preset::Target(2.0)), &probe, size, &segs, &vols, 1.0);
         println!("target plan: {} est {}", plan1.summary(), plan1.est_bytes);
@@ -613,14 +667,31 @@ mod tests {
         assert!((p1.duration - 7.0).abs() < 0.25, "segments joined to {}", p1.duration);
         assert_eq!(p1.audio_streams, 1, "tracks mixed into one");
 
+        // Portrait slow motion must re-encode even with the Original preset.
+        use crate::media::Speed;
+        let mut vertical = settings(Preset::Original);
+        vertical.crop = Some(0.75);
+        for segments in [vec![(1., 1.5, Speed::Quarter)], vec![(0., 0.5, Speed::Normal), (1., 1.75, Speed::Half)]] {
+            let volumes = vec![1., 1.];
+            let slow = plan(&vertical, &probe, size, &segments, &volumes, 1.);
+            assert!(!slow.copy);
+            assert_eq!(slow.duration, 2.);
+            let out = dir.join(format!("slow-{}.mp4", segments.len()));
+            run_job(JobInput { src: src.clone(), out: out.clone(), plan: slow, segments, volumes, encoder: sw.clone(), fallback: None })
+                .expect("portrait export");
+            let result = crate::media::probe(&out).unwrap();
+            assert_eq!((result.width, result.height, result.audio_streams), (1080, 1920, 1));
+            assert!((result.duration - 2.).abs() < 0.08, "{result:?}");
+        }
+
         // 2. Software two-pass target.
-        let plan2 = plan(&settings(Preset::Target(1.0)), &probe, size, &[(0.0, 8.0)], &[1.0, 1.0], 1.0);
+        let plan2 = plan(&settings(Preset::Target(1.0)), &probe, size, &[(0.0, 8.0, crate::media::Speed::Normal)], &[1.0, 1.0], 1.0);
         let out2 = dir.join("x264.mp4");
         let (_, s2) = run_job(JobInput {
             src: src.clone(),
             out: out2,
             plan: plan2,
-            segments: vec![(0.0, 8.0)],
+            segments: vec![(0.0, 8.0, crate::media::Speed::Normal)],
             volumes: vec![1.0, 1.0],
             encoder: sw.clone(),
             fallback: None,
@@ -630,14 +701,14 @@ mod tests {
         assert!(s2 <= 1_000_000 && s2 > 600_000, "two-pass size {s2}");
 
         // 3. Quality preset: estimate vs reality.
-        let plan3 = plan(&settings(Preset::Medium), &probe, size, &[(0.0, 12.0)], &[1.0, 0.5], 1.0);
+        let plan3 = plan(&settings(Preset::Medium), &probe, size, &[(0.0, 12.0, crate::media::Speed::Normal)], &[1.0, 0.5], 1.0);
         let est = plan3.est_bytes;
         let out3 = dir.join("medium.mp4");
         let (_, s3) = run_job(JobInput {
             src: src.clone(),
             out: out3,
             plan: plan3,
-            segments: vec![(0.0, 12.0)],
+            segments: vec![(0.0, 12.0, crate::media::Speed::Normal)],
             volumes: vec![1.0, 0.5],
             encoder: best,
             fallback: sw,
@@ -646,14 +717,14 @@ mod tests {
         println!("medium: estimate {est} actual {s3} ({:.0}%)", s3 as f64 / est as f64 * 100.0);
 
         // 4. Lossless cut keeps every track.
-        let plan4 = plan(&settings(Preset::Original), &probe, size, &[(2.0, 10.0)], &[1.0, 1.0], 1.0);
+        let plan4 = plan(&settings(Preset::Original), &probe, size, &[(2.0, 10.0, crate::media::Speed::Normal)], &[1.0, 1.0], 1.0);
         assert!(plan4.copy);
         let out4 = dir.join("copy.mp4");
         let (_, s4) = run_job(JobInput {
             src,
             out: out4.clone(),
             plan: plan4.clone(),
-            segments: vec![(2.0, 10.0)],
+            segments: vec![(2.0, 10.0, crate::media::Speed::Normal)],
             volumes: vec![1.0, 1.0],
             encoder: None,
             fallback: None,

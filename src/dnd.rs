@@ -99,7 +99,14 @@ pub fn drag_icon(thumb: &Path) -> Option<image::RgbaImage> {
 struct Payload {
     uris: Vec<u8>,
     text: Vec<u8>,
+    /// Clipboard copies (not drags) also offer GNOME's file list and,
+    /// for a single picture, the picture itself.
+    selection: bool,
+    gnome: Vec<u8>,
+    image: Option<(&'static str, Vec<u8>)>,
 }
+
+const MIME_GNOME_FILES: &str = "x-special/gnome-copied-files";
 
 struct Icon {
     surface: WlSurface,
@@ -112,6 +119,8 @@ struct State {
     pointer: Option<WlPointer>,
     over_us: bool,
     press_serial: Option<u32>,
+    /// The latest button press or release on our window, for the clipboard.
+    input_serial: Option<u32>,
     live: bool,
     dropped: bool,
     icon: Option<Icon>,
@@ -205,6 +214,7 @@ impl DragOut {
             pointer: None,
             over_us: false,
             press_serial: None,
+            input_serial: None,
             live: false,
             dropped: false,
             icon: None,
@@ -299,6 +309,9 @@ impl DragOut {
         let payload = Payload {
             uris: uri_list(files).into_bytes(),
             text: files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n").into_bytes(),
+            selection: false,
+            gnome: vec![],
+            image: None,
         };
         let source = wl.manager.create_data_source(&wl.qh, payload);
         source.offer(MIME_URI_LIST.into());
@@ -327,6 +340,56 @@ impl DragOut {
         self.was_live = true;
         if wl.state.debug {
             eprintln!("[dnd] start_drag serial={serial} files={files:?}");
+        }
+        Ok(())
+    }
+}
+
+impl DragOut {
+    /// Put `files` on the clipboard, so Ctrl+V pastes them into Discord, a
+    /// browser or a file manager. A single PNG / JPEG is also offered as a
+    /// picture. Call right after a click in the window (the compositor only
+    /// lets the focused app set the clipboard).
+    pub fn copy(&mut self, files: &[PathBuf]) -> Result<(), String> {
+        let Some(wl) = &mut self.wl else { return Err(self.why_not.clone()) };
+        let _ = wl.queue.dispatch_pending(&mut wl.state);
+        let Some(serial) = wl.state.input_serial else {
+            return Err("Click in MimiClip first.".into());
+        };
+        let image = match files {
+            [one] => {
+                let ext = one.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                let mime = match ext.as_str() {
+                    "png" => Some("image/png"),
+                    "jpg" | "jpeg" => Some("image/jpeg"),
+                    _ => None,
+                };
+                mime.and_then(|m| std::fs::read(one).ok().map(|b| (m, b)))
+            }
+            _ => None,
+        };
+        let uris: Vec<String> = files.iter().map(|f| file_uri(f)).collect();
+        let payload = Payload {
+            uris: uri_list(files).into_bytes(),
+            text: files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n").into_bytes(),
+            selection: true,
+            gnome: format!("copy\n{}", uris.join("\n")).into_bytes(),
+            image,
+        };
+        let mimes: Vec<&str> = payload.image.iter().map(|(m, _)| *m).collect();
+        let source = wl.manager.create_data_source(&wl.qh, payload);
+        for m in mimes {
+            source.offer(m.into());
+        }
+        source.offer(MIME_URI_LIST.into());
+        source.offer(MIME_GNOME_FILES.into());
+        for m in MIME_TEXT {
+            source.offer(m.into());
+        }
+        wl.device.set_selection(Some(&source), serial);
+        wl.conn.flush().map_err(|e| e.to_string())?;
+        if wl.state.debug {
+            eprintln!("[dnd] set_selection serial={serial} files={files:?}");
         }
         Ok(())
     }
@@ -378,6 +441,9 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::Leave { .. } => state.over_us = false,
             wl_pointer::Event::Button { serial, state: WEnum::Value(bs), .. } => {
                 state.press_serial = (bs == wl_pointer::ButtonState::Pressed && state.over_us).then_some(serial);
+                if state.over_us {
+                    state.input_serial = Some(serial);
+                }
             }
             _ => {}
         }
@@ -413,7 +479,12 @@ impl Dispatch<WlDataSource, Payload> for State {
     ) {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
-                let body = if mime_type == MIME_URI_LIST { &payload.uris } else { &payload.text };
+                let body = match &payload.image {
+                    _ if mime_type == MIME_URI_LIST => &payload.uris,
+                    _ if mime_type == MIME_GNOME_FILES => &payload.gnome,
+                    Some((m, bytes)) if *m == mime_type => bytes,
+                    _ => &payload.text,
+                };
                 let mut f = std::fs::File::from(fd);
                 let ok = f.write_all(body).is_ok();
                 if state.debug {
@@ -442,6 +513,10 @@ impl Dispatch<WlDataSource, Payload> for State {
                 }
                 source.destroy();
                 state.end_drag();
+            }
+            wl_data_source::Event::Cancelled if payload.selection => {
+                // Something else was copied: our clipboard offer is done.
+                source.destroy();
             }
             wl_data_source::Event::Cancelled => {
                 if state.debug {

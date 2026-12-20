@@ -34,11 +34,18 @@ pub struct EditorOut {
 
 pub struct Editor {
     pub clip: Clip,
+    /// Waveforms and dropped frames for the timeline, once worked out.
+    analysis: Arc<Mutex<Option<Arc<media::Analysis>>>>,
     probe: Probe,
-    segments: Vec<(f64, f64)>,
+    segments: Vec<(f64, f64, crate::media::Speed)>,
     selected: Option<usize>,
     playhead: f64,
     player: Option<Player>,
+    /// The next kept section, started just before a cut so it joins on
+    /// without a pause.
+    next_player: Option<Player>,
+    /// The section that just ended, kept a moment so its last sound plays out.
+    retiring: Option<(Player, std::time::Instant)>,
     frame_tex: Option<TextureHandle>,
     worker: FrameWorker,
     shown_t: f64,
@@ -131,6 +138,15 @@ impl Editor {
                 }
             });
         }
+        // Waveforms and dropped-frame stretches, also in the background.
+        let analysis: Arc<Mutex<Option<Arc<media::Analysis>>>> = Arc::new(Mutex::new(None));
+        {
+            let (a, path, p, c) = (analysis.clone(), clip.path.clone(), probe.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                *a.lock().unwrap() = Some(Arc::new(media::analyze(&path, &p)));
+                c.request_repaint();
+            });
+        }
         let title = clip.title();
         let favorite = clip.meta.favorite;
         let codec = cfg.export_codec;
@@ -143,15 +159,18 @@ impl Editor {
             .replace("{date}", &chrono::Local::now().format("%Y-%m-%d").to_string());
         let name = if name.trim().is_empty() { format!("{title} (edit)") } else { name };
         Editor {
-            segments: vec![(0.0, probe.duration)],
+            segments: vec![(0.0, probe.duration, crate::media::Speed::Normal)],
             selected: Some(0),
             playhead: 0.0,
             player: None,
+            next_player: None,
+            retiring: None,
             frame_tex: None,
             worker,
             shown_t: -1.0,
             strip,
             strip_tex: (0..STRIP_N).map(|_| None).collect(),
+            analysis,
             volumes: vec![1.0; n],
             muted: vec![false; n],
             drag: None,
@@ -160,6 +179,7 @@ impl Editor {
             settings: ExportSettings {
                 preset: preset_list[preset_ix].1,
                 res: Res::Source,
+                crop: None,
                 fps: Fps::Source,
                 codec,
                 encoder_key: cfg.export_encoder.clone(),
@@ -181,7 +201,7 @@ impl Editor {
     /// Dev hook for screenshots: show a trimmed, split clip with a mix.
     pub fn dev_demo(&mut self) {
         let d = self.dur();
-        self.segments = vec![(d * 0.08, d * 0.45), (d * 0.55, d * 0.9)];
+        self.segments = vec![(d * 0.08, d * 0.45, media::Speed::Normal), (d * 0.55, d * 0.9, media::Speed::Normal)];
         self.selected = Some(1);
         self.playhead = d * 0.3;
         if self.volumes.len() > 1 {
@@ -202,11 +222,11 @@ impl Editor {
     }
 
     fn kept(&self) -> f64 {
-        self.segments.iter().map(|(a, b)| b - a).sum()
+        self.segments.iter().map(|(a, b, s)| (b - a) / s.rate()).sum()
     }
 
     fn seg_at(&self, t: f64) -> Option<usize> {
-        self.segments.iter().position(|(a, b)| t >= *a && t < *b)
+        self.segments.iter().position(|(a, b, _)| t >= *a && t < *b)
     }
 
     fn is_playing(&self) -> bool {
@@ -216,31 +236,37 @@ impl Editor {
     fn play_from(&mut self, t: f64) {
         self.player = None;
         // Jump into the next kept segment.
-        let (t, end) = match self.segments.iter().find(|(_, b)| t < *b - 0.05) {
-            Some((a, b)) => (t.max(*a), *b),
+        let (t, end) = match self.segments.iter().find(|(_, b, _)| t < *b - 0.05) {
+            Some((a, b, _)) => (t.max(*a), *b),
             None => match self.segments.first() {
-                Some((a, b)) => (*a, *b),
+                Some((a, b, _)) => (*a, *b),
                 None => return,
             },
         };
         self.playhead = t;
-        self.player = Player::start(PlayRequest {
+        self.next_player = None;
+        self.player = self.start_player(t, end);
+    }
+
+    fn start_player(&self, start: f64, end: f64) -> Option<Player> {
+        Player::start(PlayRequest {
+            speed: self.segments[self.seg_at(start)?].2,
             path: &self.clip.path,
-            start: t,
+            start,
             end,
             width: PREVIEW_W,
             src_w: self.probe.width,
             src_h: self.probe.height,
             fps: self.probe.fps,
             volumes: self.gains(),
-        });
+        })
     }
 
     fn toggle_play(&mut self) {
         if self.is_playing() {
             self.player = None;
         } else {
-            let at_end = self.segments.last().is_none_or(|(_, b)| self.playhead >= b - 0.1);
+            let at_end = self.segments.last().is_none_or(|(_, b, _)| self.playhead >= b - 0.1);
             let t = if at_end { self.segments.first().map_or(0.0, |s| s.0) } else { self.playhead };
             self.play_from(t);
         }
@@ -257,11 +283,14 @@ impl Editor {
     fn split(&mut self) -> bool {
         let t = self.playhead;
         if let Some(i) = self.seg_at(t) {
-            let (a, b) = self.segments[i];
+            let (a, b, speed) = self.segments[i];
             if t - a > 0.2 && b - t > 0.2 {
-                self.segments[i] = (a, t);
-                self.segments.insert(i + 1, (t, b));
+                self.segments[i] = (a, t, speed);
+                self.segments.insert(i + 1, (t, b, speed));
                 self.selected = Some(i + 1);
+                if self.is_playing() {
+                    self.play_from(t);
+                }
                 return true;
             }
         }
@@ -273,6 +302,8 @@ impl Editor {
             return false;
         }
         if let Some(i) = self.selected.filter(|i| *i < self.segments.len()) {
+            self.player = None;
+            self.next_player = None;
             self.segments.remove(i);
             self.selected = None;
             return true;
@@ -290,12 +321,36 @@ impl Editor {
             self.set_frame(ctx, f);
             self.shown_t = pts;
         }
+        if self.player.is_none() {
+            self.next_player = None;
+        }
+        if self.retiring.as_ref().is_some_and(|(_, t)| t.elapsed() > std::time::Duration::from_millis(300)) {
+            self.retiring = None;
+        }
         if let Some(p) = &self.player {
+            let cur_end = self.segments.iter().find(|(a, b, _)| p.start_pos >= *a - 0.01 && p.start_pos < *b).map(|s| s.1);
+            let next = cur_end.and_then(|e| self.segments.iter().find(|(a, _, _)| *a >= e - 0.01).copied());
+            // Nearing a cut: start the next section so it's decoded and
+            // ready to take over on the exact frame the current one ends.
+            if self.next_player.is_none()
+                && let (Some(e), Some((na, nb, _))) = (cur_end, next)
+                && let Some(at) = p.wall_time_of(e)
+                && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(600)
+            {
+                self.next_player = self.start_player(na, nb);
+                if let Some(n) = &self.next_player {
+                    n.schedule(at);
+                }
+            }
             if p.is_finished() {
-                let cur_end = self.segments.iter().find(|(a, b)| p.start_pos >= *a - 0.01 && p.start_pos < *b).map(|s| s.1);
-                match cur_end.and_then(|e| self.segments.iter().find(|(a, _)| *a >= e - 0.01).map(|s| s.0)) {
-                    Some(n) => next_seg = Some(n),
-                    None => stop = true,
+                if self.next_player.is_some() {
+                    self.retiring = self.player.take().map(|p| (p, std::time::Instant::now()));
+                    self.player = self.next_player.take();
+                } else {
+                    match next {
+                        Some((n, _, _)) => next_seg = Some(n),
+                        None => stop = true,
+                    }
                 }
             }
             ctx.request_repaint();
@@ -304,7 +359,7 @@ impl Editor {
             self.play_from(t);
         } else if stop {
             self.player = None;
-            if let Some((_, b)) = self.segments.last() {
+            if let Some((_, b, _)) = self.segments.last() {
                 self.playhead = *b;
             }
         }
@@ -417,7 +472,7 @@ impl Editor {
             let (area, resp) = ui.allocate_exact_size(Vec2::new(pw, vh), Sense::click_and_drag());
             // Dragging the preview itself shares the edit (picked up by the
             // share chip next frame, while the button is still held).
-            if resp.drag_started_by(egui::PointerButton::Primary) {
+            if self.settings.crop.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
                 self.share_pending_drag = true;
             }
             let vrect = Rect::from_center_size(area.center(), Vec2::new(vw, vh));
@@ -426,11 +481,23 @@ impl Editor {
                 egui::Image::new(t).corner_radius(CornerRadius::same(R_LG)).paint_at(ui, vrect);
             }
             theme::stroke_rect(ui.painter(), vrect, R_LG, Stroke::new(1.0, LINE()));
-            if !self.is_playing() && resp.hovered() {
+            if let Some(x) = &mut self.settings.crop {
+                let width = vh * 9. / 16.;
+                let travel = (vw - width).max(0.);
+                if resp.dragged() && travel > 0. {
+                    *x = (*x + resp.drag_delta().x / travel).clamp(0., 1.);
+                }
+                resp.clone().on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                let crop = Rect::from_min_size(vrect.min + Vec2::new(travel * *x, 0.), Vec2::new(width, vh));
+                for mask in [Rect::from_min_max(vrect.min, crop.left_bottom()), Rect::from_min_max(crop.right_top(), vrect.max)] {
+                    ui.painter().rect_filled(mask, 0., Color32::from_black_alpha(170));
+                }
+                theme::stroke_rect(ui.painter(), crop, 0, Stroke::new(2., WHITE()));
+            } else if !self.is_playing() && resp.hovered() {
                 ui.painter().circle_filled(vrect.center(), 32.0, Color32::from_black_alpha(160));
                 icons::paint(ui.painter(), Icon::Play, vrect.center() + Vec2::new(3.0, 0.0), 26.0, WHITE());
             }
-            if self.dnd_ok && resp.hovered() {
+            if self.settings.crop.is_none() && self.dnd_ok && resp.hovered() {
                 let g = ui.painter().layout_no_wrap("Drag the video into any app to share".into(), font_semi(12.0), WHITE());
                 let pr =
                     Rect::from_min_size(vrect.left_bottom() + Vec2::new(12.0, -12.0 - g.size().y - 10.0), g.size() + Vec2::new(34.0, 10.0));
@@ -549,10 +616,42 @@ impl Editor {
             }
         }
 
+        let analysis = self.analysis.lock().unwrap().clone();
+        // Waveform of the mix (at the mixer's volumes) along the bottom.
+        if let Some(a) = &analysis
+            && a.peaks.iter().any(|p| !p.is_empty())
+        {
+            let band = 26.0;
+            let wave = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - band), rect.max);
+            theme::vgradient(&p, wave, Color32::TRANSPARENT, Color32::from_black_alpha(170));
+            let gains = self.gains();
+            let cols = (rect.width() / 2.0).max(1.0) as usize;
+            for c in 0..cols {
+                let b0 = c * media::WAVE_BUCKETS / cols;
+                let b1 = ((c + 1) * media::WAVE_BUCKETS / cols).max(b0 + 1).min(media::WAVE_BUCKETS);
+                let level: f32 = a
+                    .peaks
+                    .iter()
+                    .zip(&gains)
+                    .map(|(pk, g)| pk.get(b0..b1).map_or(0.0, |s| s.iter().cloned().fold(0.0, f32::max)) * g)
+                    .sum::<f32>()
+                    .min(1.0);
+                // Square root so quiet sounds still show.
+                let hgt = level.sqrt() * (band - 4.0);
+                if hgt >= 0.5 {
+                    let x = rect.left() + c as f32 * 2.0 + 1.0;
+                    p.line_segment(
+                        [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() - 2.0 - hgt)],
+                        Stroke::new(1.4, WHITE().gamma_multiply(0.75)),
+                    );
+                }
+            }
+        }
+
         // Cut-away regions
         let mut gaps = vec![];
         let mut cur = 0.0;
-        for (a, b) in &self.segments {
+        for (a, b, _) in &self.segments {
             if *a > cur + 0.001 {
                 gaps.push((cur, *a));
             }
@@ -578,9 +677,12 @@ impl Editor {
         // Segments + handles
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let mut near_handle = None;
-        for (i, (a, b)) in self.segments.iter().enumerate() {
+        for (i, (a, b, speed)) in self.segments.iter().enumerate() {
             let r = Rect::from_x_y_ranges(x_of(*a)..=x_of(*b), rect.y_range());
             let sel = self.selected == Some(i);
+            if *speed != media::Speed::Normal && r.width() > 68. {
+                p.text(r.center(), egui::Align2::CENTER_CENTER, format!("{}×", speed.rate()), font_bold(14.), WHITE());
+            }
             p.rect_stroke(
                 r,
                 CornerRadius::same(R_SM),
@@ -612,6 +714,51 @@ impl Editor {
         }
 
         // Playhead
+        // Where the recording dropped frames: a red line along the top.
+        if let Some(a) = &analysis {
+            let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.expand2(Vec2::new(0.0, 6.0)).contains(*p));
+            for d in &a.drops {
+                let r = Rect::from_x_y_ranges(x_of(d.start)..=x_of(d.end).max(x_of(d.start) + 3.0), rect.top()..=rect.top() + 4.0);
+                p.rect_filled(r, CornerRadius::same(2), RED().gamma_multiply(0.9));
+                if let Some(h) = hover
+                    && h.y < rect.top() + 14.0
+                    && (r.left() - 3.0..=r.right() + 3.0).contains(&h.x)
+                {
+                    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("drop-tip"), egui::PopupAnchor::Pointer)
+                        .show(|ui| {
+                            ui.label(format!(
+                                "Dropped frames: about {:.0} fps here instead of {:.0}.\nThe game or PC was running slow while recording.",
+                                d.fps, self.probe.fps
+                            ));
+                        });
+                }
+            }
+        }
+
+        // Marks from the "mark this moment" hotkey.
+        for m in &self.clip.meta.marks {
+            let t = dur - m;
+            if !(0.0..=dur).contains(&t) {
+                continue;
+            }
+            let x = x_of(t);
+            let mut y = rect.top() + 4.0;
+            while y < rect.bottom() - 2.0 {
+                p.line_segment(
+                    [Pos2::new(x, y), Pos2::new(x, (y + 4.0).min(rect.bottom()))],
+                    Stroke::new(1.5, WHITE().gamma_multiply(0.85)),
+                );
+                y += 7.0;
+            }
+            let c = Pos2::new(x, rect.bottom() + 1.0);
+            let d = 5.0;
+            p.add(egui::Shape::convex_polygon(
+                vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)],
+                WHITE(),
+                Stroke::new(1.5, PINK()),
+            ));
+        }
+
         let px = x_of(self.playhead);
         p.line_segment([Pos2::new(px, rect.top() - 6.0), Pos2::new(px, rect.bottom() + 6.0)], Stroke::new(2.0, WHITE()));
         p.circle_filled(Pos2::new(px, rect.top() - 6.0), 5.0, WHITE());
@@ -642,15 +789,15 @@ impl Editor {
                     self.playhead = t;
                 }
                 Some(Drag::Handle { seg, start }) => {
-                    let min_len = 0.3;
+                    let min_len = 0.2_f64.min(self.segments[seg].1 - self.segments[seg].0);
                     let lo = if seg > 0 { self.segments[seg - 1].1 } else { 0.0 };
                     let hi = if seg + 1 < self.segments.len() { self.segments[seg + 1].0 } else { dur };
-                    let (a, b) = self.segments[seg];
+                    let (a, b, _) = self.segments[seg];
                     if start {
-                        self.segments[seg].0 = t.clamp(lo, b - min_len);
+                        self.segments[seg].0 = t.clamp(lo, (b - min_len).max(lo));
                         self.playhead = self.segments[seg].0;
                     } else {
-                        self.segments[seg].1 = t.clamp(a + min_len, hi);
+                        self.segments[seg].1 = t.clamp((a + min_len).min(hi), hi);
                         self.playhead = self.segments[seg].1 - 0.02;
                     }
                 }
@@ -704,17 +851,33 @@ impl Editor {
                 self.delete_selected();
             }
             if theme::ghost_button(ui, "Reset").clicked() {
-                self.segments = vec![(0.0, self.dur())];
+                self.player = None;
+                self.next_player = None;
+                self.segments = vec![(0.0, self.dur(), media::Speed::Normal)];
                 self.selected = Some(0);
             }
+            if let Some(i) = self.selected.or_else(|| self.seg_at(self.playhead)) {
+                use media::Speed;
+                let old = self.segments[i].2;
+                egui::ComboBox::from_id_salt("section-speed").width(98.).selected_text(format!("Speed {}×", old.rate())).show_ui(
+                    ui,
+                    |ui| {
+                        for speed in [Speed::Normal, Speed::Half, Speed::Quarter] {
+                            ui.selectable_value(&mut self.segments[i].2, speed, format!("{}×", speed.rate()));
+                        }
+                    },
+                );
+                if old != self.segments[i].2 && self.is_playing() {
+                    self.play_from(self.playhead);
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("Space play · ←/→ seek · drag the blue / pink handles to trim").font(font(11.5)).color(FAINT()));
+                ui.label(RichText::new("Space play · ←/→ seek").font(font(11.5)).color(FAINT()));
             });
         });
     }
 
     fn mixer(&mut self, ui: &mut egui::Ui) {
-        let mut restart = false;
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_title(ui, "Audio mix");
@@ -738,7 +901,6 @@ impl Editor {
                             .clicked()
                         {
                             self.muted[i] = !self.muted[i];
-                            restart = true;
                         }
                         ui.label(RichText::new(format!("{:>3.0}%", self.volumes[i] * 100.0)).font(mono(12.0)).color(DIM()));
                     });
@@ -746,19 +908,16 @@ impl Editor {
                 ui.spacing_mut().slider_width = ui.available_width() - 12.0;
                 ui.visuals_mut().selection.bg_fill = col.gamma_multiply(0.8);
                 let r = ui.add_enabled(!self.muted[i], egui::Slider::new(&mut self.volumes[i], 0.0..=2.0).show_value(false));
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                    restart = true;
-                }
                 if r.double_clicked() {
                     self.volumes[i] = 1.0;
-                    restart = true;
                 }
                 ui.add_space(2.0);
             }
         });
-        if restart && self.is_playing() {
-            let t = self.playhead;
-            self.play_from(t);
+        // Volume and mute changes reach the playing sound live.
+        let gains = self.gains();
+        for p in self.player.iter().chain(&self.next_player) {
+            p.set_volumes(&gains);
         }
     }
 
@@ -843,15 +1002,30 @@ impl Editor {
             }
 
             ui.add_space(6.0);
+            let mut vertical = self.settings.crop.is_some();
+            if ui
+                .add_enabled(
+                    self.probe.width * 16 >= self.probe.height * 9,
+                    egui::Checkbox::new(&mut vertical, "Vertical 9:16 · 1080×1920"),
+                )
+                .changed()
+            {
+                self.settings.crop = vertical.then_some(0.5);
+            }
+            if vertical {
+                ui.small("Drag the preview sideways to frame your clip.");
+            }
             egui::CollapsingHeader::new(RichText::new("Advanced").font(font_semi(13.0))).show(ui, |ui| {
                 egui::Grid::new("adv").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Resolution");
-                    egui::ComboBox::from_id_salt("res").width(170.0).selected_text(self.settings.res.label()).show_ui(ui, |ui| {
-                        for r in Res::ALL {
-                            ui.selectable_value(&mut self.settings.res, r, r.label());
-                        }
-                    });
-                    ui.end_row();
+                    if !vertical {
+                        ui.label("Resolution");
+                        egui::ComboBox::from_id_salt("res").width(170.0).selected_text(self.settings.res.label()).show_ui(ui, |ui| {
+                            for r in Res::ALL {
+                                ui.selectable_value(&mut self.settings.res, r, r.label());
+                            }
+                        });
+                        ui.end_row();
+                    }
                     ui.label("Frame rate");
                     egui::ComboBox::from_id_salt("fps").width(170.0).selected_text(self.settings.fps.label()).show_ui(ui, |ui| {
                         for f in Fps::ALL {
@@ -956,7 +1130,15 @@ impl Editor {
                 let btn = egui::Button::new(RichText::new("Export clip").font(font_bold(15.0)).color(BG0()))
                     .fill(if can { BLUE() } else { BG3() })
                     .corner_radius(CornerRadius::same(R_MD));
-                if ui.add_enabled(can, btn.min_size(Vec2::new(w, 42.0))).clicked() {
+                let clicked = ui.add_enabled(can, btn.min_size(Vec2::new(w, 42.0))).clicked();
+                let free = if clicked { crate::app::health::disk_space(&cfg.clips_dir).map(|d| d.0) } else { None };
+                if let Some(f) = free.filter(|f| *f < plan.est_bytes + 200_000_000) {
+                    self.result = Some(Err(format!(
+                        "Not enough space on the clips drive: {} free, this export needs about {}.",
+                        human_size(f),
+                        human_size(plan.est_bytes)
+                    )));
+                } else if clicked {
                     let outp = export::output_path(&cfg.clips_dir, &self.settings.name);
                     cfg.export_encoder = self.settings.encoder_key.clone();
                     self.result = None;

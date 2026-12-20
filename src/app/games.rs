@@ -203,6 +203,9 @@ impl App {
                     if ui.button("Change game…").clicked() {
                         act = Some("game");
                     }
+                    if ui.button("Copy").on_hover_text("Ctrl+C · paste into Discord, a chat or a folder").clicked() {
+                        act = Some("copy");
+                    }
                     if ui.button(RichText::new("Move to trash…").color(RED())).clicked() {
                         act = Some("trash");
                     }
@@ -233,6 +236,7 @@ impl App {
             Some("newfolder") => self.edit = Some(Edit::Folder(None, String::new())),
             Some("game") => self.edit = Some(Edit::Game(paths, common.unwrap_or_default())),
             Some("trash") => self.ask_trash(paths),
+            Some("copy") => self.copy_files(paths),
             Some("clear") => self.selected.clear(),
             _ => {}
         }

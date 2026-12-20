@@ -201,6 +201,8 @@ pub struct Config {
     pub backend: Backend,
     pub autostart_buffer: bool,
     pub replay_seconds: u32,
+    /// Length of the "save a short clip" hotkey, in seconds.
+    pub short_save_seconds: u32,
     pub fps: u32,
     pub quality: Quality,
     pub codec: Codec,
@@ -227,6 +229,9 @@ pub struct Config {
     /// Record one mixed track instead of separate tracks.
     pub merge_audio: bool,
     pub notifications: bool,
+    /// Pop up a small card over games when a clip is saved (Wayland
+    /// compositors with layer shell: KDE, Hyprland, Sway …).
+    pub ingame_popup: bool,
     pub close_to_background: bool,
     pub organize_by_game: bool,
     /// Last-used export encoder key ("auto" = best hardware).
@@ -268,6 +273,8 @@ pub struct Config {
     pub export_preset: usize,
     pub export_codec: Codec,
     pub export_audio_kbps: u32,
+    /// Upload limit "Make a Discord copy" aims for, in MB.
+    pub discord_mb: f64,
     /// `{title}`, `{game}`, `{date}` are filled in.
     pub export_name_template: String,
     pub reveal_after_export: bool,
@@ -324,6 +331,7 @@ impl Default for Config {
             backend: Backend::Gsr,
             autostart_buffer: true,
             replay_seconds: 60,
+            short_save_seconds: 15,
             fps: 60,
             quality: Quality::VeryHigh,
             codec: Codec::H264,
@@ -335,6 +343,7 @@ impl Default for Config {
             audio_tracks: AudioTrack::defaults(),
             merge_audio: false,
             notifications: true,
+            ingame_popup: true,
             close_to_background: true,
             organize_by_game: true,
             export_encoder: "auto".into(),
@@ -367,6 +376,7 @@ impl Default for Config {
             export_preset: 1,
             export_codec: Codec::H264,
             export_audio_kbps: 160,
+            discord_mb: 10.0,
             export_name_template: "{title} (edit)".into(),
             reveal_after_export: false,
             cleanup_enabled: false,

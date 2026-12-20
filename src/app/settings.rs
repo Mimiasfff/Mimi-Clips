@@ -179,7 +179,23 @@ impl App {
             );
         });
         card(ui, "When a clip is saved", |ui| {
-            ui.checkbox(&mut self.cfg.notifications, "Show a desktop notification");
+            ui.horizontal(|ui| {
+                ui.add_enabled(crate::overlay::supported(), egui::Checkbox::new(&mut self.cfg.ingame_popup, "Show a popup over games"));
+                if crate::overlay::supported() && ui.small_button("Preview").clicked() {
+                    crate::overlay::show("Clip saved", &format!("Preview · last {} s", self.cfg.replay_seconds));
+                }
+            });
+            if !crate::overlay::supported() {
+                hint(ui, "Your desktop can't show popups over other windows, so MimiClip uses notifications instead.");
+            }
+            ui.checkbox(
+                &mut self.cfg.notifications,
+                if self.cfg.ingame_popup && crate::overlay::supported() {
+                    "Show a desktop notification when the popup can't be shown"
+                } else {
+                    "Show a desktop notification"
+                },
+            );
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.cfg.save_sound, "Play a sound");
                 if ui.small_button("Test").clicked() {
@@ -438,6 +454,25 @@ impl App {
                 ui.end_row();
             });
             hint(ui, "In the file name, {title} is the clip's title, {game} the game and {date} today's date.");
+        });
+        card(ui, "Discord copies", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("\u{201c}Make a Discord copy\u{201d} fits clips into");
+                let label = |mb: f64| match mb as u32 {
+                    10 => "10 MB (free)",
+                    50 => "50 MB (Nitro Basic)",
+                    _ => "500 MB (Nitro)",
+                };
+                egui::ComboBox::from_id_salt("discord-mb").width(170.0).selected_text(label(self.cfg.discord_mb)).show_ui(ui, |ui| {
+                    for mb in [10.0, 50.0, 500.0] {
+                        ui.selectable_value(&mut self.cfg.discord_mb, mb, label(mb));
+                    }
+                });
+            });
+            hint(
+                ui,
+                "Right-click a clip in the library and choose Make a Discord copy. It's saved in Exports and copied, ready to paste with Ctrl+V.",
+            );
         });
         card(ui, "After exporting", |ui| {
             ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");

@@ -148,10 +148,25 @@ impl Recorder {
         }
     }
 
-    /// Ask the backend to write out the replay buffer.
-    pub fn save(&mut self) -> bool {
+    /// Ask the backend to write out the replay buffer: all of it, or only
+    /// the last `secs` seconds.
+    pub fn save(&mut self, secs: Option<u32>) -> bool {
         let Some(child) = &self.child else { return false };
         match self.backend {
+            Backend::Gsr if secs.is_some() => {
+                let secs = secs.unwrap_or(self.replay_seconds);
+                // A shorter save goes through gsr's control socket.
+                self.pending_save = Some((SystemTime::now() - Duration::from_secs(1), Instant::now()));
+                let tx = self.tx.clone();
+                let ctx = self.ctx.clone();
+                thread::spawn(move || {
+                    let _ = match gsr_save_seconds(secs) {
+                        Ok(p) => tx.send(RecEvent::Saved(p)),
+                        Err(e) => tx.send(RecEvent::Error(format!("Couldn't save a short clip: {e}"))),
+                    };
+                    ctx.request_repaint();
+                });
+            }
             Backend::Gsr => {
                 unsafe {
                     libc::kill(child.id() as i32, libc::SIGUSR1);
@@ -161,7 +176,7 @@ impl Recorder {
             Backend::Ffmpeg => {
                 let ring = self.ring_dir.clone();
                 let out_dir = self.staging.clone();
-                let secs = self.replay_seconds;
+                let secs = secs.unwrap_or(self.replay_seconds).min(self.replay_seconds);
                 let tx = self.tx.clone();
                 let ctx = self.ctx.clone();
                 thread::spawn(move || {
@@ -249,6 +264,8 @@ impl Recorder {
             cmd.args(["-a", &a]);
         }
         cmd.args(["-o", &self.staging.display().to_string()]);
+        let _ = std::fs::remove_file(gsr_socket());
+        cmd.args(["-ipc", &gsr_socket().display().to_string()]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         debug_cmd(&cmd);
         let mut child = cmd.spawn().map_err(|e| {
@@ -381,6 +398,28 @@ impl Drop for Recorder {
 static DEBUG_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Settings › Advanced › "Detailed logging" (or MIMICLIP_DEBUG=1).
+/// gpu-screen-recorder's control socket (`-ipc`).
+fn gsr_socket() -> PathBuf {
+    crate::config::runtime_dir().join("mimiclip-gsr.sock")
+}
+
+/// Ask gsr to save the last `secs` seconds; returns the saved file once it
+/// has been written.
+fn gsr_save_seconds(secs: u32) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(gsr_socket()).map_err(|e| format!("recorder not reachable ({e})"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    writeln!(s, "{}", serde_json::json!({"id": 1, "name": "save-replay", "data": {"seconds": secs}})).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|_| format!("unexpected reply: {}", line.trim()))?;
+    match (v["result"].as_str(), v["data"].as_str()) {
+        (Some("ok"), Some(p)) => Ok(PathBuf::from(p)),
+        (_, Some(e)) => Err(e.to_string()),
+        _ => Err(format!("unexpected reply: {}", line.trim())),
+    }
+}
+
 pub fn set_debug(on: bool) {
     DEBUG_LOG.store(on, std::sync::atomic::Ordering::Relaxed);
 }
