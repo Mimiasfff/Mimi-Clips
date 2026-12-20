@@ -1,0 +1,1888 @@
+mod settings;
+
+use crate::config::{self, Backend, Config, GsrEncoder, Quality, TrackKind};
+use crate::dnd::{self, DragEnd, DragOut};
+use crate::editor::Editor;
+use crate::encoders::{self, Codec, Encoder, GsrInfo};
+use crate::hotkeys::{self, Command as HotCmd, PortalState};
+use crate::icons::{self, Icon};
+use crate::library::{Clip, ClipMeta, Library};
+use crate::media::{self, human_size};
+use crate::recorder::{RecEvent, RecState, Recorder};
+use crate::theme::{self, *};
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Library,
+    Editor,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    All,
+    Favorites,
+    Exports,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Newest,
+    Oldest,
+    Largest,
+    Longest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    General,
+    Appearance,
+    Recording,
+    Audio,
+    Hotkeys,
+    Storage,
+    Export,
+    Encoders,
+    Updates,
+    Advanced,
+    About,
+}
+
+struct Brand {
+    kitty: TextureHandle,
+    angel: TextureHandle,
+    banner: TextureHandle,
+}
+
+struct Toast {
+    text: String,
+    color: Color32,
+    at: Instant,
+}
+
+pub struct App {
+    cfg: Config,
+    encoders: Vec<Encoder>,
+    enc_rx: Option<Receiver<Vec<Encoder>>>,
+    gsr: GsrInfo,
+    gsr_rx: Option<Receiver<GsrInfo>>,
+    rec: Recorder,
+    lib: Library,
+    view: View,
+    tab: Tab,
+    sort: Sort,
+    search: String,
+    game_filter: Option<String>,
+    thumbs: HashMap<PathBuf, TextureHandle>,
+    thumb_missing: HashSet<PathBuf>,
+    brand: Brand,
+    editor: Option<Editor>,
+    cmd_rx: Receiver<HotCmd>,
+    portal: Arc<Mutex<PortalState>>,
+    toasts: Vec<Toast>,
+    rename: Option<(PathBuf, String)>,
+    confirm_trash: Option<PathBuf>,
+    settings_page: SettingsPage,
+    app_audio: Vec<String>,
+    quitting: bool,
+    icon_path: PathBuf,
+    /// The replay buffer has been auto-started (once encoder detection is done).
+    buffer_autostarted: bool,
+    /// Dev hook: MIMICLIP_SCREENSHOT=out.png [MIMICLIP_VIEW=editor|settings:audio …]
+    dev_shot: Option<(PathBuf, bool, Arc<std::sync::atomic::AtomicBool>)>,
+    dev_view: Option<String>,
+    card_h: f32,
+    /// Drag clips out into other apps (created on the first frame, when the
+    /// window handle exists).
+    dnd: Option<DragOut>,
+    /// The user's own header / background pictures (path they came from).
+    hero_tex: Option<(PathBuf, Option<TextureHandle>)>,
+    bg_tex: Option<(PathBuf, Option<TextureHandle>)>,
+    /// Started with --background (e.g. at login): minimize after the first frame.
+    start_hidden: bool,
+    /// A just-saved clip to open in the editor once the library has probed it.
+    pending_open: Option<PathBuf>,
+    /// One-off startup jobs (auto-cleanup, update check) done?
+    startup_jobs_done: bool,
+    created: Instant,
+    settings_ui: settings::SettingsUi,
+}
+
+/// Set by `main` for `mimiclip --background`.
+pub static START_IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Load a user picture, downscaled so a 6K wallpaper doesn't eat VRAM.
+fn load_user_image(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
+    let img = image::open(path).ok()?;
+    let img = if img.width().max(img.height()) > 2560 { img.resize(2560, 2560, image::imageops::FilterType::Triangle) } else { img };
+    let rgba = img.to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
+    Some(ctx.load_texture(format!("user:{}", path.display()), ci, egui::TextureOptions::LINEAR))
+}
+
+/// Paint `tex` to fill `rect` (cropping, never stretching).
+fn paint_cover(p: &egui::Painter, tex: &TextureHandle, rect: Rect, tint: Color32) {
+    let ts = tex.resolution_vec2();
+    let scale = (rect.width() / ts.x).max(rect.height() / ts.y);
+    let shown = Vec2::new(rect.width() / (ts.x * scale), rect.height() / (ts.y * scale));
+    let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), shown);
+    p.image(tex.id(), rect, uv, tint);
+}
+
+fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
+    let img = image::load_from_memory(bytes).map_or_else(|_| image::RgbaImage::new(1, 1), |i| i.to_rgba8());
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    ctx.load_texture(name, ci, egui::TextureOptions::LINEAR)
+}
+
+pub const KITTY_PNG: &[u8] = include_bytes!("../assets/brand/mimi-kitty.png");
+const ANGEL_JPG: &[u8] = include_bytes!("../assets/brand/mimi-angel.jpg");
+const BANNER_JPG: &[u8] = include_bytes!("../assets/brand/banner.jpg");
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        theme::install(&ctx);
+        let (mut cfg, cfg_warning) = Config::load();
+        if let Ok(t) = std::env::var("MIMICLIP_THEME") {
+            cfg.theme = t; // dev hook for screenshots
+        }
+        crate::themes::set(&ctx, &cfg.theme, cfg.accent_override, cfg.accent2_override);
+        ctx.set_zoom_factor(cfg.ui_scale.clamp(0.6, 2.0));
+        crate::recorder::set_debug(cfg.debug_log);
+
+        let brand = Brand {
+            kitty: load_texture(&ctx, "kitty", KITTY_PNG),
+            angel: load_texture(&ctx, "angel", ANGEL_JPG),
+            banner: load_texture(&ctx, "banner", BANNER_JPG),
+        };
+
+        // Probe encoders and gpu-screen-recorder off the UI thread.
+        let (etx, erx) = channel();
+        let c2 = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = etx.send(encoders::detect_cached());
+            c2.request_repaint();
+        });
+        let (gtx, grx) = channel();
+        let c3 = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = gtx.send(encoders::gsr_info());
+            c3.request_repaint();
+        });
+
+        let (ctx_tx, cmd_rx) = channel();
+        hotkeys::listen(ctx_tx.clone(), ctx.clone());
+        let portal = hotkeys::register_portal(ctx_tx, ctx.clone());
+
+        // notify-send wants an icon on disk.
+        let icon_path = config::cache_dir().join("mimiclip.png");
+        if !icon_path.exists() {
+            let _ = std::fs::create_dir_all(config::cache_dir());
+            let _ = std::fs::write(&icon_path, KITTY_PNG);
+        }
+
+        crate::editor::clean_temp_files(&cfg.clips_dir);
+        let lib = Library::new(cfg.clips_dir.clone(), ctx.clone());
+        App {
+            cfg,
+            encoders: vec![],
+            enc_rx: Some(erx),
+            gsr: GsrInfo::default(),
+            gsr_rx: Some(grx),
+            rec: Recorder::new(ctx),
+            lib,
+            view: View::Library,
+            tab: Tab::All,
+            sort: Sort::Newest,
+            search: String::new(),
+            game_filter: None,
+            thumbs: HashMap::new(),
+            thumb_missing: HashSet::new(),
+            brand,
+            editor: None,
+            cmd_rx,
+            portal,
+            toasts: cfg_warning
+                .iter()
+                .map(|w| {
+                    eprintln!("MimiClip: {w}");
+                    hotkeys::notify("MimiClip settings", w, None);
+                    Toast { text: w.clone(), color: RED(), at: Instant::now() + std::time::Duration::from_secs(8) }
+                })
+                .collect(),
+            rename: None,
+            confirm_trash: None,
+            settings_page: SettingsPage::General,
+            app_audio: vec![],
+            quitting: false,
+            icon_path,
+            buffer_autostarted: false,
+            dev_shot: std::env::var_os("MIMICLIP_SCREENSHOT").map(|p| (PathBuf::from(p), false, Arc::new(Default::default()))),
+            dev_view: std::env::var("MIMICLIP_VIEW").ok(),
+            card_h: 190.0,
+            dnd: None,
+            hero_tex: None,
+            bg_tex: None,
+            start_hidden: START_IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed),
+            settings_ui: Default::default(),
+            pending_open: None,
+            startup_jobs_done: false,
+            created: Instant::now(),
+        }
+    }
+
+    /// Start dragging files out of the window into another app.
+    fn drag_out(&mut self, files: &[PathBuf], thumb: Option<PathBuf>) {
+        let Some(d) = &mut self.dnd else { return };
+        let icon = thumb.as_deref().and_then(dnd::drag_icon);
+        if let Err(e) = d.start(files, icon.as_ref()) {
+            self.toast(e, PINK());
+        }
+    }
+
+    /// Stop recording and release everything that outlives the window.
+    fn shutdown(&mut self) {
+        self.rec.stop_and_wait();
+        self.cfg.save();
+        let _ = std::fs::remove_file(hotkeys::socket_path());
+    }
+
+    /// Quit for real (sidebar Quit, `mimiclip quit`, the launcher's Quit
+    /// action). A hidden window may never get to process a close request,
+    /// so after asking nicely we finish the job ourselves.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        let hidden = ctx.input(|i| i.viewport().minimized == Some(true) || !i.focused);
+        if hidden {
+            self.shutdown();
+            std::process::exit(0);
+        }
+    }
+
+    fn toast(&mut self, text: impl Into<String>, color: Color32) {
+        self.toasts.push(Toast { text: text.into(), color, at: Instant::now() });
+    }
+
+    fn engine_ready(&self) -> bool {
+        match self.cfg.backend {
+            Backend::Gsr => self.gsr.installed,
+            Backend::Ffmpeg => !self.encoders.is_empty(),
+        }
+    }
+
+    fn start_buffer(&mut self) {
+        if !self.engine_ready() {
+            self.toast("The recording engine isn't ready yet – see Settings › Recording.", RED());
+            return;
+        }
+        self.rec.start(&self.cfg, &self.encoders);
+        if let RecState::Failed(e) = &self.rec.state {
+            let e = e.clone();
+            if crate::recorder::debug() {
+                eprintln!("[recorder] could not start: {e}");
+            }
+            self.toast(e, RED());
+        }
+    }
+
+    fn toggle_buffer(&mut self) {
+        if self.rec.is_running() {
+            self.rec.stop();
+            self.toast("Replay buffer stopped", DIM());
+        } else {
+            self.start_buffer();
+        }
+    }
+
+    fn save_clip(&mut self) {
+        if !self.rec.is_running() {
+            self.toast("Start the replay buffer first", PINK());
+            return;
+        }
+        if self.rec.save() {
+            self.toast(format!("Saving the last {} s…", self.cfg.replay_seconds), BLUE());
+        }
+    }
+
+    fn on_saved(&mut self, path: PathBuf) {
+        if !path.exists() {
+            return; // already handled (stdout and folder watch both report)
+        }
+        self.rec.mark_handled(&path);
+        let game = crate::game::detect();
+        let clean = crate::game::sanitize(&game);
+        let dir = if self.cfg.organize_by_game { self.cfg.clips_dir.join(&clean) } else { self.cfg.clips_dir.clone() };
+        let _ = std::fs::create_dir_all(&dir);
+        let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+        let dest = crate::library::unique_path(&dir, &format!("{clean} {stamp}"), &ext);
+        let moved = std::fs::rename(&path, &dest).is_ok() || (std::fs::copy(&path, &dest).is_ok() && std::fs::remove_file(&path).is_ok());
+        let final_path = if moved { dest } else { path };
+        let size = std::fs::metadata(&final_path).map_or(0, |m| m.len());
+        self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks: self.rec.tracks.clone(), ..Default::default() });
+        self.toast(format!("Clip saved · {game} · {}", human_size(size)), GREEN());
+        if self.cfg.notifications {
+            hotkeys::notify(
+                "Clip saved",
+                &format!("{game} · last {} s · {}", self.cfg.replay_seconds, human_size(size)),
+                Some(&self.icon_path),
+            );
+        }
+        if self.cfg.save_sound {
+            settings::play_save_sound();
+        }
+        self.run_cleanup();
+        if self.cfg.open_editor_after_save && self.view != View::Editor {
+            self.pending_open = Some(final_path);
+        }
+    }
+
+    fn open_editor(&mut self, clip: &Clip, ctx: &egui::Context) {
+        let Some(probe) = clip.meta.probe.clone() else {
+            self.toast("Still reading this clip – try again in a second", PINK());
+            return;
+        };
+        self.editor = Some(Editor::new(clip.clone(), probe, &self.cfg, ctx));
+        self.view = View::Editor;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        // Startup jobs, once the library has had time to load.
+        if !self.startup_jobs_done && self.created.elapsed().as_secs() >= 15 {
+            self.startup_jobs_done = true;
+            self.run_cleanup();
+            self.maybe_auto_update_check(ctx);
+        } else if !self.startup_jobs_done {
+            ctx.request_repaint_after(std::time::Duration::from_secs(16));
+        }
+        if let Some(p) = self.pending_open.clone() {
+            match self.lib.clips.iter().find(|c| c.path == p) {
+                Some(c) if c.meta.probe.is_some() => {
+                    let c = c.clone();
+                    self.pending_open = None;
+                    self.open_editor(&c, ctx);
+                }
+                Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
+                None => self.pending_open = None,
+            }
+        }
+        if let Some(rx) = &self.enc_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.encoders = list;
+            self.enc_rx = None;
+        }
+        if let Some(rx) = &self.gsr_rx
+            && let Ok(info) = rx.try_recv()
+        {
+            self.gsr = info;
+            self.gsr_rx = None;
+        }
+        // Auto-start once we know what's available.
+        // (gpu-screen-recorder doesn't need the ffmpeg encoder list.)
+        let engine_known = match self.cfg.backend {
+            Backend::Gsr => self.gsr_rx.is_none(),
+            Backend::Ffmpeg => self.enc_rx.is_none(),
+        };
+        if !self.buffer_autostarted && engine_known {
+            self.buffer_autostarted = true;
+            if self.cfg.autostart_buffer && self.engine_ready() {
+                self.start_buffer();
+            }
+        }
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            match cmd {
+                HotCmd::Save => self.save_clip(),
+                HotCmd::Toggle => self.toggle_buffer(),
+                HotCmd::Show(token) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    let raised = self.dnd.as_mut().is_some_and(|d| d.activate(token));
+                    if !raised {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                HotCmd::Quit => self.quit(ctx),
+            }
+        }
+        let was = self.rec.state.clone();
+        self.rec.poll();
+        if let (RecState::Running { .. }, RecState::Failed(e)) = (&was, &self.rec.state) {
+            let e = e.clone();
+            if crate::recorder::debug() {
+                eprintln!("[recorder] failed: {e}");
+            }
+            self.toast(format!("Recorder stopped: {}", e.lines().last().unwrap_or("")), RED());
+        }
+        while let Ok(ev) = self.rec.rx.try_recv() {
+            match ev {
+                RecEvent::Saved(p) => self.on_saved(p),
+                RecEvent::Error(e) => {
+                    if crate::recorder::debug() {
+                        eprintln!("[recorder] {e}");
+                    }
+                    self.toast(e, RED());
+                }
+            }
+        }
+        self.lib.poll();
+        self.poll_update_check();
+        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < 4.5);
+    }
+
+    fn thumb(&mut self, ctx: &egui::Context, clip: &Clip, budget: &mut u32) -> Option<TextureHandle> {
+        let tp = clip.thumb_path();
+        if let Some(t) = self.thumbs.get(&tp) {
+            return Some(t.clone());
+        }
+        if *budget == 0 || self.thumb_missing.contains(&tp) {
+            return None;
+        }
+        let bytes = std::fs::read(&tp).ok()?;
+        *budget -= 1;
+        match image::load_from_memory(&bytes) {
+            Ok(img) => {
+                let img = img.to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                let t = ctx.load_texture(tp.to_string_lossy(), ci, egui::TextureOptions::LINEAR);
+                self.thumbs.insert(tp, t.clone());
+                Some(t)
+            }
+            Err(_) => {
+                self.thumb_missing.insert(tp);
+                None
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The compositor owns the pointer during an OS drag, so egui never
+        // sees the button go up; release it ourselves.
+        if self.dnd.as_mut().is_some_and(super::dnd::DragOut::take_release) {
+            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            });
+            raw.events.push(egui::Event::PointerGone);
+        }
+    }
+
+    /// Runs before every frame *and* while the window is minimized or hidden
+    /// (Wayland compositors stop asking hidden windows to draw), so hotkeys,
+    /// saving and remote commands keep working in the background.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let dnd = self.dnd.get_or_insert_with(|| DragOut::new(frame));
+        dnd.pump(ctx);
+        if dnd.take_ended() == Some(DragEnd::Dropped) {
+            self.toast("Clip dropped", GREEN());
+        }
+        self.poll(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        // Keep running in the background like GG when the window is closed.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background && self.rec.is_running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            if self.cfg.notifications {
+                hotkeys::notify(
+                    "MimiClip is still recording",
+                    "The replay buffer keeps running. To close it completely, right-click MimiClip in your taskbar or app menu and choose Quit MimiClip, or use Quit in the sidebar.",
+                    Some(&self.icon_path),
+                );
+            }
+        }
+
+        egui::Panel::left("sidebar")
+            .exact_size(232.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin { left: 14, right: 14, top: 0, bottom: 14 }))
+            .show(ui, |ui| {
+                let r = ui.max_rect().expand2(Vec2::new(14.0, 14.0));
+                self.decorate(ui, r, 0.07, 11);
+                self.sidebar(ui);
+            });
+
+        self.ensure_user_images(&ctx);
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin::same(22))).show(ui, |ui| {
+            let r = ui.max_rect().expand(22.0);
+            if let Some((_, Some(t))) = &self.bg_tex {
+                let p = ui.painter_at(r);
+                paint_cover(&p, t, r, Color32::WHITE.gamma_multiply(self.cfg.bg_opacity.clamp(0.0, 1.0)));
+            }
+            if self.view == View::Library {
+                self.decorate(ui, r, 0.06, 29);
+            }
+            self.main_view(ui);
+        });
+
+        self.overlays(&ctx);
+
+        if self.start_hidden {
+            self.start_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown();
+    }
+}
+
+impl App {
+    /// Scatter the theme's decorations over `rect`, behind the widgets.
+    fn decorate(&self, ui: &egui::Ui, rect: Rect, strength: f32, seed: u32) {
+        if !self.cfg.decorations {
+            return;
+        }
+        let theme = crate::themes::current_theme();
+        let animate = self.cfg.animations && ui.ctx().input(|i| i.focused) && crate::themes::has_motion(theme);
+        let o = crate::themes::DecoOpts { time: ui.ctx().input(|i| i.time) as f32, animate, density: self.cfg.deco_density, strength };
+        crate::themes::scatter(&ui.painter_at(rect), rect, theme, &o, seed);
+        if animate {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
+    }
+
+    fn ensure_user_images(&mut self, ctx: &egui::Context) {
+        for (want, slot) in [(self.cfg.hero_image.clone(), &mut self.hero_tex), (self.cfg.bg_image.clone(), &mut self.bg_tex)] {
+            match want {
+                None => *slot = None,
+                Some(p) if slot.as_ref().is_none_or(|(q, _)| q != &p) => {
+                    let tex = load_user_image(ctx, &p);
+                    *slot = Some((p, tex));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn main_view(&mut self, ui: &mut egui::Ui) {
+        match self.view {
+            View::Library => self.library_view(ui),
+            View::Editor => {
+                let back;
+                let mut msgs = vec![];
+                if let Some(ed) = &mut self.editor {
+                    let out = ed.ui(ui, &self.encoders, &mut self.cfg, self.dnd.as_mut());
+                    back = out.back;
+                    msgs = out.toasts;
+                    if let Some((path, title)) = out.renamed {
+                        self.lib.update_meta(&path, |m| m.title = title);
+                    }
+                    if let Some(fav) = out.favorite {
+                        let p = ed.clip.path.clone();
+                        self.lib.update_meta(&p, |m| m.favorite = fav);
+                    }
+                    if out.exported {
+                        self.lib.rescan();
+                        if let (true, Some(p)) = (self.cfg.reveal_after_export, &out.exported_path) {
+                            reveal(p);
+                        }
+                    }
+                } else {
+                    back = true;
+                }
+                for (t, c) in msgs {
+                    self.toast(t, c);
+                }
+                if back {
+                    self.editor = None;
+                    self.view = View::Library;
+                }
+            }
+            View::Settings => self.settings_view(ui),
+        }
+    }
+
+    fn overlays(&mut self, ctx: &egui::Context) {
+        // Flag ribbon along the top edge of the window.
+        let screen = ctx.content_rect();
+        if self.cfg.flag_ribbon {
+            let ribbon = Rect::from_min_size(screen.min, Vec2::new(screen.width(), 7.0));
+            theme::flag_bands(
+                &ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ribbon"))),
+                ribbon,
+                CornerRadius::ZERO,
+            );
+        }
+
+        self.dialogs(ctx);
+        self.draw_toasts(ctx);
+        self.dev_hooks(ctx);
+
+        // Cheap housekeeping ticks: watch for a crashed recorder (and the
+        // folder-watch fallback while a save is in flight).
+        if self.rec.save_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else if self.rec.is_running() {
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            ctx.request_repaint_after(std::time::Duration::from_millis(if focused { 1000 } else { 3000 }));
+        }
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl App {
+    fn dev_hooks(&mut self, ctx: &egui::Context) {
+        let t = ctx.input(|i| i.time);
+        if let Some(v) = self.dev_view.clone() {
+            if t > 2.0 {
+                let mut parts = v.split(':');
+                match parts.next() {
+                    Some("editor") => {
+                        if let Some(c) = self.lib.clips.iter().find(|c| c.meta.probe.is_some()).cloned() {
+                            self.open_editor(&c, ctx);
+                            if let Some(ed) = &mut self.editor {
+                                ed.dev_demo();
+                            }
+                            self.dev_view = None;
+                        }
+                    }
+                    Some("settings") => {
+                        self.view = View::Settings;
+                        self.settings_page = match parts.next() {
+                            Some("general") => SettingsPage::General,
+                            Some("appearance") => SettingsPage::Appearance,
+                            Some("audio") => SettingsPage::Audio,
+                            Some("hotkeys") => SettingsPage::Hotkeys,
+                            Some("encoders") => SettingsPage::Encoders,
+                            Some("about") => SettingsPage::About,
+                            Some("storage") => SettingsPage::Storage,
+                            Some("export") => SettingsPage::Export,
+                            Some("updates") => SettingsPage::Updates,
+                            Some("advanced") => SettingsPage::Advanced,
+                            _ => SettingsPage::Recording,
+                        };
+                        self.dev_view = None;
+                    }
+                    _ => self.dev_view = None,
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some((path, requested, done)) = &mut self.dev_shot {
+            if done.load(std::sync::atomic::Ordering::Relaxed) {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if !*requested && t > std::env::var("MIMICLIP_SCREENSHOT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0) {
+                *requested = true;
+                let (p, d, c) = (path.clone(), done.clone(), ctx.clone());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let [w, h] = img.resolution();
+                    let raw: Vec<u8> = img.pixels().iter().flat_map(eframe::egui::Color32::to_array).collect();
+                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                        let _ = buf.save(&p);
+                    }
+                    d.store(true, std::sync::atomic::Ordering::Relaxed);
+                    c.request_repaint();
+                })));
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+
+impl App {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(24.0);
+
+        // Logo
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            if crate::themes::current_theme().ears {
+                crate::themes::ears(ui.painter(), r.center(), 22.0);
+            }
+            ui.painter().circle_filled(r.center(), 22.0, WHITE());
+            egui::Image::new(&self.brand.kitty).corner_radius(CornerRadius::same(22)).paint_at(ui, r.shrink(1.0));
+            ui.painter().circle_stroke(r.center(), 22.0, Stroke::new(2.0, PINK()));
+            ui.vertical(|ui| {
+                ui.add_space(2.0);
+                ui.label(RichText::new("MimiClip").font(font_bold(19.0)).color(WHITE()));
+                ui.label(RichText::new("game clips for linux").font(font(11.5)).color(DIM()));
+            });
+        });
+        ui.add_space(20.0);
+
+        let editor_open = self.editor.is_some();
+        for (view, label, icon) in
+            [(View::Library, "Clips", Icon::Grid), (View::Editor, "Editor", Icon::Scissors), (View::Settings, "Settings", Icon::Gear)]
+        {
+            let enabled = view != View::Editor || editor_open;
+            if nav_item(ui, icon, label, self.view == view, enabled) {
+                self.view = view;
+            }
+        }
+
+        ui.add_space(16.0);
+        theme::section_title(ui, "Games");
+        ui.add_space(2.0);
+        let games = self.lib.games();
+        egui::ScrollArea::vertical().max_height((ui.available_height() - self.card_h - 50.0).max(60.0)).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
+                let total: usize = games.iter().map(|g| g.1).sum();
+                if game_item(ui, "All games", total, self.game_filter.is_none()) {
+                    self.game_filter = None;
+                    self.view = View::Library;
+                }
+                for (g, n) in &games {
+                    let sel = self.game_filter.as_deref() == Some(g.as_str());
+                    if game_item(ui, g, *n, sel) {
+                        self.game_filter = Some(g.clone());
+                        self.tab = Tab::All;
+                        self.view = View::Library;
+                    }
+                }
+            },
+        );
+
+        // Recorder card pinned to the bottom (height measured last frame).
+        let footer = 26.0;
+        let gap = ui.available_height() - self.card_h - footer;
+        if gap > 0.0 {
+            ui.add_space(gap);
+        }
+        let top = ui.cursor().top();
+        self.recorder_card(ui);
+        self.card_h = ui.cursor().top() - top;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} on disk", human_size(self.lib.total_size()))).font(font(11.5)).color(FAINT()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("Quit").font(font_semi(11.5)).color(DIM())).frame(false)).clicked() {
+                    self.quitting = true;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    }
+
+    fn recorder_card(&mut self, ui: &mut egui::Ui) {
+        let running = self.rec.is_running();
+        let t = ui.input(|i| i.time);
+        egui::Frame::new()
+            .fill(BG2())
+            .stroke(Stroke::new(1.0, if running { PINK().gamma_multiply(0.5) } else { LINE() }))
+            .corner_radius(CornerRadius::same(R_LG))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                        let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
+                        if running && focused {
+                            // Gentle pulse, ~30 fps and only while the window has
+                            // focus: no redraws while you're gaming.
+                            let pulse = (((t * 2.2).sin() + 1.0) / 2.0) as f32;
+                            ui.painter().circle_filled(r.center(), 4.0 + pulse * 3.0, PINK().gamma_multiply(0.25));
+                            ui.painter().circle_filled(r.center(), 4.0, PINK());
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                        } else if running {
+                            ui.painter().circle_filled(r.center(), 4.0, PINK());
+                        } else {
+                            ui.painter().circle_filled(r.center(), 4.0, FAINT());
+                        }
+                        let label = match &self.rec.state {
+                            RecState::Running { .. } => "Replay buffer on",
+                            RecState::Idle => "Replay buffer off",
+                            RecState::Failed(_) => "Recorder stopped",
+                        };
+                        ui.label(RichText::new(label).font(font_semi(13.0)));
+                    });
+                    let sub = match &self.rec.state {
+                        RecState::Running { since } => format!(
+                            "Last {} s · {} fps · up {}",
+                            self.cfg.replay_seconds,
+                            self.cfg.fps,
+                            media::clock(since.elapsed().as_secs_f64())
+                        ),
+                        RecState::Failed(_) => "Check Settings › Recording".into(),
+                        RecState::Idle if !self.engine_ready() && self.gsr_rx.is_none() => "Engine not installed".into(),
+                        RecState::Idle => format!("Keeps the last {} seconds", self.cfg.replay_seconds),
+                    };
+                    ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
+                    ui.add_space(6.0);
+                    let w = ui.available_width();
+                    if ui
+                        .add_sized(
+                            [w, 36.0],
+                            egui::Button::new(RichText::new("Save clip").font(font_bold(14.0)).color(BG0()))
+                                .fill(if running { BLUE() } else { BG3() })
+                                .corner_radius(CornerRadius::same(R_MD)),
+                        )
+                        .on_hover_text(self.hotkey_hint())
+                        .clicked()
+                    {
+                        self.save_clip();
+                    }
+                    let txt = if running { "Stop buffer" } else { "Start buffer" };
+                    if ui
+                        .add_sized(
+                            [w, 28.0],
+                            egui::Button::new(RichText::new(txt).font(font_semi(12.5))).fill(BG3()).corner_radius(CornerRadius::same(R_SM)),
+                        )
+                        .clicked()
+                    {
+                        self.toggle_buffer();
+                    }
+                    ui.label(RichText::new(self.hotkey_hint()).font(font(11.0)).color(FAINT()));
+                });
+            });
+    }
+
+    fn hotkey_hint(&self) -> String {
+        let p = self.portal.lock().unwrap();
+        if let Some((_, trig)) = p.bound.iter().find(|(d, _)| d.starts_with("Save"))
+            && !trig.is_empty()
+        {
+            return format!("Hotkey: {trig}");
+        }
+        "Hotkey: run `mimiclip save`".into()
+    }
+}
+
+fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, enabled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(R_MD), BG3());
+        theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0)));
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(R_MD), BG2());
+    }
+    let col = if !enabled {
+        FAINT()
+    } else if selected {
+        WHITE()
+    } else {
+        DIM()
+    };
+    icons::paint(p, icon, rect.left_center() + Vec2::new(22.0, 0.0), 15.0, if selected { BLUE() } else { col });
+    p.text(rect.left_center() + Vec2::new(40.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(14.0), col);
+    resp.clicked()
+}
+
+fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(R_SM), BG3());
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(R_SM), BG2());
+    }
+    p.circle_filled(rect.left_center() + Vec2::new(12.0, 0.0), 3.0, if selected { PINK() } else { FAINT() });
+    let max_w = rect.width() - 60.0;
+    let galley = ui.painter().layout(label.to_string(), font(13.0), if selected { WHITE() } else { TEXT() }, max_w);
+    let galley = if galley.size().x > max_w {
+        let mut s: String = label.chars().take(22).collect();
+        s.push('…');
+        ui.painter().layout_no_wrap(s, font(13.0), if selected { WHITE() } else { TEXT() })
+    } else {
+        galley
+    };
+    ui.painter().galley(rect.left_center() + Vec2::new(24.0, -galley.size().y / 2.0), galley, TEXT());
+    ui.painter().text(rect.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), mono(11.5), FAINT());
+    resp.clicked()
+}
+
+// ---------------------------------------------------------------------------
+// Library
+
+impl App {
+    fn library_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.hero(ui);
+        ui.add_space(16.0);
+
+        // Toolbar
+        ui.horizontal(|ui| {
+            for (tab, label) in [(Tab::All, "All clips"), (Tab::Favorites, "Favorites"), (Tab::Exports, "Exports")] {
+                let sel = self.tab == tab;
+                let b = egui::Button::new(RichText::new(label).font(font_semi(13.0)).color(if sel { BG0() } else { TEXT() }))
+                    .fill(if sel { WHITE() } else { BG2() })
+                    .corner_radius(CornerRadius::same(255));
+                if ui.add(b).clicked() {
+                    self.tab = tab;
+                }
+            }
+            if let Some(g) = self.game_filter.clone() {
+                ui.add_space(4.0);
+                let b = egui::Button::new(RichText::new(format!("{g}  ✕")).font(font_semi(12.5)).color(BG0()))
+                    .fill(PINK())
+                    .corner_radius(CornerRadius::same(255));
+                if ui.add(b).on_hover_text("Clear game filter").clicked() {
+                    self.game_filter = None;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("sort")
+                    .width(120.0)
+                    .selected_text(match self.sort {
+                        Sort::Newest => "Newest",
+                        Sort::Oldest => "Oldest",
+                        Sort::Largest => "Largest",
+                        Sort::Longest => "Longest",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.sort, Sort::Newest, "Newest");
+                        ui.selectable_value(&mut self.sort, Sort::Oldest, "Oldest");
+                        ui.selectable_value(&mut self.sort, Sort::Largest, "Largest");
+                        ui.selectable_value(&mut self.sort, Sort::Longest, "Longest");
+                    });
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search clips…").desired_width(220.0));
+                if icons::button(ui, Icon::Refresh, 30.0, DIM(), BG2()).on_hover_text("Rescan clips folder").clicked() {
+                    self.lib.rescan();
+                    self.thumb_missing.clear();
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        let q = self.search.to_lowercase();
+        let mut clips: Vec<Clip> = self
+            .lib
+            .clips
+            .iter()
+            .filter(|c| match self.tab {
+                Tab::All => !c.is_export,
+                Tab::Favorites => c.meta.favorite,
+                Tab::Exports => c.is_export,
+            })
+            .filter(|c| self.game_filter.as_deref().is_none_or(|g| c.game() == g) || self.tab == Tab::Exports)
+            .filter(|c| q.is_empty() || c.title().to_lowercase().contains(&q) || c.game().to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        match self.sort {
+            Sort::Newest => {}
+            Sort::Oldest => clips.reverse(),
+            Sort::Largest => clips.sort_by_key(|c| std::cmp::Reverse(c.size)),
+            Sort::Longest => clips.sort_by(|a, b| b.duration().total_cmp(&a.duration())),
+        }
+
+        if clips.is_empty() {
+            self.empty_state(ui);
+            return;
+        }
+
+        let mut open: Option<Clip> = None;
+
+        let mut drag: Option<Clip> = None;
+        let mut trash_now: Option<PathBuf> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let avail = ui.available_width();
+            let min_w = self.cfg.card_size.min_width();
+            let gap = 14.0;
+            let cols = ((avail + gap) / (min_w + gap)).floor().max(1.0) as usize;
+            let w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+            let mut budget = 4u32;
+            for row in clips.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for clip in row {
+                        let tex = self.thumb(&ctx, clip, &mut budget);
+                        let action = clip_card(ui, clip, tex.as_ref(), w);
+                        match action {
+                            CardAction::None => {}
+                            CardAction::Open => open = Some(clip.clone()),
+                            CardAction::Favorite => {
+                                let f = !clip.meta.favorite;
+                                self.lib.update_meta(&clip.path, |m| m.favorite = f);
+                            }
+                            CardAction::Rename => self.rename = Some((clip.path.clone(), clip.title())),
+                            CardAction::Reveal => reveal(&clip.path),
+                            CardAction::Play => open_external(&clip.path),
+                            CardAction::Trash => {
+                                if self.cfg.confirm_trash {
+                                    self.confirm_trash = Some(clip.path.clone());
+                                } else {
+                                    trash_now = Some(clip.path.clone());
+                                }
+                            }
+                            CardAction::DragOut => drag = Some(clip.clone()),
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+            if budget == 0 {
+                ctx.request_repaint();
+            }
+        });
+        if let Some(c) = open {
+            self.open_editor(&c, &ctx);
+        }
+        if let Some(p) = trash_now {
+            match self.lib.trash(&p) {
+                Ok(()) => self.toast("Moved to trash", DIM()),
+                Err(e) => self.toast(format!("Couldn't trash it: {e}"), RED()),
+            }
+        }
+        if let Some(c) = drag {
+            self.drag_out(std::slice::from_ref(&c.path), Some(c.thumb_path()));
+        }
+    }
+
+    fn hero(&mut self, ui: &mut egui::Ui) {
+        let h = 196.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::same(R_LG), BG1());
+        if self.cfg.decorations {
+            let theme = crate::themes::current_theme();
+            let animate = self.cfg.animations && ui.ctx().input(|i| i.focused);
+            let o = crate::themes::DecoOpts {
+                time: ui.ctx().input(|i| i.time) as f32,
+                animate,
+                density: self.cfg.deco_density * 1.4,
+                strength: 0.22,
+            };
+            let left = Rect::from_min_max(rect.min, Pos2::new(rect.right() - rect.width() * 0.3, rect.bottom()));
+            let pl = ui.painter_at(left.shrink(1.0));
+            crate::themes::header_art(&pl, left, theme, &o);
+            crate::themes::scatter(&pl, left, theme, &o, 3);
+        }
+        // Full banner art (or the user's own picture), uncropped, on the
+        // right, fading into the card.
+        let tex = match &self.hero_tex {
+            Some((_, Some(t))) => t,
+            _ => &self.brand.banner,
+        };
+        let ts = tex.resolution_vec2();
+        let aw = (h * ts.x / ts.y).min(rect.width() * 0.62);
+        let art = Rect::from_min_size(Pos2::new(rect.right() - aw, rect.top()), Vec2::new(aw, h));
+        let uvw = (aw / (h * ts.x / ts.y)).min(1.0);
+        let uv = Rect::from_min_max(Pos2::new(1.0 - uvw, 0.0), Pos2::new(1.0, 1.0));
+        egui::Image::new(tex).uv(uv).corner_radius(CornerRadius { nw: 0, sw: 0, ne: R_LG, se: R_LG }).paint_at(ui, art);
+        let fade = Rect::from_min_size(art.min, Vec2::new(aw * 0.45, h));
+        theme::hgradient(&p, fade, &[BG1(), BG1().gamma_multiply(0.6), Color32::TRANSPARENT]);
+        theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.0, LINE()));
+        theme::flag_bands(&p, Rect::from_min_size(rect.left_top() + Vec2::new(28.0, 32.0), Vec2::new(36.0, 10.0)), CornerRadius::same(2));
+
+        let n = self.lib.clips.iter().filter(|c| !c.is_export).count();
+        let title_pos = rect.left_top() + Vec2::new(28.0, 54.0);
+        p.text(title_pos, egui::Align2::LEFT_TOP, "Your moments", font_bold(28.0), WHITE());
+        p.text(
+            title_pos + Vec2::new(0.0, 42.0),
+            egui::Align2::LEFT_TOP,
+            format!("{n} clip{} · {}", if n == 1 { "" } else { "s" }, human_size(self.lib.total_size())),
+            font(14.0),
+            DIM(),
+        );
+        let status = match &self.rec.state {
+            RecState::Running { .. } => (format!("Recording · {}", self.hotkey_hint().replace("Hotkey: ", "")), PINK()),
+            RecState::Failed(_) => ("Recorder stopped – see Settings".to_string(), RED()),
+            RecState::Idle if self.gsr_rx.is_some() || self.enc_rx.is_some() => ("Checking your system…".to_string(), DIM()),
+            RecState::Idle if !self.engine_ready() => ("Recording engine not installed – see Settings".to_string(), PINK()),
+            RecState::Idle => ("Replay buffer is off".to_string(), DIM()),
+        };
+        let sp = title_pos + Vec2::new(0.0, 96.0);
+        p.circle_filled(sp + Vec2::new(5.0, 0.0), 4.0, status.1);
+        p.text(sp + Vec2::new(16.0, 0.0), egui::Align2::LEFT_CENTER, status.0, font_semi(13.0), status.1);
+        if n > 0 && self.dnd.as_ref().is_some_and(super::dnd::DragOut::supported) {
+            p.text(
+                sp + Vec2::new(0.0, 24.0),
+                egui::Align2::LEFT_CENTER,
+                "Drag a clip into Discord, a browser or a folder to share it",
+                font(12.0),
+                FAINT(),
+            );
+        }
+    }
+
+    fn empty_state(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(30.0);
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(150.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 75.0, WHITE());
+            egui::Image::new(&self.brand.angel).corner_radius(CornerRadius::same(75)).paint_at(ui, r);
+            ui.painter().circle_stroke(r.center(), 76.0, Stroke::new(3.0, BLUE()));
+            ui.painter().circle_stroke(r.center(), 81.0, Stroke::new(2.0, PINK().gamma_multiply(0.7)));
+            ui.add_space(18.0);
+            let (title, body) = match self.tab {
+                Tab::Favorites => ("No favorites yet", "Star a clip to keep it here."),
+                Tab::Exports => ("No exports yet", "Open a clip in the editor and hit Export."),
+                Tab::All if !self.search.is_empty() => ("Nothing matches", "Try a different search."),
+                Tab::All => ("No clips yet", "Play something cool, then press your hotkey to save the last moments."),
+            };
+            ui.label(RichText::new(title).font(font_bold(20.0)));
+            ui.label(RichText::new(body).color(DIM()));
+            if self.tab == Tab::All && self.search.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(self.hotkey_hint()).font(mono(12.5)).color(BLUE()));
+            }
+        });
+    }
+}
+
+enum CardAction {
+    None,
+    Open,
+    Favorite,
+    Rename,
+    Reveal,
+    Play,
+    Trash,
+    DragOut,
+}
+
+fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32) -> CardAction {
+    let thumb_h = w * 9.0 / 16.0;
+    let h = thumb_h + 62.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+    let mut action = CardAction::None;
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        action = CardAction::DragOut;
+    }
+    let hovered = resp.hovered();
+    let p = ui.painter_at(rect.expand(2.0));
+    p.rect_filled(rect, CornerRadius::same(R_LG), if hovered { BG2() } else { BG1() });
+
+    let trect = Rect::from_min_size(rect.min, Vec2::new(w, thumb_h));
+    let tr = CornerRadius { nw: R_LG, ne: R_LG, sw: 0, se: 0 };
+    p.rect_filled(trect, tr, Color32::BLACK);
+    if let Some(t) = tex {
+        let ts = t.resolution_vec2();
+        let scale = (trect.width() / ts.x).max(trect.height() / ts.y);
+        let shown = Vec2::new(trect.width() / (ts.x * scale), trect.height() / (ts.y * scale));
+        let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), shown);
+        egui::Image::new(t).uv(uv).corner_radius(tr).paint_at(ui, trect);
+    } else {
+        p.text(trect.center(), egui::Align2::CENTER_CENTER, "…", font(18.0), FAINT());
+    }
+    if hovered {
+        theme::vgradient(
+            &p,
+            Rect::from_min_max(trect.left_top(), trect.right_bottom()),
+            Color32::TRANSPARENT,
+            Color32::from_black_alpha(90),
+        );
+        p.circle_filled(trect.center(), 22.0, Color32::from_black_alpha(150));
+        icons::paint(&p, Icon::Play, trect.center() + Vec2::new(2.0, 0.0), 18.0, WHITE());
+    }
+
+    // Duration badge
+    let dur = media::human_time(clip.duration());
+    let g = ui.painter().layout_no_wrap(dur, mono(11.5), WHITE());
+    let br = Rect::from_min_size(trect.right_bottom() - g.size() - Vec2::new(16.0, 12.0), g.size() + Vec2::new(10.0, 4.0));
+    p.rect_filled(br, CornerRadius::same(5), Color32::from_black_alpha(190));
+    p.galley(br.min + Vec2::new(5.0, 2.0), g, WHITE());
+
+    // Game tag
+    if !clip.is_export {
+        let gtxt = ui.painter().layout_no_wrap(clip.game().to_string(), font_semi(11.0), BG0());
+        let gw = gtxt.size().x.min(w - 70.0);
+        let gr = Rect::from_min_size(trect.left_top() + Vec2::new(10.0, 10.0), Vec2::new(gw + 14.0, gtxt.size().y + 6.0));
+        p.rect_filled(gr, CornerRadius::same(255), BLUE());
+        let pc = ui.painter_at(gr.shrink2(Vec2::new(6.0, 0.0)));
+        pc.galley(gr.min + Vec2::new(7.0, 3.0), gtxt, BG0());
+    } else {
+        let gr = Rect::from_min_size(trect.left_top() + Vec2::new(10.0, 10.0), Vec2::new(58.0, 20.0));
+        p.rect_filled(gr, CornerRadius::same(255), PINK());
+        p.text(gr.center(), egui::Align2::CENTER_CENTER, "EXPORT", font_bold(10.5), BG0());
+    }
+
+    // Favorite star (clickable)
+    let star_r = Rect::from_center_size(trect.right_top() + Vec2::new(-22.0, 22.0), Vec2::splat(28.0));
+    let star_resp = ui.interact(star_r, resp.id.with("star"), Sense::click());
+    if clip.meta.favorite || hovered {
+        p.circle_filled(star_r.center(), 14.0, Color32::from_black_alpha(150));
+        let col = if clip.meta.favorite {
+            PINK()
+        } else if star_resp.hovered() {
+            WHITE()
+        } else {
+            DIM()
+        };
+        p.text(star_r.center(), egui::Align2::CENTER_CENTER, if clip.meta.favorite { "★" } else { "☆" }, font(15.0), col);
+    }
+    if star_resp.clicked() {
+        action = CardAction::Favorite;
+    }
+
+    // Text block
+    let tx = rect.left() + 14.0;
+    let title_g = ui.painter().layout(clip.title(), font_semi(14.0), TEXT(), w - 28.0);
+    let title_row = title_g.rows.first().map_or_default(|r| r.text());
+    let title = if title_g.rows.len() > 1 { format!("{}…", title_row.trim_end()) } else { title_row };
+    p.text(Pos2::new(tx, trect.bottom() + 12.0), egui::Align2::LEFT_TOP, title, font_semi(14.0), TEXT());
+    let when: chrono::DateTime<chrono::Local> = clip.modified.into();
+    let res = clip.meta.probe.as_ref().map_or_default(|p| format!(" · {}p{:.0}", p.height, p.fps));
+    p.text(
+        Pos2::new(tx, trect.bottom() + 34.0),
+        egui::Align2::LEFT_TOP,
+        format!("{}{}", when.format("%b %-d, %H:%M"), res),
+        font(12.0),
+        DIM(),
+    );
+    p.text(Pos2::new(rect.right() - 14.0, trect.bottom() + 34.0), egui::Align2::RIGHT_TOP, human_size(clip.size), mono(12.0), PINK());
+
+    if hovered {
+        theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.5, BLUE().gamma_multiply(0.8)));
+    } else {
+        theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.0, LINE()));
+    }
+
+    if resp.clicked() && !star_resp.clicked() {
+        action = CardAction::Open;
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(170.0);
+        if ui.button("Open in editor").clicked() {
+            action = CardAction::Open;
+            ui.close();
+        }
+        if ui.button("Play in video player").clicked() {
+            action = CardAction::Play;
+            ui.close();
+        }
+        if ui.button(if clip.meta.favorite { "Unfavorite" } else { "Favorite" }).clicked() {
+            action = CardAction::Favorite;
+            ui.close();
+        }
+        if ui.button("Rename…").clicked() {
+            action = CardAction::Rename;
+            ui.close();
+        }
+        if ui.button("Show in folder").clicked() {
+            action = CardAction::Reveal;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(RichText::new("Move to trash…").color(RED())).clicked() {
+            action = CardAction::Trash;
+            ui.close();
+        }
+    });
+    action
+}
+
+/// Show a file selected in the file manager (falls back to opening its folder).
+pub fn reveal(path: &Path) {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let ok = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{}", crate::dnd::file_uri(&path)),
+                "string:",
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok && let Some(dir) = path.parent() {
+            open_external(dir);
+        }
+    });
+}
+
+/// Open a file, folder or URL with the desktop's default app.
+pub fn open_external(target: impl AsRef<std::ffi::OsStr>) {
+    crate::process::spawn_detached(std::process::Command::new("xdg-open").arg(target));
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs & toasts
+
+impl App {
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((path, mut name)) = self.rename.take() {
+            let mut keep = true;
+            let mut commit = false;
+            egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Rename clip").font(font_bold(18.0)));
+                ui.add_space(6.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+                r.request_focus();
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    commit = true;
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "Rename", BLUE(), !name.trim().is_empty()).clicked() {
+                        commit = true;
+                    }
+                    if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            });
+            if commit && !name.trim().is_empty() {
+                match self.lib.rename(&path, name.trim()) {
+                    Some(_) => self.toast("Renamed", GREEN()),
+                    None => self.toast("Couldn't rename that file", RED()),
+                }
+            } else if keep {
+                self.rename = Some((path, name));
+            }
+        }
+
+        if let Some(path) = self.confirm_trash.clone() {
+            let mut close = false;
+            egui::Modal::new(egui::Id::unique("trash")).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Move clip to trash?").font(font_bold(18.0)));
+                ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).color(DIM()));
+                ui.label(RichText::new("You can restore it from your desktop's trash.").color(DIM()));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "Move to trash", RED(), true).clicked() {
+                        match self.lib.trash(&path) {
+                            Ok(()) => self.toast("Moved to trash", DIM()),
+                            Err(e) => self.toast(format!("Couldn't trash it: {e}"), RED()),
+                        }
+                        if self.editor.as_ref().is_some_and(|e| e.clip.path == path) {
+                            self.editor = None;
+                            self.view = View::Library;
+                        }
+                        close = true;
+                    }
+                    if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    }
+                });
+            });
+            if close {
+                self.confirm_trash = None;
+            }
+        }
+    }
+
+    fn draw_toasts(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let mut y = screen.bottom() - 20.0;
+        for (i, t) in self.toasts.iter().rev().enumerate() {
+            let age = t.at.elapsed().as_secs_f32();
+            let alpha = if age > 4.0 { (4.5 - age) / 0.5 } else { (age / 0.15).min(1.0) };
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("toast", i))));
+            let g = painter.layout(t.text.clone(), font_semi(13.0), TEXT(), 380.0);
+            let size = g.size() + Vec2::new(36.0, 20.0);
+            let r = Rect::from_min_size(Pos2::new(screen.right() - size.x - 20.0, y - size.y), size);
+            painter.rect_filled(r, CornerRadius::same(R_MD), BG2().gamma_multiply(alpha.clamp(0.0, 1.0)));
+            painter.rect_stroke(r, CornerRadius::same(R_MD), Stroke::new(1.0, LINE().gamma_multiply(alpha)), egui::StrokeKind::Inside);
+            painter.rect_filled(
+                Rect::from_min_size(r.min + Vec2::new(10.0, 10.0), Vec2::new(4.0, r.height() - 20.0)),
+                CornerRadius::same(2),
+                t.color.gamma_multiply(alpha),
+            );
+            painter.galley(r.min + Vec2::new(24.0, 10.0), g, TEXT().gamma_multiply(alpha));
+            y = r.top() - 10.0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+
+impl App {
+    fn page_recording(&mut self, ui: &mut egui::Ui) {
+        let running = self.rec.is_running();
+        let mut restart = false;
+
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Recording engine");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.cfg.backend, Backend::Gsr, "GPU Screen Recorder");
+                ui.selectable_value(&mut self.cfg.backend, Backend::Ffmpeg, "FFmpeg (X11)");
+            });
+            match self.cfg.backend {
+                Backend::Gsr => {
+                    if self.gsr_rx.is_some() {
+                        ui.label(RichText::new("Checking…").color(DIM()));
+                    } else if self.gsr.installed {
+                        ui.horizontal(|ui| {
+                            theme::pill(ui, "Installed", BG0(), GREEN());
+                            ui.label(RichText::new(&self.gsr.version).font(mono(12.0)).color(DIM()));
+                        });
+                        ui.label(RichText::new("Zero-copy capture through the desktop portal (Wayland) or X11. Encodes on NVIDIA (NVENC), AMD & Intel (VA-API), Vulkan Video or the CPU, and keeps Game / Chat / Mic / Music on separate tracks.").color(DIM()));
+                    } else {
+                        ui.horizontal(|ui| theme::pill(ui, "Not installed", BG0(), PINK()));
+                        ui.label(RichText::new("MimiClip records through gpu-screen-recorder. Install it, then press Re-check:").color(DIM()));
+                        for (distro, cmd) in [
+                            ("Arch / CachyOS / Manjaro", "sudo pacman -S gpu-screen-recorder"),
+                            ("Other distros", "https://git.dec05eba.com/gpu-screen-recorder/about/"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(distro).font(font_semi(12.5)));
+                                ui.label(RichText::new(cmd).font(mono(12.0)).color(BLUE()));
+                                if ui.small_button("Copy").clicked() {
+                                    ui.ctx().copy_text(cmd.to_string());
+                                }
+                            });
+                        }
+                    }
+                    if theme::ghost_button(ui, "Re-check").clicked() {
+                        let (gtx, grx) = channel();
+                        let c = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let _ = gtx.send(encoders::gsr_info());
+                            c.request_repaint();
+                        });
+                        self.gsr_rx = Some(grx);
+                    }
+                }
+                Backend::Ffmpeg => {
+                    ui.label(RichText::new("Pure FFmpeg ring buffer: writes 2-second segments to RAM and stitches the last N seconds when you save. Works on X11 only, and can use any encoder detected on this PC (NVENC, AMF, QSV, VA-API, Vulkan or CPU). Per-app Chat / Music tracks need GPU Screen Recorder.").color(DIM()));
+                    if config::is_wayland() {
+                        ui.label(RichText::new("You're on Wayland, so this engine can't capture the screen here.").color(PINK()));
+                    }
+                }
+            }
+        });
+        ui.add_space(12.0);
+
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Capture");
+            egui::Grid::new("cap").num_columns(2).spacing([24.0, 12.0]).show(ui, |ui| {
+                if self.cfg.backend == Backend::Gsr {
+                    ui.label("Capture");
+                    let mut opts: Vec<(String, String)> = vec![
+                        ("portal".into(), "Pick with desktop portal".into()),
+                        ("screen".into(), "Whole screen".into()),
+                        ("focused".into(), "Focused window (X11)".into()),
+                    ];
+                    for (k, v) in &self.gsr.capture_options {
+                        if !opts.iter().any(|(a, _)| a == k) && k != "window" && k != "region" {
+                            opts.push((k.clone(), if v.is_empty() { format!("Monitor {k}") } else { format!("Monitor {k} ({v})") }));
+                        }
+                    }
+                    let cur =
+                        opts.iter().find(|(k, _)| *k == self.cfg.gsr_capture).map(|o| o.1.clone()).unwrap_or(self.cfg.gsr_capture.clone());
+                    egui::ComboBox::from_id_salt("capture").width(260.0).selected_text(cur).show_ui(ui, |ui| {
+                        for (k, v) in &opts {
+                            ui.selectable_value(&mut self.cfg.gsr_capture, k.clone(), v);
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("Encoder");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.cfg.gsr_encoder, GsrEncoder::Gpu, "GPU")
+                            .on_hover_text("NVENC on NVIDIA, VA-API on AMD / Intel");
+                        ui.selectable_value(&mut self.cfg.gsr_encoder, GsrEncoder::Vulkan, "Vulkan Video");
+                        ui.selectable_value(&mut self.cfg.gsr_encoder, GsrEncoder::Cpu, "CPU");
+                    });
+                    ui.end_row();
+                } else {
+                    ui.label("Encoder");
+                    let list: Vec<&Encoder> = self.encoders.iter().filter(|e| e.codec == self.cfg.codec).collect();
+                    let cur = if self.cfg.ffmpeg_encoder == "auto" {
+                        format!(
+                            "Auto ({})",
+                            encoders::best_for(&self.encoders, self.cfg.codec).map_or("none".into(), super::encoders::Encoder::label)
+                        )
+                    } else {
+                        self.encoders
+                            .iter()
+                            .find(|e| e.key() == self.cfg.ffmpeg_encoder)
+                            .map(super::encoders::Encoder::label)
+                            .unwrap_or(self.cfg.ffmpeg_encoder.clone())
+                    };
+                    egui::ComboBox::from_id_salt("ffenc").width(300.0).selected_text(cur).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.ffmpeg_encoder, "auto".to_string(), "Auto (best hardware)");
+                        for e in list {
+                            ui.selectable_value(&mut self.cfg.ffmpeg_encoder, e.key(), e.label());
+                        }
+                    });
+                    ui.end_row();
+                }
+
+                ui.label("Codec");
+                ui.horizontal(|ui| {
+                    for c in Codec::ALL {
+                        let ok = match self.cfg.backend {
+                            Backend::Gsr => {
+                                let name = if self.cfg.gsr_encoder == GsrEncoder::Vulkan {
+                                    format!("{}_vulkan", c.gsr_name())
+                                } else {
+                                    c.gsr_name().to_string()
+                                };
+                                self.gsr.supports(&name)
+                            }
+                            Backend::Ffmpeg => self.encoders.iter().any(|e| e.codec == c),
+                        };
+                        ui.add_enabled_ui(ok, |ui| {
+                            ui.selectable_value(&mut self.cfg.codec, c, c.label());
+                        });
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Quality");
+                ui.horizontal(|ui| {
+                    for q in Quality::ALL {
+                        ui.selectable_value(&mut self.cfg.quality, q, q.label());
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Frame rate");
+                ui.horizontal(|ui| {
+                    for f in [30, 60, 120, 144, 165, 240] {
+                        ui.selectable_value(&mut self.cfg.fps, f, f.to_string());
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Replay length");
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut self.cfg.replay_seconds, 10..=600).suffix(" s").step_by(5.0));
+                });
+                ui.end_row();
+
+                ui.label("Buffer in");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.cfg.replay_in_ram, true, "RAM");
+                    ui.selectable_value(&mut self.cfg.replay_in_ram, false, "Disk");
+                });
+                ui.end_row();
+
+                ui.label("Cursor");
+                ui.checkbox(&mut self.cfg.show_cursor, "Show mouse cursor");
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            let mut avg_mb = (self.cfg.fps as f64 * 1920.0 * 1080.0 * self.cfg.quality.bpp() * self.cfg.codec.efficiency()) / 8.0 / 1e6;
+            avg_mb *= self.cfg.replay_seconds as f64;
+            ui.label(
+                RichText::new(format!(
+                    "≈ {:.0} MB of {} for a {} s buffer at 1080p (more at higher resolutions)",
+                    avg_mb,
+                    if self.cfg.replay_in_ram { "RAM" } else { "disk" },
+                    self.cfg.replay_seconds
+                ))
+                .font(font(12.0))
+                .color(FAINT()),
+            );
+            if running {
+                ui.add_space(6.0);
+                if theme::primary_button(ui, "Apply & restart buffer", PINK(), true).clicked() {
+                    restart = true;
+                }
+            }
+        });
+
+        if let RecState::Failed(e) = &self.rec.state {
+            ui.add_space(12.0);
+            theme::card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_title(ui, "Last recorder error");
+                ui.label(RichText::new(e).font(mono(12.0)).color(RED()));
+            });
+        } else if running {
+            let tail = self.rec.log_tail();
+            if !tail.is_empty() {
+                ui.add_space(12.0);
+                egui::CollapsingHeader::new("Recorder log").show(ui, |ui| {
+                    for l in tail.iter().rev().take(20).rev() {
+                        ui.label(RichText::new(l).font(mono(11.5)).color(DIM()));
+                    }
+                });
+            }
+        }
+        if restart {
+            self.cfg.save();
+            self.rec.stop();
+            self.start_buffer();
+        }
+    }
+
+    fn page_audio(&mut self, ui: &mut egui::Ui) {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Audio channels");
+            ui.label(
+                RichText::new(
+                    "Each channel is saved as its own track, so you can rebalance Game, Chat, Mic and Music for every clip in the editor.",
+                )
+                .color(DIM()),
+            );
+            ui.add_space(8.0);
+            let gsr = self.cfg.backend == Backend::Gsr;
+            let n = self.cfg.audio_tracks.len();
+            for i in 0..n {
+                let kind = self.cfg.audio_tracks[i].kind;
+                egui::Frame::new().fill(BG2()).corner_radius(CornerRadius::same(R_MD)).inner_margin(egui::Margin::same(12)).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 22.0), Sense::hover());
+                            ui.painter().rect_filled(r, CornerRadius::same(2), theme::track_color(kind));
+                            let t = &mut self.cfg.audio_tracks[i];
+                            ui.checkbox(&mut t.enabled, RichText::new(kind.label()).font(font_semi(14.0)));
+                            let desc = match kind {
+                                TrackKind::Game => "Everything not routed to Chat or Music",
+                                TrackKind::Chat => "Voice chat apps",
+                                TrackKind::Mic => "Your microphone",
+                                TrackKind::Music => "Music players",
+                            };
+                            ui.label(RichText::new(desc).color(DIM()).font(font(12.5)));
+                        });
+                        let t = &mut self.cfg.audio_tracks[i];
+                        match kind {
+                            TrackKind::Chat | TrackKind::Music if t.enabled => {
+                                if !gsr {
+                                    ui.label(RichText::new("Per-app capture needs GPU Screen Recorder.").color(PINK()).font(font(12.0)));
+                                }
+                                let mut s = t.apps.join(", ");
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut s)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text("app names, comma separated"),
+                                    )
+                                    .changed()
+                                {
+                                    t.apps = s.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
+                                }
+                            }
+                            TrackKind::Mic if t.enabled => {
+                                let devices: Vec<(String, String)> = self
+                                    .gsr
+                                    .audio_devices
+                                    .iter()
+                                    .filter(|(k, _)| !k.ends_with(".monitor") && k != "default_output")
+                                    .cloned()
+                                    .collect();
+                                let cur = devices.iter().find(|(k, _)| *k == t.device).map_or_else(
+                                    || if t.device == "default_input" { "Default microphone".into() } else { t.device.clone() },
+                                    |d| if d.1.is_empty() { d.0.clone() } else { d.1.clone() },
+                                );
+                                egui::ComboBox::from_id_salt(("mic", i)).width(360.0).selected_text(cur).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut t.device, "default_input".to_string(), "Default microphone");
+                                    for (k, v) in &devices {
+                                        if k == "default_input" {
+                                            continue;
+                                        }
+                                        ui.selectable_value(&mut t.device, k.clone(), if v.is_empty() { k } else { v });
+                                    }
+                                });
+                            }
+                            _ => {}
+                        }
+                    },
+                );
+                ui.add_space(6.0);
+            }
+            ui.checkbox(&mut self.cfg.merge_audio, "Merge everything into one track (smaller files, no per-channel volume)");
+        });
+        ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Apps playing audio right now");
+            ui.label(RichText::new("Click an app to send it to Chat or Music.").color(DIM()));
+            if theme::ghost_button(ui, "Refresh").clicked() {
+                self.app_audio =
+                    std::process::Command::new("gpu-screen-recorder").arg("--list-application-audio").output().map_or_default(|o| {
+                        String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+                    });
+                if self.app_audio.is_empty() {
+                    self.app_audio = vec!["(none found – is GPU Screen Recorder installed?)".into()];
+                }
+            }
+            let apps = self.app_audio.clone();
+            for app in apps {
+                if app.starts_with('(') {
+                    ui.label(RichText::new(app).color(DIM()));
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&app).font(mono(12.5)));
+                    for kind in [TrackKind::Chat, TrackKind::Music] {
+                        if ui.small_button(format!("→ {}", kind.label())).clicked() {
+                            let lower = app.to_lowercase();
+                            for t in self.cfg.audio_tracks.iter_mut() {
+                                t.apps.retain(|a| *a != lower);
+                            }
+                            if let Some(t) = self.cfg.audio_tracks.iter_mut().find(|t| t.kind == kind) {
+                                t.apps.push(lower);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if self.rec.is_running() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Changes apply the next time the replay buffer starts.").color(FAINT()));
+        }
+    }
+
+    fn page_hotkeys(&mut self, ui: &mut egui::Ui) {
+        let p = self.portal.lock().unwrap().clone();
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Global shortcuts");
+            ui.horizontal(|ui| {
+                if p.ok {
+                    theme::pill(ui, "Active", BG0(), GREEN());
+                } else {
+                    theme::pill(ui, "Not available", BG0(), PINK());
+                }
+                ui.label(RichText::new(&p.status).color(DIM()));
+            });
+            ui.add_space(6.0);
+            for (d, t) in &p.bound {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(d).font(font_semi(13.5)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(if t.is_empty() { "unassigned" } else { t }).font(mono(13.0)).color(BLUE()));
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Change these in your desktop's shortcut settings (KDE: System Settings › Shortcuts › MimiClip).")
+                    .color(DIM()),
+            );
+        });
+        ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Command line");
+            ui.label(RichText::new("Bind these to any key in your desktop or window manager, or use them in scripts:").color(DIM()));
+            for (cmd, what) in
+                [("mimiclip save", "save a clip"), ("mimiclip toggle", "start / stop the buffer"), ("mimiclip show", "bring the window up")]
+            {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(cmd).font(mono(13.0)).color(PINK()));
+                    ui.label(RichText::new(what).color(DIM()));
+                });
+            }
+        });
+    }
+
+    fn page_storage(&mut self, ui: &mut egui::Ui) {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Clips folder");
+            ui.label(RichText::new(self.cfg.clips_dir.display().to_string()).font(mono(12.5)));
+            ui.horizontal(|ui| {
+                if theme::ghost_button(ui, "Change…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_directory(&self.cfg.clips_dir).pick_folder()
+                {
+                    self.cfg.clips_dir = dir.clone();
+                    self.lib.set_root(dir);
+                    self.thumbs.clear();
+                    if self.rec.is_running() {
+                        self.rec.stop();
+                        self.start_buffer();
+                    }
+                }
+                if theme::ghost_button(ui, "Open").clicked() {
+                    open_external(&self.cfg.clips_dir);
+                }
+            });
+            ui.add_space(6.0);
+            ui.checkbox(&mut self.cfg.organize_by_game, "Sort new clips into a folder per game");
+            ui.add_space(6.0);
+            let n = self.lib.clips.len();
+            ui.label(
+                RichText::new(format!("{n} file{} · {}", if n == 1 { "" } else { "s" }, human_size(self.lib.total_size()))).color(DIM()),
+            );
+        });
+    }
+
+    fn page_encoders(&mut self, ui: &mut egui::Ui) {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Encoders detected on this PC");
+            ui.label(RichText::new("MimiClip runs a tiny test encode with every encoder ffmpeg offers and only shows the ones that work. These are used for exporting (and for recording with the FFmpeg engine).").color(DIM()));
+            ui.add_space(8.0);
+            if self.enc_rx.is_some() {
+                ui.label(RichText::new("Testing encoders…").color(DIM()));
+            } else if self.encoders.is_empty() {
+                ui.label(RichText::new("No working encoders found. Is ffmpeg installed?").color(RED()));
+            }
+            let apis = [
+                crate::encoders::Api::Nvenc,
+                crate::encoders::Api::Amf,
+                crate::encoders::Api::Qsv,
+                crate::encoders::Api::Vaapi,
+                crate::encoders::Api::Vulkan,
+                crate::encoders::Api::Software,
+            ];
+            egui::Grid::new("enc").num_columns(4).spacing([20.0, 10.0]).show(ui, |ui| {
+                ui.label(RichText::new("API").font(font_bold(12.0)).color(DIM()));
+                for c in Codec::ALL {
+                    ui.label(RichText::new(c.label()).font(font_bold(12.0)).color(DIM()));
+                }
+                ui.end_row();
+                for api in apis {
+                    ui.label(RichText::new(api.label()).font(font_semi(13.0)));
+                    for c in Codec::ALL {
+                        let list: Vec<&Encoder> = self.encoders.iter().filter(|e| e.api == api && e.codec == c).collect();
+                        if list.is_empty() {
+                            ui.label(RichText::new("—").color(FAINT()));
+                        } else {
+                            let devs: Vec<String> = list.iter().filter_map(|e| e.device.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().replace("renderD", "GPU "))).collect();
+                            let t = if devs.is_empty() { "✓".to_string() } else { format!("✓ {}", devs.join(", ")) };
+                            ui.label(RichText::new(t).color(GREEN()).font(font_semi(12.5)));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            if theme::ghost_button(ui, "Re-test encoders").clicked() {
+                let (etx, erx) = channel();
+                let c = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = etx.send(encoders::detect());
+                    c.request_repaint();
+                });
+                self.enc_rx = Some(erx);
+            }
+        });
+    }
+
+    fn page_about(&mut self, ui: &mut egui::Ui) {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(110.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 55.0, WHITE());
+                egui::Image::new(&self.brand.angel).corner_radius(CornerRadius::same(55)).paint_at(ui, r);
+                ui.painter().circle_stroke(r.center(), 56.0, Stroke::new(3.0, BLUE()));
+                ui.painter().circle_stroke(r.center(), 60.0, Stroke::new(2.0, PINK()));
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("MimiClip").font(font_bold(26.0)));
+                    ui.label(RichText::new(format!("Version {} · GPL-3.0-or-later", env!("CARGO_PKG_VERSION"))).color(DIM()));
+                    ui.label(RichText::new("A lightweight, open-source game clipper for Linux. Made by Mimi.").color(DIM()));
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(80.0, 12.0), Sense::hover());
+                    theme::flag_bands(ui.painter(), r, CornerRadius::same(3));
+                });
+            });
+        });
+    }
+}

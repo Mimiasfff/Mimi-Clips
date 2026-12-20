@@ -1,0 +1,869 @@
+//! Settings: the page list and the General, Appearance, Export, Updates and
+//! Advanced pages. (Recording, Audio, Hotkeys, Storage, Encoders and About
+//! live in app.rs.)
+
+use super::*;
+use crate::config::{CardSize, UpdateChannel};
+use crate::themes::{self, THEMES, Theme};
+use crate::updates::{self, Release};
+
+#[derive(Default)]
+pub struct SettingsUi {
+    confirm_reset: bool,
+    update_rx: Option<Receiver<Result<Option<Release>, String>>>,
+    update_result: Option<Result<Option<Release>, String>>,
+    /// The running check was started automatically (announce what it finds).
+    update_auto: bool,
+    autostart_err: Option<String>,
+    /// Scale being dragged (applied on release so the UI doesn't jump).
+    pending_scale: Option<f32>,
+}
+
+const PAGES: &[(SettingsPage, &str, &str)] = &[
+    (SettingsPage::General, "General", "Startup, closing, notifications"),
+    (SettingsPage::Appearance, "Appearance", "Themes, decorations, pictures"),
+    (SettingsPage::Recording, "Recording", "Engine, quality, buffer"),
+    (SettingsPage::Audio, "Audio", "Game, chat, mic and music tracks"),
+    (SettingsPage::Hotkeys, "Hotkeys", "Save and replay shortcuts"),
+    (SettingsPage::Storage, "Clips & storage", "Folder, auto-cleanup"),
+    (SettingsPage::Export, "Export", "Default export settings"),
+    (SettingsPage::Encoders, "Encoders", "GPU and CPU encoders found"),
+    (SettingsPage::Updates, "Updates", "Version and what's new"),
+    (SettingsPage::Advanced, "Advanced", "Logs, caches, reset"),
+    (SettingsPage::About, "About", "MimiClip and credits"),
+];
+
+fn autostart_file() -> PathBuf {
+    dirs::config_dir().unwrap_or_default().join("autostart").join(format!("{}.desktop", hotkeys::APP_ID))
+}
+
+/// Create or remove ~/.config/autostart/… so MimiClip starts at login.
+pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
+    let path = autostart_file();
+    if !on {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exec = format!("\"{}\"{}", exe.display(), if background { " --background" } else { "" });
+    let body = format!(
+        "[Desktop Entry]\nType=Application\nName=MimiClip\nComment=Game clipper replay buffer\nExec={exec}\nIcon=mimiclip\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\n"
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| e.to_string())
+}
+
+fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let r = theme::card_frame()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, title);
+            ui.add_space(4.0);
+            body(ui)
+        })
+        .inner;
+    ui.add_space(12.0);
+    r
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).font(font(12.0)).color(DIM()));
+}
+
+impl App {
+    pub(super) fn apply_theme(&self, ctx: &egui::Context) {
+        themes::set(ctx, &self.cfg.theme, self.cfg.accent_override, self.cfg.accent2_override);
+    }
+
+    pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
+        let before = self.cfg.clone();
+        ui.horizontal_top(|ui| {
+            // --- page list
+            ui.vertical(|ui| {
+                ui.set_width(200.0);
+                ui.label(RichText::new("Settings").font(font_bold(26.0)));
+                ui.add_space(12.0);
+                for (page, label, sub) in PAGES {
+                    let sel = self.settings_page == *page;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(200.0, 44.0), Sense::click());
+                    let p = ui.painter();
+                    if sel || resp.hovered() {
+                        p.rect_filled(rect, CornerRadius::same(R_MD), if sel { BG2() } else { BG1() });
+                    }
+                    if sel {
+                        theme::flag_bar(
+                            p,
+                            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, rect.height() - 18.0)),
+                        );
+                    }
+                    p.text(
+                        rect.left_top() + Vec2::new(14.0, 6.0),
+                        egui::Align2::LEFT_TOP,
+                        *label,
+                        font_semi(13.5),
+                        if sel { WHITE() } else { TEXT() },
+                    );
+                    p.text(
+                        rect.left_top() + Vec2::new(14.0, 25.0),
+                        egui::Align2::LEFT_TOP,
+                        *sub,
+                        font(11.0),
+                        if sel { DIM() } else { FAINT() },
+                    );
+                    if resp.clicked() {
+                        self.settings_page = *page;
+                    }
+                }
+            });
+            ui.add_space(18.0);
+            // --- page
+            ui.vertical(|ui| {
+                let title = PAGES.iter().find(|(p, ..)| *p == self.settings_page).map_or("", |(_, l, _)| *l);
+                ui.add_space(6.0);
+                ui.label(RichText::new(title).font(font_bold(20.0)));
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().id_salt(("settings", title)).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width(780.0);
+                    match self.settings_page {
+                        SettingsPage::General => self.page_general(ui),
+                        SettingsPage::Appearance => self.page_appearance(ui),
+                        SettingsPage::Recording => self.page_recording(ui),
+                        SettingsPage::Audio => self.page_audio(ui),
+                        SettingsPage::Hotkeys => self.page_hotkeys(ui),
+                        SettingsPage::Storage => {
+                            self.page_storage(ui);
+                            self.page_cleanup(ui);
+                        }
+                        SettingsPage::Export => self.page_export(ui),
+                        SettingsPage::Encoders => self.page_encoders(ui),
+                        SettingsPage::Updates => self.page_updates(ui),
+                        SettingsPage::Advanced => self.page_advanced(ui),
+                        SettingsPage::About => self.page_about(ui),
+                    }
+                    ui.add_space(20.0);
+                });
+            });
+        });
+        if self.cfg != before {
+            self.cfg.save();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn page_general(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Startup", |ui| {
+            let mut login = autostart_file().exists();
+            if ui.checkbox(&mut login, "Launch MimiClip when I log in").changed() {
+                self.settings_ui.autostart_err = set_launch_at_login(login, self.cfg.start_minimized).err();
+            }
+            ui.add_enabled_ui(login, |ui| {
+                if ui.checkbox(&mut self.cfg.start_minimized, "Start in the background (minimized) at login").changed() {
+                    self.settings_ui.autostart_err = set_launch_at_login(true, self.cfg.start_minimized).err();
+                }
+            });
+            ui.checkbox(&mut self.cfg.autostart_buffer, "Start the replay buffer when MimiClip opens");
+            if let Some(e) = &self.settings_ui.autostart_err {
+                ui.label(RichText::new(format!("Couldn't update autostart: {e}")).color(RED()));
+            }
+        });
+        card(ui, "Closing the window", |ui| {
+            ui.checkbox(&mut self.cfg.close_to_background, "Keep recording when the window is closed");
+            hint(
+                ui,
+                "Closing then only minimizes MimiClip. Hotkeys keep working. Quit fully from the sidebar, the taskbar right-click menu, or `mimiclip quit`.",
+            );
+        });
+        card(ui, "When a clip is saved", |ui| {
+            ui.checkbox(&mut self.cfg.notifications, "Show a desktop notification");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.cfg.save_sound, "Play a sound");
+                if ui.small_button("Test").clicked() {
+                    play_save_sound();
+                }
+            });
+            ui.checkbox(&mut self.cfg.open_editor_after_save, "Open it in the editor");
+        });
+        card(ui, "Library", |ui| {
+            ui.checkbox(&mut self.cfg.confirm_trash, "Ask before moving clips to the trash");
+        });
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn page_appearance(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        card(ui, "Theme", |ui| {
+            hint(ui, "Every decoration is drawn by MimiClip itself. Add your own pictures further down.");
+            ui.add_space(6.0);
+            for group in ["Signature", "Anime", "Pride", "Minimal"] {
+                ui.label(RichText::new(group).font(font_semi(13.0)).color(TEXT()));
+                ui.add_space(2.0);
+                let list: Vec<&Theme> = THEMES.iter().filter(|t| t.group == group).collect();
+                let w = 170.0;
+                let cols = ((ui.available_width() + 10.0) / (w + 10.0)).floor().max(1.0) as usize;
+                for row in list.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        for t in row {
+                            if theme_card(ui, t, w, self.cfg.theme == t.id).clicked() {
+                                self.cfg.theme = t.id.to_string();
+                                self.cfg.accent_override = None;
+                                self.cfg.accent2_override = None;
+                                self.apply_theme(&ctx);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.add_space(4.0);
+            }
+        });
+
+        card(ui, "Decorations", |ui| {
+            ui.checkbox(&mut self.cfg.decorations, "Show theme decorations (paws, hearts, petals …)");
+            ui.add_enabled_ui(self.cfg.decorations, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Amount");
+                    ui.add(egui::Slider::new(&mut self.cfg.deco_density, 0.25..=2.0).show_value(false));
+                    ui.label(
+                        RichText::new(match self.cfg.deco_density {
+                            d if d < 0.6 => "A few",
+                            d if d < 1.3 => "Some",
+                            _ => "Lots",
+                        })
+                        .color(DIM()),
+                    );
+                });
+                ui.checkbox(&mut self.cfg.animations, "Animate them (falling petals, twinkling stars)");
+                hint(ui, "Animations only run while the MimiClip window is focused, so they never cost anything while you play.");
+            });
+            ui.checkbox(&mut self.cfg.flag_ribbon, "Flag ribbon along the top of the window");
+        });
+
+        card(ui, "Colours", |ui| {
+            let mut custom = self.cfg.accent_override.is_some() || self.cfg.accent2_override.is_some();
+            if ui.checkbox(&mut custom, "Use my own accent colours").changed() {
+                if custom {
+                    let p = themes::palette();
+                    self.cfg.accent_override = Some([p.accent.r(), p.accent.g(), p.accent.b()]);
+                    self.cfg.accent2_override = Some([p.accent2.r(), p.accent2.g(), p.accent2.b()]);
+                } else {
+                    self.cfg.accent_override = None;
+                    self.cfg.accent2_override = None;
+                }
+                self.apply_theme(&ctx);
+            }
+            if custom {
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label("Main accent");
+                    let mut c = self.cfg.accent_override.unwrap_or([255, 255, 255]);
+                    if ui.color_edit_button_srgb(&mut c).changed() {
+                        self.cfg.accent_override = Some(c);
+                        changed = true;
+                    }
+                    ui.add_space(16.0);
+                    ui.label("Second accent");
+                    let mut c2 = self.cfg.accent2_override.unwrap_or([255, 255, 255]);
+                    if ui.color_edit_button_srgb(&mut c2).changed() {
+                        self.cfg.accent2_override = Some(c2);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    self.apply_theme(&ctx);
+                }
+            }
+        });
+
+        card(ui, "Your pictures", |ui| {
+            hint(ui, "Use art you made or have permission to use. Pictures stay on your PC.");
+            ui.add_space(4.0);
+            egui::Grid::new("pics").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                ui.label("Library header");
+                ui.horizontal(|ui| {
+                    let name = self
+                        .cfg
+                        .hero_image
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or_else(|| "Mimi banner (default)".into(), |n| n.to_string_lossy().into_owned());
+                    ui.label(RichText::new(name).font(mono(12.0)).color(DIM()));
+                    if theme::ghost_button(ui, "Choose…").clicked()
+                        && let Some(p) = pick_image()
+                    {
+                        self.cfg.hero_image = Some(p);
+                    }
+                    if self.cfg.hero_image.is_some() && ui.small_button("Reset").clicked() {
+                        self.cfg.hero_image = None;
+                    }
+                });
+                ui.end_row();
+                ui.label("Background");
+                ui.horizontal(|ui| {
+                    let name = self
+                        .cfg
+                        .bg_image
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or_else(|| "None".into(), |n| n.to_string_lossy().into_owned());
+                    ui.label(RichText::new(name).font(mono(12.0)).color(DIM()));
+                    if theme::ghost_button(ui, "Choose…").clicked()
+                        && let Some(p) = pick_image()
+                    {
+                        self.cfg.bg_image = Some(p);
+                    }
+                    if self.cfg.bg_image.is_some() && ui.small_button("Remove").clicked() {
+                        self.cfg.bg_image = None;
+                    }
+                });
+                ui.end_row();
+                ui.label("Background strength");
+                ui.add_enabled(
+                    self.cfg.bg_image.is_some(),
+                    egui::Slider::new(&mut self.cfg.bg_opacity, 0.05..=0.6).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                );
+                ui.end_row();
+            });
+            for (p, t) in [(&self.cfg.hero_image, &self.hero_tex), (&self.cfg.bg_image, &self.bg_tex)] {
+                if let (Some(p), Some((_, None))) = (p, t) {
+                    ui.label(RichText::new(format!("Couldn't open {} (PNG, JPEG, WebP, GIF and BMP work)", p.display())).color(RED()));
+                }
+            }
+        });
+
+        card(ui, "Size & layout", |ui| {
+            egui::Grid::new("layout").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                ui.label("Interface size");
+                let mut s = self.settings_ui.pending_scale.unwrap_or(self.cfg.ui_scale);
+                let r = ui.add(egui::Slider::new(&mut s, 0.75..=1.6).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                if r.changed() {
+                    self.settings_ui.pending_scale = Some(s);
+                }
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.cfg.ui_scale = s;
+                    self.settings_ui.pending_scale = None;
+                    ctx.set_zoom_factor(s);
+                }
+                ui.end_row();
+                ui.label("Clip cards");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Small, "Small");
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Medium, "Medium");
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Large, "Large");
+                });
+                ui.end_row();
+            });
+        });
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn page_export(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Defaults for new edits", |ui| {
+            egui::Grid::new("exp").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                let presets = crate::editor::preset_names();
+                ui.label("Preset");
+                egui::ComboBox::from_id_salt("exp-preset")
+                    .width(220.0)
+                    .selected_text(presets.get(self.cfg.export_preset).copied().unwrap_or("High"))
+                    .show_ui(ui, |ui| {
+                        for (i, n) in presets.iter().enumerate() {
+                            ui.selectable_value(&mut self.cfg.export_preset, i, *n);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Codec");
+                egui::ComboBox::from_id_salt("exp-codec").width(220.0).selected_text(self.cfg.export_codec.label()).show_ui(ui, |ui| {
+                    for c in Codec::ALL {
+                        ui.selectable_value(&mut self.cfg.export_codec, c, c.label());
+                    }
+                });
+                ui.end_row();
+                ui.label("Audio");
+                egui::ComboBox::from_id_salt("exp-abr")
+                    .width(220.0)
+                    .selected_text(format!("AAC {} kbps", self.cfg.export_audio_kbps))
+                    .show_ui(ui, |ui| {
+                        for k in [96, 128, 160, 192, 256, 320] {
+                            ui.selectable_value(&mut self.cfg.export_audio_kbps, k, format!("AAC {k} kbps"));
+                        }
+                    });
+                ui.end_row();
+                ui.label("File name");
+                ui.add(egui::TextEdit::singleline(&mut self.cfg.export_name_template).desired_width(260.0));
+                ui.end_row();
+            });
+            hint(ui, "In the file name, {title} is the clip's title, {game} the game and {date} today's date.");
+        });
+        card(ui, "After exporting", |ui| {
+            ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");
+        });
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn page_cleanup(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        let mut run_now = false;
+        card(ui, "Automatic cleanup", |ui| {
+            ui.checkbox(&mut self.cfg.cleanup_enabled, "Move old clips to the trash automatically");
+            ui.add_enabled_ui(self.cfg.cleanup_enabled, |ui| {
+                egui::Grid::new("cleanup").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    ui.label("When clips use more than");
+                    ui.add(
+                        egui::DragValue::new(&mut self.cfg.cleanup_max_gb)
+                            .range(0.0..=10000.0)
+                            .speed(1.0)
+                            .custom_formatter(|v, _| if v <= 0.0 { "no limit".into() } else { format!("{v:.0} GB") }),
+                    );
+                    ui.end_row();
+                    ui.label("Or are older than");
+                    ui.add(
+                        egui::DragValue::new(&mut self.cfg.cleanup_max_days)
+                            .range(0..=3650)
+                            .speed(1.0)
+                            .custom_formatter(|v, _| if v <= 0.0 { "never".into() } else { format!("{v:.0} days") }),
+                    );
+                    ui.end_row();
+                });
+            });
+            hint(
+                ui,
+                "Favourites (★) and exports are never touched and don't count toward the limit, clips from the last hour are left alone, and everything goes to your desktop's trash, so you can restore it.",
+            );
+            let list = self.cleanup_list();
+            let bytes: u64 = list.iter().filter_map(|p| self.lib.clips.iter().find(|c| &c.path == p)).map(|c| c.size).sum();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if list.is_empty() {
+                        "Nothing to clean up right now.".to_string()
+                    } else {
+                        format!(
+                            "Right now this would move {} clip{} ({}) to the trash.",
+                            list.len(),
+                            if list.len() == 1 { "" } else { "s" },
+                            human_size(bytes)
+                        )
+                    })
+                    .color(if list.is_empty() { DIM() } else { PINK() }),
+                );
+                if !list.is_empty() && self.cfg.cleanup_enabled && theme::ghost_button(ui, "Clean up now").clicked() {
+                    run_now = true;
+                }
+            });
+        });
+        if run_now {
+            self.run_cleanup();
+        }
+    }
+
+    pub(super) fn cleanup_list(&self) -> Vec<PathBuf> {
+        if !self.cfg.cleanup_enabled {
+            return vec![];
+        }
+        let max_bytes = (self.cfg.cleanup_max_gb.max(0.0) as f64 * 1e9) as u64;
+        let max_age = (self.cfg.cleanup_max_days > 0).then(|| std::time::Duration::from_secs(self.cfg.cleanup_max_days as u64 * 86400));
+        crate::library::cleanup_candidates(&self.lib.clips, max_bytes, max_age, std::time::SystemTime::now())
+    }
+
+    pub(super) fn run_cleanup(&mut self) {
+        let list = self.cleanup_list();
+        if list.is_empty() {
+            return;
+        }
+        let mut n = 0;
+        for p in &list {
+            if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
+                continue; // don't pull the clip out from under the editor
+            }
+            if self.lib.trash(p).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.toast(format!("Auto-cleanup moved {n} old clip{} to the trash", if n == 1 { "" } else { "s" }), DIM());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
+    /// Collect a finished update check (called every frame from `poll`).
+    /// A new version found by the automatic check is announced right away,
+    /// not just on the Updates page.
+    pub(super) fn poll_update_check(&mut self) {
+        let Some(Ok(r)) = self.settings_ui.update_rx.as_ref().map(Receiver::try_recv) else { return };
+        self.settings_ui.update_rx = None;
+        if r.is_ok() {
+            self.cfg.last_update_check = Some(chrono::Utc::now().timestamp());
+            self.cfg.save();
+        }
+        if let Ok(Some(rel)) = &r
+            && std::mem::take(&mut self.settings_ui.update_auto)
+            && self.cfg.skipped_version.as_deref() != Some(rel.version.as_str())
+        {
+            let msg = format!("MimiClip {} is available – see Settings › Updates", rel.version);
+            hotkeys::notify("Update available", &msg, Some(&self.icon_path));
+            self.toast(msg, PINK());
+        }
+        self.settings_ui.update_result = Some(r);
+    }
+
+    fn page_updates(&mut self, ui: &mut egui::Ui) {
+        let feed = updates::RELEASES_REPO.is_some();
+        card(ui, "This version", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("MimiClip {}", updates::CURRENT)).font(font_bold(18.0)));
+                theme::pill(
+                    ui,
+                    match self.cfg.update_channel {
+                        UpdateChannel::Stable => "Stable",
+                        UpdateChannel::Beta => "Beta",
+                    },
+                    BG0(),
+                    BLUE(),
+                );
+            });
+            ui.add_space(6.0);
+            match (&self.settings_ui.update_rx, &self.settings_ui.update_result) {
+                (Some(_), _) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking…");
+                    });
+                }
+                (None, Some(Ok(None))) => {
+                    ui.label(RichText::new("You're up to date.").color(GREEN()));
+                }
+                (None, Some(Ok(Some(r)))) => {
+                    let skipped = self.cfg.skipped_version.as_deref() == Some(r.version.as_str());
+                    ui.label(
+                        RichText::new(format!("MimiClip {} is available{}", r.version, if skipped { " (skipped)" } else { "" }))
+                            .font(font_semi(14.0))
+                            .color(PINK()),
+                    );
+                    if !r.notes.is_empty() {
+                        ui.label(RichText::new(r.notes.lines().take(8).collect::<Vec<_>>().join("\n")).font(font(12.0)).color(DIM()));
+                    }
+                    ui.horizontal(|ui| {
+                        if !r.url.is_empty() && theme::primary_button(ui, "Open release page", BLUE(), true).clicked() {
+                            open_external(&r.url);
+                        }
+                        if !skipped && theme::ghost_button(ui, "Skip this version").clicked() {
+                            self.cfg.skipped_version = Some(r.version.clone());
+                        }
+                    });
+                    hint(ui, "Update with your package manager, or pull the source and run ./install.sh again.");
+                }
+                (None, Some(Err(e))) => {
+                    ui.label(RichText::new(format!("Couldn't check: {e}")).color(RED()));
+                }
+                (None, None) if !feed => {
+                    ui.label(RichText::new("Update checks will switch on once MimiClip has a public release page.").color(DIM()));
+                }
+                (None, None) => {
+                    let when = self
+                        .cfg
+                        .last_update_check
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                        .map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %H:%M").to_string());
+                    ui.label(
+                        RichText::new(match when {
+                            Some(w) => format!("Last checked {w}"),
+                            None => "Not checked yet".into(),
+                        })
+                        .color(DIM()),
+                    );
+                }
+            }
+            ui.add_space(6.0);
+            if ui.add_enabled(feed && self.settings_ui.update_rx.is_none(), egui::Button::new("Check for updates")).clicked() {
+                self.start_update_check(ui.ctx());
+            }
+        });
+        card(ui, "Update settings", |ui| {
+            ui.add_enabled_ui(feed, |ui| {
+                ui.checkbox(&mut self.cfg.update_check, "Check for updates when MimiClip starts (at most once a day)");
+                ui.horizontal(|ui| {
+                    ui.label("Channel");
+                    ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Stable, "Stable");
+                    ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Beta, "Beta (early builds)");
+                });
+            });
+            hint(ui, "MimiClip only tells you about new versions. It never downloads or installs anything by itself.");
+        });
+        card(ui, "What's new", |ui| {
+            for (ver, items) in updates::CHANGELOG {
+                ui.label(RichText::new(format!("Version {ver}")).font(font_semi(14.0)));
+                for it in *items {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("•").color(PINK()));
+                        ui.label(RichText::new(*it).color(DIM()));
+                    });
+                }
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    pub(super) fn start_update_check(&mut self, ctx: &egui::Context) {
+        if updates::RELEASES_REPO.is_none() || self.settings_ui.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let beta = self.cfg.update_channel == UpdateChannel::Beta;
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(updates::check(beta));
+            c.request_repaint();
+        });
+        self.settings_ui.update_rx = Some(rx);
+        self.settings_ui.update_result = None;
+        self.settings_ui.update_auto = false;
+    }
+
+    /// Daily background check at startup, if switched on.
+    pub(super) fn maybe_auto_update_check(&mut self, ctx: &egui::Context) {
+        let due = self.cfg.last_update_check.is_none_or(|t| chrono::Utc::now().timestamp() - t > 86400);
+        if self.cfg.update_check && due {
+            self.start_update_check(ctx);
+            self.settings_ui.update_auto = true;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn page_advanced(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Troubleshooting", |ui| {
+            if ui.checkbox(&mut self.cfg.debug_log, "Detailed logging").changed() {
+                crate::recorder::set_debug(self.cfg.debug_log);
+            }
+            hint(
+                ui,
+                "Writes extra detail to the system journal (journalctl --user -f) when MimiClip runs from the app menu. Handy for bug reports.",
+            );
+            ui.add_space(6.0);
+            let log = self.rec.log_tail();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Recorder output").font(font_semi(13.0)));
+                if !log.is_empty() && ui.small_button("Copy").clicked() {
+                    ui.ctx().copy_text(log.join("\n"));
+                }
+            });
+            egui::Frame::new().fill(BG0()).corner_radius(CornerRadius::same(R_SM)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if log.is_empty() {
+                    ui.label(RichText::new("Nothing yet. Start the replay buffer to see its output here.").font(mono(11.5)).color(FAINT()));
+                } else {
+                    egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
+                        for l in log.iter().rev().take(60).rev() {
+                            ui.label(RichText::new(l).font(mono(11.0)).color(DIM()));
+                        }
+                    });
+                }
+            });
+        });
+        card(ui, "Folders & caches", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if theme::ghost_button(ui, "Open settings folder").clicked() {
+                    open_external(crate::config::config_dir());
+                }
+                if theme::ghost_button(ui, "Open cache folder").clicked() {
+                    let d = crate::config::cache_dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    open_external(&d);
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if theme::ghost_button(ui, "Re-test encoders").clicked() {
+                    let (tx, rx) = channel();
+                    let c = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(encoders::detect());
+                        c.request_repaint();
+                    });
+                    self.enc_rx = Some(rx);
+                    self.toast("Testing encoders…", DIM());
+                }
+                if theme::ghost_button(ui, "Clear thumbnail cache").clicked() {
+                    let _ = std::fs::remove_dir_all(crate::config::cache_dir().join("thumbs"));
+                    self.thumbs.clear();
+                    self.thumb_missing.clear();
+                    self.lib.rescan();
+                    self.toast("Thumbnails will be rebuilt", DIM());
+                }
+                if theme::ghost_button(ui, "Clear drag-out files").clicked() {
+                    let _ = std::fs::remove_dir_all(self.cfg.clips_dir.join(crate::editor::SHARE_DIR));
+                    self.toast("Cleared", DIM());
+                }
+            });
+        });
+        card(ui, "Reset", |ui| {
+            hint(ui, "Puts every setting back to how it was on first launch. Your clips, clip titles and favourites stay.");
+            ui.add_space(4.0);
+            if !self.settings_ui.confirm_reset {
+                if theme::ghost_button(ui, "Reset all settings…").clicked() {
+                    self.settings_ui.confirm_reset = true;
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "Yes, reset everything", RED(), true).clicked() {
+                        let clips_dir = self.cfg.clips_dir.clone();
+                        self.cfg = Config { clips_dir, ..Config::default() };
+                        let _ = set_launch_at_login(false, false);
+                        crate::recorder::set_debug(false);
+                        self.apply_theme(ui.ctx());
+                        ui.ctx().set_zoom_factor(1.0);
+                        self.settings_ui.confirm_reset = false;
+                        self.toast("Settings reset", DIM());
+                    }
+                    if theme::ghost_button(ui, "Cancel").clicked() {
+                        self.settings_ui.confirm_reset = false;
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn pick_image() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+        .set_directory(dirs::picture_dir().unwrap_or_default())
+        .pick_file()
+}
+
+/// A short "shutter" sound for saved clips, if the system has one.
+pub fn play_save_sound() {
+    const SOUNDS: [&str; 4] = [
+        "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
+        "/usr/share/sounds/freedesktop/stereo/screen-capture.oga",
+        "/usr/share/sounds/freedesktop/stereo/complete.oga",
+        "/usr/share/sounds/ocean/stereo/completion-success.oga",
+    ];
+    if let Some(f) = SOUNDS.iter().find(|f| Path::new(f).exists())
+        && ["pw-play", "paplay"].iter().any(|p| crate::process::spawn_detached(std::process::Command::new(p).arg(f)))
+    {
+        return;
+    }
+    crate::process::spawn_detached(std::process::Command::new("canberra-gtk-play").args(["-i", "camera-shutter"]));
+}
+
+/// Mini preview of a theme for the gallery.
+fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Response {
+    let h = 128.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let p = ui.painter_at(rect.expand(3.0));
+    let pal = &t.pal;
+    let prev = Rect::from_min_size(rect.min, Vec2::new(w, 82.0));
+    let cr = CornerRadius::same(R_MD);
+    p.rect_filled(rect, cr, if resp.hovered() { BG2() } else { BG1() });
+    p.rect_filled(prev, CornerRadius { nw: R_MD, ne: R_MD, sw: 0, se: 0 }, pal.bg0);
+    // fake sidebar
+    p.rect_filled(Rect::from_min_size(prev.min, Vec2::new(40.0, prev.height())), CornerRadius { nw: R_MD, ..Default::default() }, pal.bg1);
+    for i in 0..3 {
+        let y = prev.top() + 22.0 + i as f32 * 14.0;
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(prev.left() + 7.0, y), Vec2::new(26.0, 6.0)),
+            CornerRadius::same(3),
+            if i == 0 { pal.accent } else { pal.bg3 },
+        );
+    }
+    // avatar (+ ears)
+    let av = Pos2::new(prev.left() + 20.0, prev.top() + 11.0);
+    p.circle_filled(av, 5.0, pal.hi);
+    if t.ears {
+        for s in [-1.0f32, 1.0] {
+            p.add(egui::Shape::convex_polygon(
+                vec![av + Vec2::new(s * 4.5, -2.0), av + Vec2::new(s * 4.0, -8.0), av + Vec2::new(s * 1.0, -4.5)],
+                pal.accent,
+                Stroke::NONE,
+            ));
+        }
+    }
+    // decorations sample
+    let content = Rect::from_min_max(Pos2::new(prev.left() + 40.0, prev.top()), prev.max);
+    let pc = ui.painter_at(content);
+    for (i, d) in t.deco.iter().filter(|d| !matches!(d, themes::Deco::Stripes | themes::Deco::Grid)).take(3).enumerate() {
+        let c = content.left_top() + Vec2::new(22.0 + i as f32 * 36.0, 52.0 - (i % 2) as f32 * 14.0);
+        let col = if i % 2 == 0 { pal.accent } else { pal.accent2 };
+        themes::draw(&pc, *d, c, 9.0, -0.3 + i as f32 * 0.4, col.gamma_multiply(0.85), pal.bg0);
+    }
+    if t.deco.contains(&themes::Deco::Stripes) {
+        for i in 0..4 {
+            let x = content.right() - 46.0 + i as f32 * 10.0;
+            let col = [pal.accent2, pal.hi, pal.accent2, pal.accent][i];
+            pc.line_segment(
+                [Pos2::new(x, content.bottom()), Pos2::new(x + 26.0, content.top())],
+                Stroke::new(3.5, col.gamma_multiply(0.5)),
+            );
+        }
+    }
+    if t.deco.contains(&themes::Deco::Grid) {
+        let hz = content.top() + content.height() * 0.62;
+        for i in 0..7 {
+            let x = content.left() + content.width() * i as f32 / 6.0;
+            pc.line_segment(
+                [Pos2::new(content.center().x, hz), Pos2::new(x, content.bottom())],
+                Stroke::new(1.0, pal.accent.gamma_multiply(0.5)),
+            );
+        }
+        for j in 1..4 {
+            let y = hz + (content.bottom() - hz) * (j as f32 / 4.0).powf(1.6);
+            pc.line_segment(
+                [Pos2::new(content.left(), y), Pos2::new(content.right(), y)],
+                Stroke::new(1.0, pal.accent.gamma_multiply(0.5)),
+            );
+        }
+    }
+    // a "button" and a size label in the theme's accents
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(prev.right() - 52.0, prev.top() + 12.0), Vec2::new(40.0, 12.0)),
+        CornerRadius::same(4),
+        pal.accent,
+    );
+    p.text(Pos2::new(prev.right() - 12.0, prev.top() + 32.0), egui::Align2::RIGHT_TOP, "4.2 MB", mono(9.5), pal.accent2);
+    // flag stripe along the top
+    let n = t.flag.len();
+    let fw = prev.width() / n as f32;
+    for (i, c) in t.flag.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(prev.left() + fw * i as f32, prev.top()), Vec2::new(fw + 0.5, 4.0));
+        p.rect_filled(r, 0.0, *c);
+    }
+    // label
+    p.text(
+        Pos2::new(rect.left() + 10.0, prev.bottom() + 8.0),
+        egui::Align2::LEFT_TOP,
+        t.name,
+        font_semi(13.0),
+        if selected { WHITE() } else { TEXT() },
+    );
+    let blurb = ui.painter().layout(t.blurb.to_string(), font(10.5), DIM(), w - 20.0);
+    let first = blurb.rows.first().map_or_default(|r| r.text());
+    let shown = if blurb.rows.len() > 1 { format!("{}…", first.trim_end()) } else { first };
+    p.text(Pos2::new(rect.left() + 10.0, prev.bottom() + 27.0), egui::Align2::LEFT_TOP, shown, font(10.5), DIM());
+    theme::stroke_rect(
+        &p,
+        rect,
+        R_MD,
+        if selected {
+            Stroke::new(2.0, BLUE())
+        } else if resp.hovered() {
+            Stroke::new(1.0, BLUE().gamma_multiply(0.6))
+        } else {
+            Stroke::new(1.0, LINE())
+        },
+    );
+    if selected {
+        let c = Pos2::new(rect.right() - 14.0, rect.top() + 14.0);
+        p.circle_filled(c, 9.0, BLUE());
+        p.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)], Stroke::new(2.0, BG0()));
+        p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)], Stroke::new(2.0, BG0()));
+    }
+    resp.on_hover_text(t.blurb)
+}

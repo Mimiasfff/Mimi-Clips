@@ -1,0 +1,137 @@
+//! Guess which game is running so clips get tagged like GG does.
+//!
+//! Looks at the user's processes for, in order: a Steam game (`SteamAppId`
+//! plus a `steamapps/common/<Game>` path), any Windows `.exe` run through
+//! Wine / Proton (Lutris, Heroic, Bottles …), or a few native launchers.
+//! Falls back to "Desktop".
+
+use std::collections::HashMap;
+use std::fs;
+
+const IGNORE_EXE: &[&str] = &[
+    "wineserver",
+    "wine",
+    "wine64",
+    "wine-preloader",
+    "wine64-preloader",
+    "explorer.exe",
+    "services.exe",
+    "winedevice.exe",
+    "plugplay.exe",
+    "svchost.exe",
+    "rpcss.exe",
+    "steam.exe",
+    "conhost.exe",
+    "start.exe",
+    "steamwebhelper.exe",
+    "tabtip.exe",
+    "rundll32.exe",
+    "winemenubuilder.exe",
+    "cmd.exe",
+    "crashpad_handler.exe",
+    "eosoverlayrenderer-win64-shipping.exe",
+    "unitycrashhandler64.exe",
+    "easyanticheat.exe",
+    "easyanticheat_eos.exe",
+    "galaxyclient.exe",
+    "epicgameslauncher.exe",
+    "eadesktop.exe",
+    "ubisoftconnect.exe",
+    "battle.net.exe",
+    "rockstarservice.exe",
+    "launcher.exe",
+    "socialclubhelper.exe",
+    "msedgewebview2.exe",
+    "iexplore.exe",
+    "reaper.exe",
+    "pv-bwrap",
+    "srt-bwrap",
+    "steam-runtime-launcher-service",
+    "proton",
+    "pressure-vessel-wrap",
+];
+
+pub fn detect() -> String {
+    // Candidates are ranked by resident memory: the game is almost always
+    // the biggest process, launchers and updaters are small.
+    let mut steam_votes: HashMap<String, u64> = HashMap::new();
+    let mut wine_exe: Option<(u64, String)> = None;
+    let uid = unsafe { libc::getuid() };
+
+    let Ok(rd) = fs::read_dir("/proc") else { return "Desktop".into() };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else { continue };
+        let base = format!("/proc/{pid}");
+        // Only our own processes.
+        let owned = fs::read_to_string(format!("{base}/status"))
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("Uid:")).map(std::string::ToString::to_string))
+            .and_then(|l| l.split_whitespace().nth(1).and_then(|u| u.parse::<u32>().ok()))
+            .is_some_and(|u| u == uid);
+        if !owned {
+            continue;
+        }
+        let Ok(cmd) = fs::read(format!("{base}/cmdline")) else { continue };
+        let args: Vec<String> = cmd.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        if args.is_empty() {
+            continue;
+        }
+        let joined = args.join(" ");
+        let rss = fs::read_to_string(format!("{base}/statm"))
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))
+            .unwrap_or(0)
+            * 4096;
+
+        if let Some(idx) = joined.find("steamapps/common/") {
+            let rest = &joined[idx + "steamapps/common/".len()..];
+            let game = rest.split('/').next().unwrap_or("").trim();
+            if !game.is_empty() && !game.starts_with("Proton") && !game.starts_with("SteamLinuxRuntime") && !game.starts_with("Steamworks")
+            {
+                let e = steam_votes.entry(game.to_string()).or_default();
+                *e = (*e).max(rss);
+            }
+            continue;
+        }
+
+        // Wine / Proton exe outside Steam.
+        for a in &args {
+            let lower = a.to_lowercase().replace('\\', "/");
+            if lower.ends_with(".exe") {
+                let file = a.rsplit(['/', '\\']).next().unwrap_or(a);
+                let fl = file.to_lowercase();
+                let junk = IGNORE_EXE.contains(&fl.as_str())
+                    || lower.contains("c:/windows/")
+                    || ["update", "launcher", "helper", "crash", "install", "setup", "service", "redist", "webview", "overlay"]
+                        .iter()
+                        .any(|w| fl.contains(w));
+                // Real games are big; tiny Wine processes are background tools.
+                if !junk && rss > 150 * 1024 * 1024 && wine_exe.as_ref().is_none_or(|(r, _)| rss > *r) {
+                    wine_exe = Some((rss, file[..file.len() - 4].to_string()));
+                }
+                break;
+            }
+        }
+    }
+
+    if let Some((g, _)) = steam_votes.into_iter().max_by_key(|(_, v)| *v) {
+        return g;
+    }
+    if let Some((_, e)) = wine_exe {
+        return prettify(&e);
+    }
+    "Desktop".into()
+}
+
+fn prettify(s: &str) -> String {
+    let s = s.trim_end_matches("-Win64-Shipping").trim_end_matches("_x64").trim_end_matches("64").replace(['_', '-'], " ");
+    s.trim().to_string()
+}
+
+/// Make a string safe to use as a file/folder name.
+pub fn sanitize(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' || c.is_control() { ' ' } else { c }).collect();
+    let t = t.trim().trim_matches('.').to_string();
+    if t.is_empty() { "Clip".into() } else { t }
+}

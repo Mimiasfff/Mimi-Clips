@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=MimiClip
+GenericName=Game Clipper
+Comment=Save the last moments of your game with a hotkey, then trim and export them
+Exec=mimiclip
+Icon=mimiclip
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=clip;replay;record;shadowplay;moments;gameplay;
+StartupWMClass=io.github.mimiasfff.MimiClip
+StartupNotify=true
+Actions=save;toggle;quit;
+
+[Desktop Action save]
+Name=Save clip
+Exec=mimiclip save
+
+[Desktop Action toggle]
+Name=Start / stop replay buffer
+Exec=mimiclip toggle
+
+[Desktop Action quit]
+Name=Quit MimiClip
+Exec=mimiclip quit

@@ -1,0 +1,95 @@
+mod app;
+mod config;
+mod dnd;
+mod editor;
+mod encoders;
+mod export;
+mod game;
+mod hotkeys;
+mod icons;
+mod library;
+mod media;
+mod process;
+mod recorder;
+mod theme;
+mod themes;
+mod updates;
+
+use eframe::egui;
+
+const HELP: &str = "MimiClip – a lightweight game clipper for Linux
+
+USAGE:
+    mimiclip            open MimiClip (or focus the running one)
+    mimiclip save       save a clip from the running replay buffer
+    mimiclip toggle     start / stop the replay buffer
+    mimiclip show       bring the window to the front
+    mimiclip quit       stop recording and close MimiClip completely
+    mimiclip encoders   list the video encoders that work on this PC
+    mimiclip --background
+                        start minimized (used for launching at login)
+";
+
+fn main() -> eframe::Result {
+    let arg = std::env::args().nth(1);
+    match arg.as_deref() {
+        Some("-h" | "--help" | "help") => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some("-V" | "--version") => {
+            println!("mimiclip {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("encoders") => {
+            let list = encoders::detect();
+            if list.is_empty() {
+                println!("No working encoders found (is ffmpeg installed?)");
+            }
+            for e in list {
+                println!("{:<40} {}", e.label(), e.key());
+            }
+            return Ok(());
+        }
+        Some(cmd @ ("save" | "toggle" | "show" | "quit")) => {
+            let req = if cmd == "show" { hotkeys::show_request() } else { cmd.to_string() };
+            if !hotkeys::send(&req) {
+                eprintln!("MimiClip isn't running.");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some("--background") => {
+            // At login: if MimiClip is already running, leave it alone.
+            if hotkeys::send("noop") {
+                return Ok(());
+            }
+            app::START_IN_BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some(other) => {
+            eprintln!("Unknown command `{other}`.\n\n{HELP}");
+            std::process::exit(2);
+        }
+        None => {}
+    }
+
+    // Single instance: if one is running, just raise it.
+    if hotkeys::send(&hotkeys::show_request()) {
+        return Ok(());
+    }
+
+    let icon = image::load_from_memory(app::KITTY_PNG).ok().map(|i| {
+        let i = i.to_rgba8();
+        egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+    });
+    let mut vp = egui::ViewportBuilder::default()
+        .with_title("MimiClip")
+        .with_app_id(hotkeys::APP_ID)
+        .with_inner_size([1320.0, 840.0])
+        .with_min_inner_size([980.0, 640.0]);
+    if let Some(icon) = icon {
+        vp = vp.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    eframe::run_native("MimiClip", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}

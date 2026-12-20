@@ -1,0 +1,120 @@
+//! Small vector icons drawn with the painter, so they look the same on every
+//! distro regardless of installed fonts.
+
+use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use std::f32::consts::TAU;
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Grid,
+    Scissors,
+    Gear,
+    Play,
+    Pause,
+    Speaker,
+    Muted,
+    Refresh,
+    Share,
+}
+
+pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
+    let s = size / 2.0;
+    let w = (size / 9.0).max(1.4);
+    let st = Stroke::new(w, col);
+    match icon {
+        Icon::Grid => {
+            let g = s * 0.18;
+            let q = s - g;
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let center = c + Vec2::new(dx * (q / 2.0 + g), dy * (q / 2.0 + g));
+                p.rect_filled(Rect::from_center_size(center, Vec2::splat(q)), CornerRadius::same(2), col);
+            }
+        }
+        Icon::Scissors => {
+            let r = s * 0.32;
+            let a = c + Vec2::new(-s * 0.55, -s * 0.45);
+            let b = c + Vec2::new(-s * 0.55, s * 0.45);
+            p.circle_stroke(a, r, st);
+            p.circle_stroke(b, r, st);
+            p.line_segment([a + Vec2::new(r * 0.8, r * 0.5), c + Vec2::new(s, s * 0.75)], st);
+            p.line_segment([b + Vec2::new(r * 0.8, -r * 0.5), c + Vec2::new(s, -s * 0.75)], st);
+        }
+        Icon::Gear => {
+            p.circle_stroke(c, s * 0.55, st);
+            p.circle_filled(c, s * 0.2, col);
+            for i in 0..8 {
+                let ang = i as f32 / 8.0 * TAU;
+                let d = Vec2::angled(ang);
+                p.line_segment([c + d * s * 0.62, c + d * s * 0.95], Stroke::new(w * 1.4, col));
+            }
+        }
+        Icon::Play => {
+            let pts = vec![c + Vec2::new(-s * 0.55, -s * 0.8), c + Vec2::new(s * 0.85, 0.0), c + Vec2::new(-s * 0.55, s * 0.8)];
+            p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+        }
+        Icon::Pause => {
+            for dx in [-0.42, 0.42] {
+                p.rect_filled(Rect::from_center_size(c + Vec2::new(dx * s, 0.0), Vec2::new(s * 0.42, s * 1.5)), CornerRadius::same(2), col);
+            }
+        }
+        Icon::Speaker | Icon::Muted => {
+            let body = vec![
+                c + Vec2::new(-s * 0.9, -s * 0.3),
+                c + Vec2::new(-s * 0.45, -s * 0.3),
+                c + Vec2::new(s * 0.05, -s * 0.8),
+                c + Vec2::new(s * 0.05, s * 0.8),
+                c + Vec2::new(-s * 0.45, s * 0.3),
+                c + Vec2::new(-s * 0.9, s * 0.3),
+            ];
+            p.add(Shape::convex_polygon(body, col, Stroke::NONE));
+            if matches!(icon, Icon::Muted) {
+                let o = c + Vec2::new(s * 0.6, 0.0);
+                let d = s * 0.32;
+                p.line_segment([o + Vec2::new(-d, -d), o + Vec2::new(d, d)], st);
+                p.line_segment([o + Vec2::new(-d, d), o + Vec2::new(d, -d)], st);
+            } else {
+                for (r, a) in [(s * 0.45, 0.7), (s * 0.8, 0.8)] {
+                    let pts: Vec<Pos2> = (0..=10)
+                        .map(|i| {
+                            let t = -a + 2.0 * a * i as f32 / 10.0;
+                            c + Vec2::new(s * 0.1, 0.0) + Vec2::angled(t) * r
+                        })
+                        .collect();
+                    p.add(Shape::line(pts, st));
+                }
+            }
+        }
+        Icon::Share => {
+            let b = s * 0.78;
+            let top = -s * 0.05;
+            p.line_segment([c + Vec2::new(-b, top), c + Vec2::new(-b, b)], st);
+            p.line_segment([c + Vec2::new(-b, b), c + Vec2::new(b, b)], st);
+            p.line_segment([c + Vec2::new(b, b), c + Vec2::new(b, top)], st);
+            let tip = c + Vec2::new(0.0, -s * 0.95);
+            p.line_segment([c + Vec2::new(0.0, s * 0.4), tip], st);
+            p.line_segment([tip + Vec2::new(-s * 0.42, s * 0.42), tip], st);
+            p.line_segment([tip + Vec2::new(s * 0.42, s * 0.42), tip], st);
+        }
+        Icon::Refresh => {
+            let r = s * 0.7;
+            let pts: Vec<Pos2> = (0..=24).map(|i| c + Vec2::angled(-0.3 + i as f32 / 24.0 * TAU * 0.8) * r).collect();
+            let end = *pts.last().unwrap();
+            p.add(Shape::line(pts, st));
+            let tip = end;
+            p.add(Shape::convex_polygon(
+                vec![tip + Vec2::new(-s * 0.35, -s * 0.05), tip + Vec2::new(s * 0.3, -s * 0.15), tip + Vec2::new(0.0, s * 0.4)],
+                col,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// A square icon button.
+pub fn button(ui: &mut eframe::egui::Ui, icon: Icon, size: f32, fg: Color32, bg: Color32) -> eframe::egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), eframe::egui::Sense::click());
+    let fill = if resp.hovered() { crate::theme::BG3() } else { bg };
+    ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::R_SM), fill);
+    paint(ui.painter(), icon, rect.center(), size * 0.5, if resp.hovered() { crate::theme::WHITE() } else { fg });
+    resp
+}
