@@ -14,6 +14,8 @@ This local test build follows [test-branch at e3198ed](https://github.com/Mimias
 ## Recording and sound
 
 - **Settings > Recording** selects the monitor, encoder, codec, buffer length, RAM or disk, and mouse cursor. Use **Apply & restart buffer** after changes. Try **Compatibility mode (GDI)** if Windows Graphics Capture fails. Both modes capture the selected monitor. This build has no individual-window picker.
+- On AMD, **Balanced** is the default replay encoder preset. Choose **Quality** under **Settings > Recording > AMD preset** to spend more encoder time on motion detail. Both use the bitrate selected by the Quality row. Exports still use the Quality encoder preset.
+- On supported AMD displays, Windows Graphics Capture passes frames directly through AMF for BT.709 conversion and hardware encoding. If the GPU conversion fails before the first fragment, MimiClip retries once using CPU conversion. The recorder log shows when this happens.
 - Start with H.264 and Auto. FFmpeg probes available hardware encoders. Software encoding uses more CPU. If recording stutters, try 30 fps or a lower quality setting.
 - **Settings > Audio** routes active Windows audio sessions by executable name. Examples include `discord` for Chat and `spotify` for Music. Game receives the remaining app sessions. Click **Refresh** while the apps are playing to see their names. Restart the buffer after edits.
 - For one desktop mix plus a separate mic, disable Chat and Music. If Windows rejects process loopback, the recorder falls back to desktop sound on the enabled Game track. New sessions may take a moment to appear. Protected apps and system sounds may be absent. Check **Settings > Advanced** for audio and recorder errors.

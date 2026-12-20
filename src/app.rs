@@ -827,13 +827,13 @@ impl App {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
-                        if running && focused {
-                            // Gentle pulse, ~30 fps and only while the window has
+                        if running && focused && self.cfg.animations {
+                            // Gentle pulse, ~20 fps and only while the window has
                             // focus: no redraws while you're gaming.
                             let pulse = (((t * 2.2).sin() + 1.0) / 2.0) as f32;
                             ui.painter().circle_filled(r.center(), 4.0 + pulse * 3.0, PINK().gamma_multiply(0.25));
                             ui.painter().circle_filled(r.center(), 4.0, PINK());
-                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         } else if running {
                             ui.painter().circle_filled(r.center(), 4.0, PINK());
                         } else {
@@ -1610,6 +1610,19 @@ impl App {
                 });
                 ui.end_row();
 
+                #[cfg(windows)]
+                if crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec)
+                    .is_some_and(|e| e.api == encoders::Api::Amf)
+                {
+                    ui.label("AMD preset");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.cfg.amf_balanced, true, "Balanced")
+                            .on_hover_text("Lower encoder load at the selected recording bitrate.");
+                        ui.selectable_value(&mut self.cfg.amf_balanced, false, "Quality")
+                            .on_hover_text("Spend more encoder time on detail during motion. Exports always use Quality.");
+                    });
+                    ui.end_row();
+                }
                 ui.label("Frame rate");
                 ui.horizontal(|ui| {
                     for f in [30, 60, 120, 144, 165, 240] {

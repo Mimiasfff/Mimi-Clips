@@ -29,17 +29,21 @@ pub struct Snapshot {
     fragments: Vec<Arc<Fragment>>,
 }
 
-fn read_box(input: &mut impl Read) -> io::Result<Vec<u8>> {
+// Read mdat directly into the end of the fragment. Copying a second
+// multi-megabyte allocation every second wastes memory bandwidth.
+fn append_box(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<[u8; 4]> {
     let mut head = [0; 8];
     input.read_exact(&mut head)?;
     let size = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
     if !(8..=128 * 1024 * 1024).contains(&size) {
         return Err(io::Error::other("Invalid MP4 box length"));
     }
-    let mut data = vec![0; size];
-    data[..8].copy_from_slice(&head);
-    input.read_exact(&mut data[8..])?;
-    Ok(data)
+    let start = data.len();
+    data.reserve_exact(size);
+    data.extend_from_slice(&head);
+    data.resize(start + size, 0);
+    input.read_exact(&mut data[start + 8..])?;
+    Ok(head[4..].try_into().unwrap())
 }
 
 // The first traf is video (mapped first, timescale 90000). tfdt is in
@@ -72,16 +76,14 @@ impl Ring {
     }
     pub fn read_fragment(&mut self, input: &mut impl Read) -> io::Result<()> {
         loop {
-            let mut data = read_box(input)?;
-            match &data[4..8] {
+            let mut data = Vec::new();
+            match &append_box(input, &mut data)? {
                 b"ftyp" | b"moov" => self.header.extend(data),
                 b"moof" => {
                     let start = decode_time(&data).ok_or_else(|| io::Error::other("Missing video timestamp"))?;
-                    let media = read_box(input)?;
-                    if &media[4..8] != b"mdat" {
+                    if &append_box(input, &mut data)? != b"mdat" {
                         return Err(io::Error::other("Missing video data"));
                     }
-                    data.extend(media);
                     let data = if let Some(dir) = &self.disk {
                         let mut file = tempfile::NamedTempFile::new_in(dir)?;
                         file.write_all(&data)?;

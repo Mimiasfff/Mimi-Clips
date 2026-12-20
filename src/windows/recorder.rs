@@ -62,6 +62,10 @@ struct Session {
     _job: OwnedHandle,
     reader: thread::JoinHandle<()>,
     saves: Sender<(String, Vec<TrackKind>)>,
+    // Retry once through the original conversion path on drivers that cannot
+    // share D3D11 textures with AMF. Never restart a live buffer silently.
+    fallback: Option<(Config, Encoder)>,
+    received_fragment: Arc<AtomicBool>,
 }
 
 pub struct Recorder {
@@ -151,13 +155,33 @@ fn output(cmd: &mut Command, mut graph: String, idx: usize, count: usize, merge:
     ]);
 }
 
-fn record_command(cfg: &Config, enc: &Encoder, count: usize) -> Result<Command, String> {
+// Windows Graphics Capture produces full-range BGRA surfaces. Explicitly
+// convert to video-range HD YUV and replace the RGB metadata inherited
+// from those surfaces, so players decode the range and matrix correctly.
+const AMF_CONVERT: &str = concat!(
+    "vpp_amf=format=nv12:color_profile=bt709:in_color_range=full:out_color_range=studio,",
+    "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+);
+
+fn record_command(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool) -> Result<(Command, bool), String> {
     let monitors = crate::desktop::monitors();
     let m = if cfg.monitor.is_empty() { monitors.first() } else { monitors.iter().find(|m| m.name == cfg.monitor) }
         .ok_or("Display unavailable. Select a connected monitor in Settings.")?;
+    Ok(command_for_display(cfg, enc, count, allow_gpu, m))
+}
+
+fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool, m: &crate::desktop::Monitor) -> (Command, bool) {
     let fps = cfg.fps.clamp(1, 240);
     let kbps = (m.width as f64 * m.height as f64 * fps as f64 * cfg.quality.bpp() * enc.codec.efficiency() / 1000.) as u32;
     let mut args = encoders::encoder_args(enc, RateControl::Bitrate { kbps, two_pass_ok: false }, fps);
+    let amf = enc.api == encoders::Api::Amf;
+    let gpu = allow_gpu && amf && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2);
+    if amf
+        && cfg.amf_balanced
+        && let Some(i) = args.codec.iter().position(|s| s == "-quality")
+    {
+        args.codec[i + 1] = "balanced".into();
+    }
     if enc.name == "libx264" || enc.name == "libx265" {
         for a in &mut args.codec {
             if a == "fast" {
@@ -188,7 +212,7 @@ fn record_command(cfg: &Config, enc: &Encoder, count: usize) -> Result<Command, 
         ]);
         (1, "[0:v]".to_string())
     } else {
-        (0, format!("gfxcapture=hmonitor={}:capture_cursor={cursor}:max_framerate={fps},hwdownload,format=bgra,", m.handle))
+        (0, format!("gfxcapture=hmonitor={}:capture_cursor={cursor}:max_framerate={fps},", m.handle))
     };
     if count > 0 {
         cmd.args([
@@ -209,9 +233,15 @@ fn record_command(cfg: &Config, enc: &Encoder, count: usize) -> Result<Command, 
     } else {
         cmd.stdin(Stdio::null());
     }
-    let graph = format!("{source}setpts=PTS-STARTPTS,fps={fps},crop=trunc(iw/2)*2:trunc(ih/2)*2,{}[video]", args.filter_tail);
+    let timing = format!("setpts=PTS-STARTPTS,fps={fps}");
+    let graph = if gpu {
+        format!("{source}{timing},{AMF_CONVERT}[video]")
+    } else {
+        let download = if cfg.compatibility_capture { "" } else { "hwdownload,format=bgra," };
+        format!("{source}{download}{timing},crop=trunc(iw/2)*2:trunc(ih/2)*2,{}[video]", args.filter_tail)
+    };
     output(&mut cmd, graph, idx, count, cfg.merge_audio, &args, fps);
-    Ok(cmd)
+    (cmd, gpu)
 }
 
 impl Recorder {
@@ -222,7 +252,14 @@ impl Recorder {
     pub fn start(&mut self, cfg: &Config, list: &[Encoder]) {
         self.stop();
         self.log = Log::default();
-        match self.launch(cfg, list) {
+        let Some(enc) = pick_encoder(list, &cfg.ffmpeg_encoder, cfg.codec) else {
+            self.state = RecState::Failed("No encoder available for this codec.".into());
+            return;
+        };
+        self.begin(cfg, &enc, true);
+    }
+    fn begin(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool) {
+        match self.launch(cfg, enc, allow_gpu) {
             Ok(session) => {
                 self.session = Some(session);
                 self.state = RecState::Running { since: Instant::now() };
@@ -230,11 +267,13 @@ impl Recorder {
             Err(e) => self.state = RecState::Failed(e),
         }
     }
-    fn launch(&mut self, cfg: &Config, list: &[Encoder]) -> Result<Session, String> {
-        let enc = pick_encoder(list, &cfg.ffmpeg_encoder, cfg.codec).ok_or("No encoder available for this codec.")?;
+    fn launch(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool) -> Result<Session, String> {
         let tracks: Vec<AudioTrack> = cfg.audio_tracks.iter().filter(|t| t.enabled).take(4).cloned().collect();
         self.tracks = if cfg.merge_audio && tracks.len() > 1 { vec![TrackKind::Game] } else { tracks.iter().map(|t| t.kind).collect() };
-        let mut cmd = record_command(cfg, &enc, tracks.len())?;
+        let (mut cmd, gpu) = record_command(cfg, enc, tracks.len(), allow_gpu)?;
+        let fallback = gpu.then(|| (cfg.clone(), enc.clone()));
+        let received_fragment = Arc::new(AtomicBool::new(false));
+        let ready = received_fragment.clone();
         let dir = cfg.clips_dir.join(".replays");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let disk = (!cfg.replay_in_ram).then(|| crate::config::cache_dir().join("ring"));
@@ -273,6 +312,9 @@ impl Recorder {
             let mut writers: Vec<thread::JoinHandle<()>> = vec![];
             loop {
                 let read = ring.read_fragment(&mut input);
+                if read.is_ok() {
+                    ready.store(true, Ordering::Release);
+                }
                 writers.retain(|h| !h.is_finished());
                 for (game, tracks) in requests.try_iter() {
                     let (snap, dir, tx, ctx, pending) = (ring.snapshot(), dir.clone(), tx.clone(), ctx.clone(), pending.clone());
@@ -299,7 +341,7 @@ impl Recorder {
             }
             ctx.request_repaint();
         });
-        Ok(Session { child, _job: job, reader, saves })
+        Ok(Session { child, _job: job, reader, saves, fallback, received_fragment })
     }
     pub fn is_running(&self) -> bool {
         self.session.is_some()
@@ -334,7 +376,16 @@ impl Recorder {
         if let Some(s) = &mut self.session
             && (s.reader.is_finished() || matches!(s.child.try_wait(), Ok(Some(_))))
         {
+            let retry = s.fallback.take();
+            let ready = s.received_fragment.clone();
             self.stop();
+            if let Some((cfg, enc)) = retry
+                && !ready.load(Ordering::Acquire)
+            {
+                self.log.push("AMF GPU conversion unavailable. Retrying with CPU conversion and hardware encoding.".into());
+                self.begin(&cfg, &enc, false);
+                return;
+            }
             let tail = self.log_tail().into_iter().rev().take(6).rev().collect::<Vec<_>>().join("\n");
             self.state = RecState::Failed(format!("{tail}\nCheck the encoder and try compatibility mode."));
         }
@@ -387,6 +438,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn amf_recording_keeps_bitrate_and_exports_independent() {
+        let cfg = Config::default();
+        let enc = Encoder { name: "h264_amf".into(), api: encoders::Api::Amf, codec: encoders::Codec::H264, device: None };
+        let monitor = crate::desktop::Monitor { name: String::new(), handle: 1, x: 0, y: 0, width: 2560, height: 1440 };
+        let make = |cfg: &Config, allow_gpu| {
+            let (cmd, gpu) = command_for_display(cfg, &enc, 4, allow_gpu, &monitor);
+            let args: Vec<_> = cmd.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
+            let opt = |key: &str| args.windows(2).find(|w| w[0] == key).unwrap()[1].clone();
+            assert_eq!(opt("-b:v"), "26542k");
+            assert_eq!(opt("-r"), "60");
+            assert_eq!(opt("-g"), "60");
+            assert_eq!(opt("-quality"), if cfg.amf_balanced { "balanced" } else { "quality" });
+            let graph = opt("-filter_complex");
+            assert!(graph.contains("[a3]"));
+            assert_eq!(gpu, allow_gpu && !cfg.compatibility_capture);
+            assert_eq!(graph.contains("vpp_amf="), gpu);
+            assert_eq!(graph.contains("hwdownload"), !gpu && !cfg.compatibility_capture);
+            if gpu {
+                assert!(graph.contains("colorspace=bt709"));
+            }
+        };
+        make(&cfg, true);
+        make(&cfg, false);
+        make(&Config { amf_balanced: false, ..cfg.clone() }, true);
+        make(&Config { compatibility_capture: true, ..cfg }, true);
+        let export = encoders::encoder_args(&enc, RateControl::Bitrate { kbps: 26542, two_pass_ok: false }, 60);
+        assert!(export.codec.windows(2).any(|w| w == ["-quality", "quality"]));
+    }
+
     // Explicit opt-in only. Discard live display frames in memory, use
     // synthetic silent PCM instead of opening a microphone or speakers.
     #[test]
@@ -398,7 +479,10 @@ mod tests {
         let enc = encoders::best_for(&list, encoders::Codec::H264).unwrap();
         for (gdi, count) in [(false, 4), (true, 4), (false, 0)] {
             let cfg = Config { compatibility_capture: gdi, fps: 60, ..Default::default() };
-            let mut cmd = record_command(&cfg, enc, count).unwrap();
+            let (mut cmd, gpu) = record_command(&cfg, enc, count, true).unwrap();
+            if enc.api == encoders::Api::Amf {
+                assert_eq!(gpu, !gdi);
+            }
             println!("{cmd:?}");
             let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
             let _guard = guard(&child).unwrap();
