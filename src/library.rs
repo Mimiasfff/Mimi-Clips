@@ -12,9 +12,15 @@ use std::thread;
 use std::time::SystemTime;
 
 pub const EXPORTS_DIR: &str = "Exports";
+/// Screenshots live in `<clips>/Screenshots/[<Game>/]`.
+pub const SHOTS_DIR: &str = "Screenshots";
 
 pub fn is_video(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("mp4" | "mkv" | "mov" | "webm"))
+}
+
+pub fn is_image(p: &Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "webp"))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -23,6 +29,9 @@ pub struct ClipMeta {
     pub title: String,
     pub game: String,
     pub favorite: bool,
+    /// Your folders this clip is in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Names of the audio tracks, in stream order.
     pub tracks: Vec<TrackKind>,
     pub probe: Option<Probe>,
@@ -43,6 +52,10 @@ pub struct Clip {
     pub size: u64,
     pub modified: SystemTime,
     pub is_export: bool,
+    /// A screenshot (an image in `Screenshots/`) rather than a video clip.
+    pub is_shot: bool,
+    /// Image size, for screenshots.
+    pub dims: Option<(u32, u32)>,
     pub meta: ClipMeta,
 }
 
@@ -89,6 +102,7 @@ struct ProbeJob {
     stamp: Option<(u64, u64)>,
     duration: f64,
     thumb: PathBuf,
+    image: bool,
 }
 
 pub struct Library {
@@ -120,7 +134,14 @@ impl Library {
         // One worker: probing / thumbnails are I/O bound and should never
         // compete with a game for CPU.
         thread::spawn(move || {
-            while let Ok(ProbeJob { path, stamp, mut duration, thumb }) = job_rx.recv() {
+            while let Ok(ProbeJob { path, stamp, mut duration, thumb, image }) = job_rx.recv() {
+                if image {
+                    if !thumb.exists() && image_thumbnail(&path, &thumb) {
+                        let _ = msg_tx.send(LibMsg::Thumb);
+                    }
+                    ctx.request_repaint();
+                    continue;
+                }
                 if let Some(k) = stamp
                     && let Some(p) = media::probe(&path)
                 {
@@ -148,25 +169,45 @@ impl Library {
         let mut files = vec![];
         collect(&self.root, 0, &mut files);
         let mut clips = vec![];
+        let shots_dir = self.root.join(SHOTS_DIR);
         for p in files {
+            let top = p.strip_prefix(&self.root).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_owned());
+            let is_export = top.as_deref().is_some_and(|c| c == EXPORTS_DIR);
+            let is_shot = top.as_deref().is_some_and(|c| c == SHOTS_DIR) && is_image(&p);
+            // Only screenshots are images we show; videos are always clips.
+            if !is_shot && !is_video(&p) {
+                continue;
+            }
             let Ok(m) = std::fs::metadata(&p) else { continue };
             let modified = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let key = key_of(&p);
             let mut meta = self.db.get(&key).cloned().unwrap_or_default();
-            let is_export =
-                p.strip_prefix(&self.root).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str() == EXPORTS_DIR);
             if meta.game.is_empty() && !is_export {
-                // Clips sorted into <root>/<Game>/ get their folder as game.
-                if let Some(parent) = p.parent().filter(|pp| *pp != self.root) {
+                // Files sorted into <root>/<Game>/ or Screenshots/<Game>/
+                // get their folder as game.
+                if let Some(parent) = p.parent().filter(|pp| *pp != self.root && *pp != shots_dir) {
                     meta.game = parent.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 }
             }
+            let dims = if is_shot { image::image_dimensions(&p).ok() } else { None };
             let stamp = (m.len(), modified.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
-            let clip = Clip { path: p.clone(), size: m.len(), modified, is_export, meta };
-            let need_probe = clip.meta.probe_key != Some(stamp) || clip.meta.probe.is_none();
+            let clip = Clip { path: p.clone(), size: m.len(), modified, is_export, is_shot, dims, meta };
             let thumb = clip.thumb_path();
-            if need_probe || !thumb.exists() {
-                let _ = self.tx.send(ProbeJob { path: p, stamp: need_probe.then_some(stamp), duration: clip.duration(), thumb });
+            if is_shot {
+                if !thumb.exists() {
+                    let _ = self.tx.send(ProbeJob { path: p, stamp: None, duration: 0.0, thumb, image: true });
+                }
+            } else {
+                let need_probe = clip.meta.probe_key != Some(stamp) || clip.meta.probe.is_none();
+                if need_probe || !thumb.exists() {
+                    let _ = self.tx.send(ProbeJob {
+                        path: p,
+                        stamp: need_probe.then_some(stamp),
+                        duration: clip.duration(),
+                        thumb,
+                        image: false,
+                    });
+                }
             }
             clips.push(clip);
         }
@@ -234,9 +275,10 @@ impl Library {
         Ok(())
     }
 
-    pub fn games(&self) -> Vec<(String, usize)> {
+    /// Games and how many clips (or, with `shots`, screenshots) each has.
+    pub fn games(&self, shots: bool) -> Vec<(String, usize)> {
         let mut m: HashMap<String, usize> = HashMap::new();
-        for c in self.clips.iter().filter(|c| !c.is_export) {
+        for c in self.clips.iter().filter(|c| !c.is_export && c.is_shot == shots) {
             *m.entry(c.game().to_string()).or_default() += 1;
         }
         let mut v: Vec<_> = m.into_iter().collect();
@@ -244,8 +286,51 @@ impl Library {
         v
     }
 
+    /// How many clips (or, with `shots`, screenshots) are in each folder.
+    pub fn folder_counts(&self, shots: bool) -> HashMap<String, usize> {
+        let mut m: HashMap<String, usize> = HashMap::new();
+        for c in self.clips.iter().filter(|c| c.is_shot == shots) {
+            for f in &c.meta.folders {
+                *m.entry(f.clone()).or_default() += 1;
+            }
+        }
+        m
+    }
+
+    /// Rename (or with `to` = None, remove) a folder on every clip, and
+    /// for clips whose files are gone too, so nothing is lost.
+    pub fn rename_folder(&mut self, from: &str, to: Option<&str>) {
+        let fix = |m: &mut ClipMeta| {
+            if let Some(i) = m.folders.iter().position(|f| f == from) {
+                m.folders.remove(i);
+                if let Some(t) = to
+                    && !m.folders.iter().any(|f| f == t)
+                {
+                    m.folders.insert(i, t.to_string());
+                }
+            }
+        };
+        for c in &mut self.clips {
+            fix(&mut c.meta);
+        }
+        for m in self.db.values_mut() {
+            fix(m);
+        }
+        self.save_db();
+    }
+
+    /// Change a clip's game tag (the file stays where it is).
+    pub fn set_game(&mut self, path: &Path, game: &str) {
+        self.update_meta(path, |m| m.game = game.to_string());
+    }
+
     pub fn total_size(&self) -> u64 {
         self.clips.iter().map(|c| c.size).sum()
+    }
+
+    /// Size of just the clips, or just the screenshots.
+    pub fn section_size(&self, shots: bool) -> u64 {
+        self.clips.iter().filter(|c| c.is_shot == shots).map(|c| c.size).sum()
     }
 
     fn save_db(&mut self) {
@@ -286,10 +371,22 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             if depth < 2 {
                 collect(&p, depth + 1, out);
             }
-        } else if is_video(&p) {
+        } else if is_video(&p) || is_image(&p) {
             out.push(p);
         }
     }
+}
+
+/// A small JPEG of a screenshot for the grid.
+fn image_thumbnail(path: &Path, out: &Path) -> bool {
+    let Ok(img) = image::open(path) else { return false };
+    if let Some(dir) = out.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let small = img.thumbnail(640, 360).to_rgb8();
+    let tmp = out.with_extension("part");
+    let ok = small.save_with_format(&tmp, image::ImageFormat::Jpeg).is_ok();
+    ok && std::fs::rename(&tmp, out).is_ok()
 }
 
 /// Like `unique_path`, but creates the (empty) file so a second writer
@@ -322,7 +419,8 @@ const CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Favourites and exports are never touched and don't count toward the size
 /// limit. `max_bytes == 0` / `max_age == None` switch that limit off.
 pub fn cleanup_candidates(clips: &[Clip], max_bytes: u64, max_age: Option<std::time::Duration>, now: SystemTime) -> Vec<PathBuf> {
-    let mut eligible: Vec<&Clip> = clips.iter().filter(|c| !c.meta.favorite && !c.is_export).collect();
+    // Screenshots are tiny and never cleaned up automatically.
+    let mut eligible: Vec<&Clip> = clips.iter().filter(|c| !c.meta.favorite && !c.is_export && !c.is_shot).collect();
     eligible.sort_by_key(|c| c.modified);
     let mut total: u64 = eligible.iter().map(|c| c.size).sum();
     eligible.retain(|c| now.duration_since(c.modified).is_ok_and(|age| age > CLEANUP_GRACE));
@@ -350,6 +448,8 @@ mod cleanup_tests {
             size,
             modified: now - Duration::from_secs(days_old * 86400),
             is_export: export,
+            is_shot: false,
+            dims: None,
             meta: ClipMeta { favorite: fav, ..Default::default() },
         }
     }

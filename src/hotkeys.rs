@@ -19,6 +19,7 @@ pub enum Command {
     /// Raise the window. Carries the launcher's Wayland activation token
     /// (`XDG_ACTIVATION_TOKEN`), which lets us un-minimize and focus it.
     Show(Option<String>),
+    Screenshot,
     Quit,
 }
 
@@ -29,6 +30,7 @@ impl Command {
             "save" | "save-clip" => Some(Command::Save),
             "toggle" | "toggle-replay" => Some(Command::Toggle),
             "show" => Some(Command::Show(words.next().map(str::to_string))),
+            "screenshot" => Some(Command::Screenshot),
             "quit" => Some(Command::Quit),
             _ => None,
         }
@@ -143,6 +145,7 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     let shortcuts = [
         NewShortcut::new("save-clip", "Save clip (last N seconds)").preferred_trigger("ALT+F10"),
         NewShortcut::new("toggle-replay", "Start / stop the replay buffer").preferred_trigger("ALT+SHIFT+F10"),
+        NewShortcut::new("screenshot", "Take a screenshot").preferred_trigger("F7"),
     ];
     let req = gs.bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default()).await?;
     let resp = req.response()?;
@@ -161,6 +164,7 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
         let cmd = match ev.shortcut_id() {
             "save-clip" => Command::Save,
             "toggle-replay" => Command::Toggle,
+            "screenshot" => Command::Screenshot,
             _ => continue,
         };
         if crate::recorder::debug() {

@@ -358,6 +358,8 @@ pub struct GsrInfo {
     pub video_codecs: Vec<String>,
     pub capture_options: Vec<(String, String)>,
     pub audio_devices: Vec<(String, String)>,
+    /// The GPU gsr records with (from its `card_path`).
+    pub gpu: Option<crate::gpu::Gpu>,
 }
 
 pub fn gsr_info() -> GsrInfo {
@@ -374,16 +376,20 @@ pub fn gsr_info() -> GsrInfo {
     if let Ok(o) = crate::process::command("gpu-screen-recorder").arg("--info").output() {
         let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
         let mut in_codecs = false;
+        let mut card = None;
         for line in text.lines() {
             let l = line.trim();
             if l.starts_with("section=") {
                 in_codecs = l.contains("video_codecs");
                 continue;
             }
-            if in_codecs && !l.is_empty() {
+            if let Some(c) = l.strip_prefix("card_path|") {
+                card = Some(c.trim().to_string());
+            } else if in_codecs && !l.is_empty() {
                 info.video_codecs.push(l.to_string());
             }
         }
+        info.gpu = crate::gpu::detect(card.as_deref());
     }
     let pairs = |arg: &str| -> Vec<(String, String)> {
         crate::process::command("gpu-screen-recorder").arg(arg).output().map_or_default(|o| {

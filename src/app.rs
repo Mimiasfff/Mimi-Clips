@@ -1,7 +1,9 @@
+mod games;
+mod screenshot;
 mod settings;
 mod welcome;
 
-use crate::config::{self, Backend, Config, GsrEncoder, Quality, TrackKind};
+use crate::config::{self, Backend, Config, GsrEncoder, MaxRes, Quality, TrackKind};
 use crate::dnd::{self, DragEnd, DragOut};
 use crate::editor::Editor;
 use crate::encoders::{self, Codec, Encoder, GsrInfo};
@@ -21,6 +23,7 @@ use std::time::Instant;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Library,
+    Screenshots,
     Editor,
     Settings,
 }
@@ -45,6 +48,7 @@ enum SettingsPage {
     General,
     Appearance,
     Recording,
+    Games,
     Audio,
     Hotkeys,
     Storage,
@@ -90,7 +94,17 @@ pub struct App {
     portal: Arc<Mutex<PortalState>>,
     toasts: Vec<Toast>,
     rename: Option<(PathBuf, String)>,
-    confirm_trash: Option<PathBuf>,
+    /// Clips waiting for "Move to trash?" confirmation.
+    confirm_trash: Option<Vec<PathBuf>>,
+    /// Whether Screenshots (not Clips) was the last home section opened:
+    /// the sidebar's folders and games count that section.
+    last_shots: bool,
+    /// The screenshot shown full size, and the list it's browsed in.
+    viewer: Option<screenshot::Viewer>,
+    /// Clips picked with Ctrl / Shift + click or Select all.
+    selected: HashSet<PathBuf>,
+    /// Where a Shift + click range starts.
+    sel_anchor: Option<PathBuf>,
     settings_page: SettingsPage,
     app_audio: Vec<String>,
     quitting: bool,
@@ -115,6 +129,18 @@ pub struct App {
     startup_jobs_done: bool,
     created: Instant,
     settings_ui: settings::SettingsUi,
+    /// Live usage readout (Settings › Recording).
+    meter: crate::gpu::Meter,
+    /// Finished screenshots (path or error), from the capture thread.
+    shot_tx: std::sync::mpsc::Sender<Result<(PathBuf, String), String>>,
+    shot_rx: Receiver<Result<(PathBuf, String), String>>,
+    /// Spots the running game while the buffer is on.
+    games: crate::game::Watch,
+    game_icons: HashMap<String, Option<TextureHandle>>,
+    icon_gen: u64,
+    icon_retry: Option<Instant>,
+    folder_filter: Option<String>,
+    edit: Option<games::Edit>,
     /// The welcome tour, while it's on screen.
     welcome: Option<welcome::Welcome>,
 }
@@ -157,6 +183,9 @@ impl App {
         theme::install(&ctx);
         let (mut cfg, cfg_warning) = Config::load();
         let show_welcome = !cfg.welcome_seen && std::env::var_os("MIMICLIP_VIEW").is_none();
+        let games = crate::game::Watch::start(ctx.clone());
+        let (shot_tx, shot_rx) = channel();
+        games.set_custom(&cfg.custom_games);
         if let Ok(t) = std::env::var("MIMICLIP_THEME") {
             cfg.theme = t; // dev hook for screenshots
         }
@@ -227,6 +256,10 @@ impl App {
                 .collect(),
             rename: None,
             confirm_trash: None,
+            selected: HashSet::new(),
+            last_shots: false,
+            viewer: None,
+            sel_anchor: None,
             settings_page: SettingsPage::General,
             app_audio: vec![],
             quitting: false,
@@ -240,6 +273,15 @@ impl App {
             bg_tex: None,
             start_hidden: START_IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed),
             settings_ui: Default::default(),
+            meter: Default::default(),
+            games,
+            shot_tx,
+            shot_rx,
+            game_icons: HashMap::new(),
+            icon_gen: 0,
+            icon_retry: None,
+            folder_filter: None,
+            edit: None,
             // First launch: show the tour (not during scripted screenshots).
             welcome: show_welcome.then(|| welcome::Welcome::new(0.0)),
             pending_open: None,
@@ -293,7 +335,7 @@ impl App {
             self.toast("The recording engine isn't ready yet – see Settings › Recording.", RED());
             return;
         }
-        self.rec.start(&self.cfg, &self.encoders);
+        self.rec.start(&self.cfg, &self.encoders, &self.gsr);
         if let RecState::Failed(e) = &self.rec.state {
             let e = e.clone();
             if crate::recorder::debug() {
@@ -327,7 +369,7 @@ impl App {
             return; // already handled (stdout and folder watch both report)
         }
         self.rec.mark_handled(&path);
-        let game = crate::game::detect();
+        let game = self.games.for_clip();
         let clean = crate::game::sanitize(&game);
         let dir = if self.cfg.organize_by_game { self.cfg.clips_dir.join(&clean) } else { self.cfg.clips_dir.clone() };
         let _ = std::fs::create_dir_all(&dir);
@@ -347,7 +389,7 @@ impl App {
             );
         }
         if self.cfg.save_sound {
-            settings::play_save_sound();
+            settings::play_save_sound(&self.cfg);
         }
         self.run_cleanup();
         if self.cfg.open_editor_after_save && self.view != View::Editor {
@@ -365,6 +407,11 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(r) = self.shot_rx.try_recv() {
+            self.screenshot_done(r);
+        }
+        self.games.set_active(self.rec.is_running());
+        self.games.set_custom(&self.cfg.custom_games);
         // Startup jobs, once the library has had time to load.
         if !self.startup_jobs_done && self.created.elapsed().as_secs() >= 15 {
             self.startup_jobs_done = true;
@@ -411,6 +458,7 @@ impl App {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
                 HotCmd::Save => self.save_clip(),
+                HotCmd::Screenshot => self.take_screenshot(ctx),
                 HotCmd::Toggle => self.toggle_buffer(),
                 HotCmd::Show(token) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -535,7 +583,7 @@ impl eframe::App for App {
                 let p = ui.painter_at(r);
                 paint_cover(&p, t, r, Color32::WHITE.gamma_multiply(self.cfg.bg_opacity.clamp(0.0, 1.0)));
             }
-            if self.view == View::Library {
+            if matches!(self.view, View::Library | View::Screenshots) {
                 self.decorate(ui, r, 0.06, 29);
             }
             self.main_view(ui);
@@ -584,7 +632,17 @@ impl App {
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
         match self.view {
-            View::Library => self.library_view(ui),
+            View::Library | View::Screenshots => {
+                let shots = self.view == View::Screenshots;
+                if shots != self.last_shots {
+                    self.last_shots = shots;
+                    self.selected.clear();
+                    if shots && self.tab == Tab::Exports {
+                        self.tab = Tab::All;
+                    }
+                }
+                self.library_view(ui);
+            }
             View::Editor => {
                 let back;
                 let mut msgs = vec![];
@@ -632,7 +690,9 @@ impl App {
             );
         }
 
+        self.viewer_overlay(ctx);
         self.dialogs(ctx);
+        self.games_dialogs(ctx);
         self.welcome_overlay(ctx);
         self.draw_toasts(ctx);
         self.dev_hooks(ctx);
@@ -667,6 +727,22 @@ impl App {
                             self.dev_view = None;
                         }
                     }
+                    Some("shots") => {
+                        self.view = View::Screenshots;
+                        if parts.next() == Some("view") {
+                            let list: Vec<PathBuf> = self.lib.clips.iter().filter(|c| c.is_shot).map(|c| c.path.clone()).collect();
+                            if let Some(p) = list.get(1).or(list.first()).cloned() {
+                                self.open_viewer(p, list);
+                            }
+                        }
+                        self.dev_view = None;
+                    }
+                    Some("select") => {
+                        let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(2);
+                        self.view = View::Library;
+                        self.selected = self.lib.clips.iter().take(n).map(|c| c.path.clone()).collect();
+                        self.dev_view = None;
+                    }
                     Some("welcome") => {
                         self.open_welcome(ctx);
                         let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -681,6 +757,7 @@ impl App {
                             Some("general") => SettingsPage::General,
                             Some("appearance") => SettingsPage::Appearance,
                             Some("audio") => SettingsPage::Audio,
+                            Some("games") => SettingsPage::Games,
                             Some("hotkeys") => SettingsPage::Hotkeys,
                             Some("encoders") => SettingsPage::Encoders,
                             Some("about") => SettingsPage::About,
@@ -744,33 +821,43 @@ impl App {
         ui.add_space(20.0);
 
         let editor_open = self.editor.is_some();
-        for (view, label, icon) in
-            [(View::Library, "Clips", Icon::Grid), (View::Editor, "Editor", Icon::Scissors), (View::Settings, "Settings", Icon::Gear)]
-        {
+        let n_clips = self.lib.clips.iter().filter(|c| !c.is_shot && !c.is_export).count();
+        let n_shots = self.lib.clips.iter().filter(|c| c.is_shot).count();
+        for (view, label, icon, sub, count) in [
+            (View::Library, "Clips", Icon::Grid, false, Some(n_clips)),
+            (View::Screenshots, "Screenshots", Icon::Picture, true, Some(n_shots)),
+            (View::Editor, "Editor", Icon::Scissors, false, None),
+            (View::Settings, "Settings", Icon::Gear, false, None),
+        ] {
             let enabled = view != View::Editor || editor_open;
-            if nav_item(ui, icon, label, self.view == view, enabled) {
+            if nav_item(ui, icon, label, self.view == view, enabled, sub, count) {
                 self.view = view;
             }
         }
 
         ui.add_space(16.0);
+        self.sidebar_folders(ui);
+        ui.add_space(12.0);
         theme::section_title(ui, "Games");
         ui.add_space(2.0);
-        let games = self.lib.games();
+        let games = self.lib.games(self.last_shots);
+        let home = self.home_view();
+        let ctx = ui.ctx().clone();
+        let icons: Vec<Option<TextureHandle>> = games.iter().map(|(g, _)| self.game_icon(&ctx, g)).collect();
         egui::ScrollArea::vertical().max_height((ui.available_height() - self.card_h - 50.0).max(60.0)).auto_shrink([false, true]).show(
             ui,
             |ui| {
                 let total: usize = games.iter().map(|g| g.1).sum();
-                if game_item(ui, "All games", total, self.game_filter.is_none()) {
+                if game_item(ui, "All games", total, self.game_filter.is_none(), None) {
                     self.game_filter = None;
-                    self.view = View::Library;
+                    self.view = home;
                 }
-                for (g, n) in &games {
+                for ((g, n), icon) in games.iter().zip(&icons) {
                     let sel = self.game_filter.as_deref() == Some(g.as_str());
-                    if game_item(ui, g, *n, sel) {
+                    if game_item(ui, g, *n, sel, icon.as_ref()) {
                         self.game_filter = Some(g.clone());
                         self.tab = Tab::All;
-                        self.view = View::Library;
+                        self.view = home;
                     }
                 }
             },
@@ -841,6 +928,7 @@ impl App {
                         RecState::Idle => format!("Keeps the last {} seconds", self.cfg.replay_seconds),
                     };
                     ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
+                    self.now_playing(ui);
                     ui.add_space(6.0);
                     let w = ui.available_width();
                     if ui
@@ -881,9 +969,24 @@ impl App {
     }
 }
 
-fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, enabled: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), if enabled { Sense::click() } else { Sense::hover() });
+/// A sidebar entry; `sub` ones sit indented under the one above, joined by a
+/// small branch line.
+fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, enabled: bool, sub: bool, count: Option<usize>) -> bool {
+    let full = ui.available_width();
+    let indent = if sub { 18.0 } else { 0.0 };
+    let (row, _) = ui.allocate_exact_size(Vec2::new(full, if sub { 32.0 } else { 36.0 }), Sense::hover());
+    let rect = Rect::from_min_max(row.min + Vec2::new(indent, 0.0), row.max);
+    let resp = ui.interact(rect, ui.scope_id().with(("nav", label)), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
+    if sub {
+        let x = row.left() + 22.0;
+        let st = Stroke::new(1.5, LINE());
+        p.line_segment([Pos2::new(x, row.top() - 8.0), Pos2::new(x, row.center().y)], st);
+        p.line_segment([Pos2::new(x, row.center().y), Pos2::new(rect.left() + 6.0, row.center().y)], st);
+    }
+    if let Some(n) = count.filter(|n| *n > 0) {
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), mono(11.5), FAINT());
+    }
     if selected {
         p.rect_filled(rect, CornerRadius::same(R_MD), BG3());
         theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0)));
@@ -897,12 +1000,13 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, enabled:
     } else {
         DIM()
     };
-    icons::paint(p, icon, rect.left_center() + Vec2::new(22.0, 0.0), 15.0, if selected { BLUE() } else { col });
-    p.text(rect.left_center() + Vec2::new(40.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(14.0), col);
+    let (isize, fsize) = if sub { (13.5, 13.5) } else { (15.0, 14.0) };
+    icons::paint(p, icon, rect.left_center() + Vec2::new(22.0, 0.0), isize, if selected { BLUE() } else { col });
+    p.text(rect.left_center() + Vec2::new(40.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(fsize), col);
     resp.clicked()
 }
 
-fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool) -> bool {
+fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool, icon: Option<&TextureHandle>) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
     if selected {
@@ -910,7 +1014,15 @@ fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool) -> bool {
     } else if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(R_SM), BG2());
     }
-    p.circle_filled(rect.left_center() + Vec2::new(12.0, 0.0), 3.0, if selected { PINK() } else { FAINT() });
+    match icon {
+        Some(t) => {
+            let r = Rect::from_center_size(rect.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(16.0));
+            egui::Image::new(t).corner_radius(CornerRadius::same(3)).paint_at(ui, r);
+        }
+        None => {
+            p.circle_filled(rect.left_center() + Vec2::new(12.0, 0.0), 3.0, if selected { PINK() } else { FAINT() });
+        }
+    }
     let max_w = rect.width() - 60.0;
     let galley = ui.painter().layout(label.to_string(), font(13.0), if selected { WHITE() } else { TEXT() }, max_w);
     let galley = if galley.size().x > max_w {
@@ -935,8 +1047,15 @@ impl App {
         ui.add_space(16.0);
 
         // Toolbar
+        let shots = self.view == View::Screenshots;
+        let mut select_all = false;
         ui.horizontal(|ui| {
-            for (tab, label) in [(Tab::All, "All clips"), (Tab::Favorites, "Favorites"), (Tab::Exports, "Exports")] {
+            let tabs: &[(Tab, &str)] = if shots {
+                &[(Tab::All, "All screenshots"), (Tab::Favorites, "Favorites")]
+            } else {
+                &[(Tab::All, "All clips"), (Tab::Favorites, "Favorites"), (Tab::Exports, "Exports")]
+            };
+            for &(tab, label) in tabs {
                 let sel = self.tab == tab;
                 let b = egui::Button::new(RichText::new(label).font(font_semi(13.0)).color(if sel { BG0() } else { TEXT() }))
                     .fill(if sel { WHITE() } else { BG2() })
@@ -954,6 +1073,23 @@ impl App {
                     self.game_filter = None;
                 }
             }
+            if let Some(f) = self.folder_filter.clone() {
+                ui.add_space(4.0);
+                let b = egui::Button::new(RichText::new(format!("{f}  ✕")).font(font_semi(12.5)).color(BG0()))
+                    .fill(games::folder_color(&self.cfg.folders, &f))
+                    .corner_radius(CornerRadius::same(255));
+                if ui.add(b).on_hover_text("Clear folder filter").clicked() {
+                    self.folder_filter = None;
+                }
+            }
+            ui.add_space(4.0);
+            let all = egui::Button::new(RichText::new("Select all").font(font_semi(12.5)).color(TEXT()))
+                .fill(BG2())
+                .corner_radius(CornerRadius::same(255));
+            if ui.add(all).on_hover_text("Select everything shown (Ctrl+A). Ctrl+click picks single items, Shift+click a range.").clicked()
+            {
+                select_all = true;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 egui::ComboBox::from_id_salt("sort")
                     .width(120.0)
@@ -967,9 +1103,12 @@ impl App {
                         ui.selectable_value(&mut self.sort, Sort::Newest, "Newest");
                         ui.selectable_value(&mut self.sort, Sort::Oldest, "Oldest");
                         ui.selectable_value(&mut self.sort, Sort::Largest, "Largest");
-                        ui.selectable_value(&mut self.sort, Sort::Longest, "Longest");
+                        if !shots {
+                            ui.selectable_value(&mut self.sort, Sort::Longest, "Longest");
+                        }
                     });
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search clips…").desired_width(220.0));
+                let hint = if shots { "Search screenshots…" } else { "Search clips…" };
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(220.0));
                 if icons::button(ui, Icon::Refresh, 30.0, DIM(), BG2()).on_hover_text("Rescan clips folder").clicked() {
                     self.lib.rescan();
                     self.thumb_missing.clear();
@@ -983,13 +1122,20 @@ impl App {
             .lib
             .clips
             .iter()
+            .filter(|c| c.is_shot == shots)
             .filter(|c| match self.tab {
                 Tab::All => !c.is_export,
                 Tab::Favorites => c.meta.favorite,
                 Tab::Exports => c.is_export,
             })
             .filter(|c| self.game_filter.as_deref().is_none_or(|g| c.game() == g) || self.tab == Tab::Exports)
-            .filter(|c| q.is_empty() || c.title().to_lowercase().contains(&q) || c.game().to_lowercase().contains(&q))
+            .filter(|c| self.folder_filter.as_ref().is_none_or(|f| c.meta.folders.contains(f)))
+            .filter(|c| {
+                q.is_empty()
+                    || c.title().to_lowercase().contains(&q)
+                    || c.game().to_lowercase().contains(&q)
+                    || c.meta.folders.iter().any(|f| f.to_lowercase().contains(&q))
+            })
             .cloned()
             .collect();
         match self.sort {
@@ -999,12 +1145,44 @@ impl App {
             Sort::Longest => clips.sort_by(|a, b| b.duration().total_cmp(&a.duration())),
         }
 
+        // Selection: forget clips that are gone; keyboard shortcuts.
+        if !self.selected.is_empty() {
+            let present: HashSet<&PathBuf> = self.lib.clips.iter().map(|c| &c.path).collect();
+            self.selected.retain(|p| present.contains(p));
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        let (ctrl_a, esc, del) = ctx.input(|i| {
+            (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
+        });
+        if !typing && self.confirm_trash.is_none() && self.edit.is_none() && self.viewer.is_none() {
+            if ctrl_a {
+                select_all = true;
+            }
+            if esc {
+                self.selected.clear();
+            }
+            if del && !self.selected.is_empty() {
+                self.ask_trash(self.selected_paths());
+            }
+        }
+        if select_all {
+            self.selected.extend(clips.iter().map(|c| c.path.clone()));
+        }
+        if !self.selected.is_empty() {
+            self.selection_bar(ui);
+            ui.add_space(10.0);
+        }
+
         if clips.is_empty() {
             self.empty_state(ui);
             return;
         }
+        let modifiers = ctx.input(|i| i.modifiers);
+        let selecting = !self.selected.is_empty();
+        let mut pick: Option<(usize, bool)> = None;
 
         let mut open: Option<Clip> = None;
+        let mut view_shot: Option<(PathBuf, Vec<PathBuf>)> = None;
 
         let mut drag: Option<Clip> = None;
         let mut trash_now: Option<PathBuf> = None;
@@ -1020,9 +1198,18 @@ impl App {
                     ui.spacing_mut().item_spacing.x = gap;
                     for clip in row {
                         let tex = self.thumb(&ctx, clip, &mut budget);
-                        let action = clip_card(ui, clip, tex.as_ref(), w);
+                        let icon = if clip.is_export { None } else { self.game_icon(&ctx, clip.game()) };
+                        let sel = (selecting || modifiers.command || modifiers.shift).then(|| self.selected.contains(&clip.path));
+                        let action = clip_card(ui, clip, tex.as_ref(), icon.as_ref(), &self.cfg.folders, sel, w);
                         match action {
                             CardAction::None => {}
+                            CardAction::Open if modifiers.shift || modifiers.command || selecting => {
+                                let i = clips.iter().position(|c| c.path == clip.path).unwrap_or(0);
+                                pick = Some((i, modifiers.shift));
+                            }
+                            CardAction::Open if clip.is_shot => {
+                                view_shot = Some((clip.path.clone(), clips.iter().map(|c| c.path.clone()).collect()));
+                            }
                             CardAction::Open => open = Some(clip.clone()),
                             CardAction::Favorite => {
                                 let f = !clip.meta.favorite;
@@ -1033,12 +1220,15 @@ impl App {
                             CardAction::Play => open_external(&clip.path),
                             CardAction::Trash => {
                                 if self.cfg.confirm_trash {
-                                    self.confirm_trash = Some(clip.path.clone());
+                                    self.confirm_trash = Some(vec![clip.path.clone()]);
                                 } else {
                                     trash_now = Some(clip.path.clone());
                                 }
                             }
                             CardAction::DragOut => drag = Some(clip.clone()),
+                            CardAction::ToggleFolder(f) => self.toggle_folder(&clip.path, &f),
+                            CardAction::NewFolder => self.edit = Some(games::Edit::Folder(None, String::new())),
+                            CardAction::ChangeGame => self.edit = Some(games::Edit::Game(vec![clip.path.clone()], clip.meta.game.clone())),
                         }
                     }
                 });
@@ -1048,17 +1238,40 @@ impl App {
                 ctx.request_repaint();
             }
         });
+        if let Some((i, range)) = pick {
+            let path = clips[i].path.clone();
+            let anchor = self.sel_anchor.as_ref().and_then(|a| clips.iter().position(|c| &c.path == a));
+            match anchor {
+                Some(a) if range => {
+                    for c in &clips[a.min(i)..=a.max(i)] {
+                        self.selected.insert(c.path.clone());
+                    }
+                }
+                _ => {
+                    if !self.selected.remove(&path) {
+                        self.selected.insert(path.clone());
+                    }
+                }
+            }
+            self.sel_anchor = Some(path);
+        }
         if let Some(c) = open {
             self.open_editor(&c, &ctx);
         }
+        if let Some((p, list)) = view_shot {
+            self.open_viewer(p, list);
+        }
         if let Some(p) = trash_now {
-            match self.lib.trash(&p) {
-                Ok(()) => self.toast("Moved to trash", DIM()),
-                Err(e) => self.toast(format!("Couldn't trash it: {e}"), RED()),
-            }
+            self.trash_clips(&[p]);
         }
         if let Some(c) = drag {
-            self.drag_out(std::slice::from_ref(&c.path), Some(c.thumb_path()));
+            // Dragging a selected clip takes the whole selection along.
+            if self.selected.len() > 1 && self.selected.contains(&c.path) {
+                let paths = self.selected_paths();
+                self.drag_out(&paths, Some(c.thumb_path()));
+            } else {
+                self.drag_out(std::slice::from_ref(&c.path), Some(c.thumb_path()));
+            }
         }
     }
 
@@ -1098,17 +1311,20 @@ impl App {
         theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.0, LINE()));
         theme::flag_bands(&p, Rect::from_min_size(rect.left_top() + Vec2::new(28.0, 32.0), Vec2::new(36.0, 10.0)), CornerRadius::same(2));
 
-        let n = self.lib.clips.iter().filter(|c| !c.is_export).count();
+        let shots = self.view == View::Screenshots;
+        let n = self.lib.clips.iter().filter(|c| !c.is_export && c.is_shot == shots).count();
         let title_pos = rect.left_top() + Vec2::new(28.0, 54.0);
-        p.text(title_pos, egui::Align2::LEFT_TOP, "Your moments", font_bold(28.0), WHITE());
+        let (title, what) = if shots { ("Your screenshots", "screenshot") } else { ("Your moments", "clip") };
+        p.text(title_pos, egui::Align2::LEFT_TOP, title, font_bold(28.0), WHITE());
         p.text(
             title_pos + Vec2::new(0.0, 42.0),
             egui::Align2::LEFT_TOP,
-            format!("{n} clip{} · {}", if n == 1 { "" } else { "s" }, human_size(self.lib.total_size())),
+            format!("{n} {what}{} · {}", if n == 1 { "" } else { "s" }, human_size(self.lib.section_size(shots))),
             font(14.0),
             DIM(),
         );
         let status = match &self.rec.state {
+            _ if shots => (format!("Press {} to take a screenshot", self.shot_key()), BLUE()),
             RecState::Running { .. } => (format!("Recording · {}", self.hotkey_hint().replace("Hotkey: ", "")), PINK()),
             RecState::Failed(_) => ("Recorder stopped – see Settings".to_string(), RED()),
             RecState::Idle if self.gsr_rx.is_some() || self.enc_rx.is_some() => ("Checking your system…".to_string(), DIM()),
@@ -1122,7 +1338,11 @@ impl App {
             p.text(
                 sp + Vec2::new(0.0, 24.0),
                 egui::Align2::LEFT_CENTER,
-                "Drag a clip into Discord, a browser or a folder to share it",
+                if shots {
+                    "Drag a screenshot into Discord, a browser or a folder to share it"
+                } else {
+                    "Drag a clip into Discord, a browser or a folder to share it"
+                },
                 font(12.0),
                 FAINT(),
             );
@@ -1138,7 +1358,14 @@ impl App {
             ui.painter().circle_stroke(r.center(), 76.0, Stroke::new(3.0, BLUE()));
             ui.painter().circle_stroke(r.center(), 81.0, Stroke::new(2.0, PINK().gamma_multiply(0.7)));
             ui.add_space(18.0);
+            let shots = self.view == View::Screenshots;
+            let filtered = self.game_filter.is_some() || self.folder_filter.is_some();
             let (title, body) = match self.tab {
+                _ if !self.search.is_empty() || (filtered && self.tab == Tab::All) => {
+                    ("Nothing matches", "Try a different search or filter.")
+                }
+                Tab::Favorites if shots => ("No favorites yet", "Star a screenshot to keep it here."),
+                Tab::All if shots => ("No screenshots yet", "Press the screenshot key in a game to grab the screen."),
                 Tab::Favorites => ("No favorites yet", "Star a clip to keep it here."),
                 Tab::Exports => ("No exports yet", "Open a clip in the editor and hit Export."),
                 Tab::All if !self.search.is_empty() => ("Nothing matches", "Try a different search."),
@@ -1146,9 +1373,10 @@ impl App {
             };
             ui.label(RichText::new(title).font(font_bold(20.0)));
             ui.label(RichText::new(body).color(DIM()));
-            if self.tab == Tab::All && self.search.is_empty() {
+            if self.tab == Tab::All && self.search.is_empty() && !filtered {
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.hotkey_hint()).font(mono(12.5)).color(BLUE()));
+                let hint = if shots { format!("Hotkey: {}", self.shot_key()) } else { self.hotkey_hint() };
+                ui.label(RichText::new(hint).font(mono(12.5)).color(BLUE()));
             }
         });
     }
@@ -1163,9 +1391,22 @@ enum CardAction {
     Play,
     Trash,
     DragOut,
+    ToggleFolder(String),
+    NewFolder,
+    ChangeGame,
 }
 
-fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32) -> CardAction {
+/// `selected` is `Some` while picking clips (Ctrl / Shift held, or some
+/// already selected): whether this one is picked.
+fn clip_card(
+    ui: &mut egui::Ui,
+    clip: &Clip,
+    tex: Option<&TextureHandle>,
+    icon: Option<&TextureHandle>,
+    folders: &[String],
+    selected: Option<bool>,
+    w: f32,
+) -> CardAction {
     let thumb_h = w * 9.0 / 16.0;
     let h = thumb_h + 62.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
@@ -1196,29 +1437,71 @@ fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32
             Color32::TRANSPARENT,
             Color32::from_black_alpha(90),
         );
-        p.circle_filled(trect.center(), 22.0, Color32::from_black_alpha(150));
-        icons::paint(&p, Icon::Play, trect.center() + Vec2::new(2.0, 0.0), 18.0, WHITE());
+        if selected.is_none() {
+            p.circle_filled(trect.center(), 22.0, Color32::from_black_alpha(150));
+            if clip.is_shot {
+                icons::paint(&p, Icon::Picture, trect.center(), 18.0, WHITE());
+            } else {
+                icons::paint(&p, Icon::Play, trect.center() + Vec2::new(2.0, 0.0), 18.0, WHITE());
+            }
+        }
+    }
+    match selected {
+        Some(true) => {
+            p.rect_filled(trect, tr, BLUE().gamma_multiply(0.28));
+            p.circle_filled(trect.center(), 20.0, BLUE());
+            let c = trect.center();
+            p.line_segment([c + Vec2::new(-8.0, 0.5), c + Vec2::new(-2.5, 6.0)], Stroke::new(3.0, BG0()));
+            p.line_segment([c + Vec2::new(-2.5, 6.0), c + Vec2::new(8.5, -5.5)], Stroke::new(3.0, BG0()));
+        }
+        Some(false) if hovered => {
+            p.circle_filled(trect.center(), 20.0, Color32::from_black_alpha(150));
+            p.circle_stroke(trect.center(), 18.0, Stroke::new(2.5, WHITE()));
+        }
+        _ => {}
     }
 
-    // Duration badge
-    let dur = media::human_time(clip.duration());
+    // Duration badge (file type for screenshots)
+    let dur = if clip.is_shot {
+        clip.path.extension().map_or_default(|e| e.to_string_lossy().to_uppercase())
+    } else {
+        media::human_time(clip.duration())
+    };
     let g = ui.painter().layout_no_wrap(dur, mono(11.5), WHITE());
     let br = Rect::from_min_size(trect.right_bottom() - g.size() - Vec2::new(16.0, 12.0), g.size() + Vec2::new(10.0, 4.0));
     p.rect_filled(br, CornerRadius::same(5), Color32::from_black_alpha(190));
     p.galley(br.min + Vec2::new(5.0, 2.0), g, WHITE());
 
-    // Game tag
+    // Game tag (with the game's icon when there is one)
     if !clip.is_export {
         let gtxt = ui.painter().layout_no_wrap(clip.game().to_string(), font_semi(11.0), BG0());
-        let gw = gtxt.size().x.min(w - 70.0);
-        let gr = Rect::from_min_size(trect.left_top() + Vec2::new(10.0, 10.0), Vec2::new(gw + 14.0, gtxt.size().y + 6.0));
+        let lead = if icon.is_some() { 18.0 } else { 0.0 };
+        let gw = gtxt.size().x.min(w - 70.0 - lead);
+        let gr = Rect::from_min_size(trect.left_top() + Vec2::new(10.0, 10.0), Vec2::new(gw + 14.0 + lead, gtxt.size().y + 6.0));
         p.rect_filled(gr, CornerRadius::same(255), BLUE());
+        if let Some(t) = icon {
+            let ir = Rect::from_center_size(gr.left_center() + Vec2::new(11.0, 0.0), Vec2::splat(gr.height() - 6.0));
+            egui::Image::new(t).corner_radius(CornerRadius::same(255)).paint_at(ui, ir);
+        }
         let pc = ui.painter_at(gr.shrink2(Vec2::new(6.0, 0.0)));
-        pc.galley(gr.min + Vec2::new(7.0, 3.0), gtxt, BG0());
+        pc.galley(gr.min + Vec2::new(7.0 + lead, 3.0), gtxt, BG0());
     } else {
         let gr = Rect::from_min_size(trect.left_top() + Vec2::new(10.0, 10.0), Vec2::new(58.0, 20.0));
         p.rect_filled(gr, CornerRadius::same(255), PINK());
         p.text(gr.center(), egui::Align2::CENTER_CENTER, "EXPORT", font_bold(10.5), BG0());
+    }
+
+    // Folder dots along the thumbnail's bottom-left
+    let mut fx = trect.left() + 12.0;
+    for f in clip.meta.folders.iter().filter(|f| folders.contains(f)).take(4) {
+        let g = ui.painter().layout_no_wrap(f.clone(), font_semi(10.5), BG0());
+        let fr = Rect::from_min_size(Pos2::new(fx, trect.bottom() - g.size().y - 14.0), g.size() + Vec2::new(12.0, 4.0));
+        if fr.right() > trect.right() - 70.0 {
+            break;
+        }
+        p.rect_filled(fr, CornerRadius::same(255), crate::app::games::folder_color(folders, f));
+        p.galley(fr.min + Vec2::new(6.0, 2.0), g, BG0());
+        fx = fr.right() + 5.0;
     }
 
     // Favorite star (clickable)
@@ -1246,7 +1529,10 @@ fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32
     let title = if title_g.rows.len() > 1 { format!("{}…", title_row.trim_end()) } else { title_row };
     p.text(Pos2::new(tx, trect.bottom() + 12.0), egui::Align2::LEFT_TOP, title, font_semi(14.0), TEXT());
     let when: chrono::DateTime<chrono::Local> = clip.modified.into();
-    let res = clip.meta.probe.as_ref().map_or_default(|p| format!(" · {}p{:.0}", p.height, p.fps));
+    let res = match clip.dims {
+        Some((w, h)) => format!(" · {w}×{h}"),
+        None => clip.meta.probe.as_ref().map_or_default(|p| format!(" · {}p{:.0}", p.height, p.fps)),
+    };
     p.text(
         Pos2::new(tx, trect.bottom() + 34.0),
         egui::Align2::LEFT_TOP,
@@ -1256,7 +1542,9 @@ fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32
     );
     p.text(Pos2::new(rect.right() - 14.0, trect.bottom() + 34.0), egui::Align2::RIGHT_TOP, human_size(clip.size), mono(12.0), PINK());
 
-    if hovered {
+    if selected == Some(true) {
+        theme::stroke_rect(&p, rect, R_LG, Stroke::new(2.5, BLUE()));
+    } else if hovered {
         theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.5, BLUE().gamma_multiply(0.8)));
     } else {
         theme::stroke_rect(&p, rect, R_LG, Stroke::new(1.0, LINE()));
@@ -1267,11 +1555,11 @@ fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32
     }
     resp.context_menu(|ui| {
         ui.set_min_width(170.0);
-        if ui.button("Open in editor").clicked() {
+        if ui.button(if clip.is_shot { "View" } else { "Open in editor" }).clicked() {
             action = CardAction::Open;
             ui.close();
         }
-        if ui.button("Play in video player").clicked() {
+        if ui.button(if clip.is_shot { "Open in image viewer" } else { "Play in video player" }).clicked() {
             action = CardAction::Play;
             ui.close();
         }
@@ -1282,6 +1570,27 @@ fn clip_card(ui: &mut egui::Ui, clip: &Clip, tex: Option<&TextureHandle>, w: f32
         if ui.button("Rename…").clicked() {
             action = CardAction::Rename;
             ui.close();
+        }
+        if !clip.is_export {
+            ui.menu_button("Folders", |ui| {
+                for f in folders {
+                    let mut on = clip.meta.folders.contains(f);
+                    if ui.checkbox(&mut on, f).clicked() {
+                        action = CardAction::ToggleFolder(f.clone());
+                    }
+                }
+                if !folders.is_empty() {
+                    ui.separator();
+                }
+                if ui.button("New folder…").clicked() {
+                    action = CardAction::NewFolder;
+                    ui.close();
+                }
+            });
+            if ui.button("Change game…").clicked() {
+                action = CardAction::ChangeGame;
+                ui.close();
+            }
         }
         if ui.button("Show in folder").clicked() {
             action = CardAction::Reveal;
@@ -1360,24 +1669,24 @@ impl App {
             }
         }
 
-        if let Some(path) = self.confirm_trash.clone() {
+        if let Some(paths) = self.confirm_trash.clone() {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("trash")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Move clip to trash?").font(font_bold(18.0)));
-                ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).color(DIM()));
-                ui.label(RichText::new("You can restore it from your desktop's trash.").color(DIM()));
+                let title =
+                    if paths.len() == 1 { "Move clip to trash?".to_string() } else { format!("Move {} clips to trash?", paths.len()) };
+                ui.label(RichText::new(title).font(font_bold(18.0)));
+                for p in paths.iter().take(5) {
+                    ui.label(RichText::new(p.file_name().unwrap_or_default().to_string_lossy()).color(DIM()));
+                }
+                if paths.len() > 5 {
+                    ui.label(RichText::new(format!("…and {} more", paths.len() - 5)).color(DIM()));
+                }
+                ui.label(RichText::new("You can restore them from your desktop's trash.").color(DIM()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if theme::primary_button(ui, "Move to trash", RED(), true).clicked() {
-                        match self.lib.trash(&path) {
-                            Ok(()) => self.toast("Moved to trash", DIM()),
-                            Err(e) => self.toast(format!("Couldn't trash it: {e}"), RED()),
-                        }
-                        if self.editor.as_ref().is_some_and(|e| e.clip.path == path) {
-                            self.editor = None;
-                            self.view = View::Library;
-                        }
+                        self.trash_clips(&paths);
                         close = true;
                     }
                     if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1586,16 +1895,36 @@ impl App {
                 ui.label("Cursor");
                 ui.checkbox(&mut self.cfg.show_cursor, "Show mouse cursor");
                 ui.end_row();
+
+                if self.cfg.backend == Backend::Gsr {
+                    ui.label("Resource saver");
+                    ui.checkbox(&mut self.cfg.resource_saver, "Use the lightest settings for this GPU")
+                        .on_hover_text("Only encode frames that changed, cap the bitrate so the replay can't balloon in RAM, and use the GPU's low-power / fastest encoder mode.");
+                    ui.end_row();
+
+                    ui.label("Max resolution");
+                    ui.horizontal(|ui| {
+                        for r in MaxRes::ALL {
+                            ui.selectable_value(&mut self.cfg.max_res, r, r.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Scaled down on the GPU before encoding: less encoder work and a smaller replay in RAM.");
+                    ui.end_row();
+                }
             });
             ui.add_space(8.0);
-            let mut avg_mb = (self.cfg.fps as f64 * 1920.0 * 1080.0 * self.cfg.quality.bpp() * self.cfg.codec.efficiency()) / 8.0 / 1e6;
+            let (w, h) = self.record_size();
+            let mut avg_mb = (self.cfg.fps as f64 * w * h * self.cfg.quality.bpp() * self.cfg.codec.efficiency()) / 8.0 / 1e6;
             avg_mb *= self.cfg.replay_seconds as f64;
             ui.label(
                 RichText::new(format!(
-                    "≈ {:.0} MB of {} for a {} s buffer at 1080p (more at higher resolutions)",
+                    "≈ {:.0} MB of {} for a {} s buffer at {}×{} in a busy game (much less on calm scenes)",
                     avg_mb,
                     if self.cfg.replay_in_ram { "RAM" } else { "disk" },
-                    self.cfg.replay_seconds
+                    self.cfg.replay_seconds,
+                    w,
+                    h
                 ))
                 .font(font(12.0))
                 .color(FAINT()),
@@ -1607,6 +1936,11 @@ impl App {
                 }
             }
         });
+
+        if self.cfg.backend == Backend::Gsr {
+            ui.add_space(12.0);
+            self.usage_card(ui);
+        }
 
         if let RecState::Failed(e) = &self.rec.state {
             ui.add_space(12.0);
@@ -1631,6 +1965,88 @@ impl App {
             self.rec.stop();
             self.start_buffer();
         }
+    }
+
+    /// The size clips come out at: the captured monitor (or the largest one,
+    /// for portal capture), shrunk to fit the resolution cap.
+    fn record_size(&self) -> (f64, f64) {
+        let parse = |v: &str| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.trim().parse::<f64>().ok()?, h.trim().parse::<f64>().ok()?))
+        };
+        let monitors: Vec<(f64, f64)> = self.gsr.capture_options.iter().filter_map(|(_, v)| parse(v)).collect();
+        let (mut w, mut h) = self
+            .gsr
+            .capture_options
+            .iter()
+            .find(|(k, _)| *k == self.cfg.gsr_capture)
+            .and_then(|(_, v)| parse(v))
+            .or_else(|| monitors.iter().copied().max_by(|a, b| (a.0 * a.1).total_cmp(&(b.0 * b.1))))
+            .unwrap_or((1920.0, 1080.0));
+        if let Some((mw, mh)) = self.cfg.max_res.gsr().and_then(parse) {
+            let k = (mw / w).min(mh / h).min(1.0);
+            (w, h) = ((w * k).round(), (h * k).round());
+        }
+        (w, h)
+    }
+
+    fn usage_card(&mut self, ui: &mut egui::Ui) {
+        let gpu = self.gsr.gpu.clone();
+        let u = self.meter.tick(ui.ctx(), self.rec.pid(), gpu.as_ref());
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Resource usage");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Graphics card").color(DIM()));
+                let label = gpu.as_ref().map_or("Not detected", |g| g.family.label());
+                theme::pill(ui, label, BG0(), BLUE());
+            });
+            ui.add_space(6.0);
+            let stat = |ui: &mut egui::Ui, name: &str, value: String| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(name).font(font_bold(11.0)).color(DIM()));
+                    ui.label(RichText::new(value).font(font_bold(20.0)).color(WHITE()));
+                });
+                ui.add_space(22.0);
+            };
+            let or_dash = |v: Option<String>| v.unwrap_or_else(|| "–".into());
+            ui.horizontal(|ui| {
+                stat(ui, "RECORDER CPU", or_dash(u.rec_cpu.map(|c| format!("{c:.1}%"))));
+                stat(ui, "RECORDER RAM", or_dash(u.rec_ram_mb.map(|m| format!("{m} MB"))));
+                stat(ui, "MIMICLIP RAM", or_dash(u.app_ram_mb.map(|m| format!("{m} MB"))));
+                stat(ui, "GPU (WHOLE CARD)", or_dash(u.gpu_busy.map(|g| format!("{g}%"))));
+                if let Some(e) = u.enc_busy {
+                    stat(ui, "VIDEO ENCODER", format!("{e}%"));
+                }
+            });
+            ui.add_space(4.0);
+            let running = self.rec.is_running();
+            let note = if running {
+                "CPU is a percentage of one core. The GPU figure includes your game; the recorder's share is the encoder, which has its own hardware block."
+            } else {
+                "Start the replay buffer to see what the recorder uses."
+            };
+            settings::hint(ui, note);
+            if let Some(g) = &gpu {
+                let tip = match g.family {
+                    f if f.is_amd() => Some(if self.cfg.resource_saver {
+                        "Resource saver on this AMD card: frames are only encoded when the picture changes, the bitrate is capped, and the GPU may clock down between frames. If clips ever stutter right after you've watched videos, turn the saver off."
+                    } else {
+                        "Turn on the resource saver to let this AMD card clock down while recording."
+                    }),
+                    crate::gpu::Family::Pascal if self.cfg.codec == Codec::Av1 => {
+                        Some("GTX 10 cards have no AV1 encoder, so MimiClip records HEVC instead.")
+                    }
+                    f if f.is_nvidia() && crate::gpu::nvidia_driver_major().is_some_and(|v| v < 580) => Some(
+                        "Your NVIDIA driver is older than 580: while recording, the card may lower its memory clock (the \"CUDA P2 state\"), which can cost frames in games. Driver 580 or newer avoids it, or pick Encoder › Vulkan Video.",
+                    ),
+                    _ => None,
+                };
+                if let Some(t) = tip {
+                    settings::hint(ui, t);
+                }
+            }
+        });
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
@@ -1784,13 +2200,18 @@ impl App {
             );
         });
         ui.add_space(12.0);
+        self.screenshot_settings(ui);
+        ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_title(ui, "Command line");
             ui.label(RichText::new("Bind these to any key in your desktop or window manager, or use them in scripts:").color(DIM()));
-            for (cmd, what) in
-                [("mimiclip save", "save a clip"), ("mimiclip toggle", "start / stop the buffer"), ("mimiclip show", "bring the window up")]
-            {
+            for (cmd, what) in [
+                ("mimiclip save", "save a clip"),
+                ("mimiclip screenshot", "take a screenshot"),
+                ("mimiclip toggle", "start / stop the buffer"),
+                ("mimiclip show", "bring the window up"),
+            ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(cmd).font(mono(13.0)).color(PINK()));
                     ui.label(RichText::new(what).color(DIM()));

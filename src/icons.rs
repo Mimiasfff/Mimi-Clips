@@ -15,6 +15,7 @@ pub enum Icon {
     Muted,
     Refresh,
     Share,
+    Picture,
 }
 
 pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
@@ -94,6 +95,17 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.line_segment([c + Vec2::new(0.0, s * 0.4), tip], st);
             p.line_segment([tip + Vec2::new(-s * 0.42, s * 0.42), tip], st);
             p.line_segment([tip + Vec2::new(s * 0.42, s * 0.42), tip], st);
+        }
+        Icon::Picture => {
+            // A framed landscape: two hills and a sun.
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.9, s * 1.5));
+            p.rect_stroke(r, CornerRadius::same(2), st, eframe::egui::StrokeKind::Middle);
+            p.circle_filled(r.left_top() + Vec2::new(s * 0.55, s * 0.5), s * 0.2, col);
+            let base = r.bottom() - w * 0.5;
+            p.line_segment([Pos2::new(r.left() + w, base - s * 0.1), Pos2::new(r.left() + s * 0.65, r.center().y - s * 0.05)], st);
+            p.line_segment([Pos2::new(r.left() + s * 0.65, r.center().y - s * 0.05), Pos2::new(r.left() + s * 1.05, base - s * 0.35)], st);
+            p.line_segment([Pos2::new(r.left() + s * 0.95, base - s * 0.25), Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25)], st);
+            p.line_segment([Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25), Pos2::new(r.right() - w, base - s * 0.15)], st);
         }
         Icon::Refresh => {
             let r = s * 0.7;

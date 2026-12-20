@@ -11,6 +11,66 @@ pub enum Backend {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotFormat {
+    Png,
+    Jpg,
+}
+
+impl ShotFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            ShotFormat::Png => "png",
+            ShotFormat::Jpg => "jpg",
+        }
+    }
+}
+
+/// A game you added yourself, recognised by its program file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomGame {
+    pub name: String,
+    /// The game's executable (a Linux program or a Windows `.exe`).
+    pub path: PathBuf,
+}
+
+impl CustomGame {
+    /// The file name processes are matched against, lowercase.
+    pub fn file_name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+    }
+}
+
+/// Largest size clips are recorded at (scaled on the GPU before encoding).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaxRes {
+    Native,
+    P1440,
+    P1080,
+    P720,
+}
+
+impl MaxRes {
+    pub const ALL: [MaxRes; 4] = [MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P720];
+    pub fn label(self) -> &'static str {
+        match self {
+            MaxRes::Native => "Native",
+            MaxRes::P1440 => "1440p",
+            MaxRes::P1080 => "1080p",
+            MaxRes::P720 => "720p",
+        }
+    }
+    /// The `-s` box for gpu-screen-recorder (a limit; aspect is kept).
+    pub fn gsr(self) -> Option<&'static str> {
+        match self {
+            MaxRes::Native => None,
+            MaxRes::P1440 => Some("2560x1440"),
+            MaxRes::P1080 => Some("1920x1080"),
+            MaxRes::P720 => Some("1280x720"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GsrEncoder {
     /// gsr picks: NVENC on NVIDIA, VA-API on AMD / Intel.
     Gpu,
@@ -149,6 +209,18 @@ pub struct Config {
     pub gsr_encoder: GsrEncoder,
     pub show_cursor: bool,
     pub replay_in_ram: bool,
+    /// Pick the lightest recorder settings for this GPU (see recorder::gsr_tuning).
+    pub resource_saver: bool,
+    pub max_res: MaxRes,
+    /// Games you added (Settings › Games), detected before anything else.
+    pub custom_games: Vec<CustomGame>,
+    /// Your own folders for sorting clips (a clip can be in several).
+    pub folders: Vec<String>,
+    // --- Screenshots (F7)
+    pub screenshot_format: ShotFormat,
+    /// A monitor name (DP-1 …), or "auto": the one being recorded, else the first.
+    pub screenshot_monitor: String,
+    pub screenshot_clipboard: bool,
     /// ffmpeg backend: encoder key from `encoders::Encoder::key`.
     pub ffmpeg_encoder: String,
     pub audio_tracks: Vec<AudioTrack>,
@@ -166,6 +238,10 @@ pub struct Config {
     /// When started at login, go straight to the background.
     pub start_minimized: bool,
     pub save_sound: bool,
+    /// Your own sound for saved clips (WAV, OGG, FLAC, MP3 …); None = the default.
+    pub save_sound_file: Option<PathBuf>,
+    /// 0.0 – 1.0.
+    pub save_sound_volume: f32,
     pub confirm_trash: bool,
     pub open_editor_after_save: bool,
 
@@ -263,8 +339,17 @@ impl Default for Config {
             organize_by_game: true,
             export_encoder: "auto".into(),
             welcome_seen: false,
+            resource_saver: true,
+            custom_games: Vec::new(),
+            screenshot_format: ShotFormat::Png,
+            screenshot_monitor: "auto".into(),
+            screenshot_clipboard: true,
+            folders: vec!["Highlights".into(), "Funny".into(), "Clutch".into()],
+            max_res: MaxRes::Native,
             start_minimized: true,
             save_sound: false,
+            save_sound_file: None,
+            save_sound_volume: 0.8,
             confirm_trash: true,
             open_editor_after_save: false,
             theme: "trans".into(),

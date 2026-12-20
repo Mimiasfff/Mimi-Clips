@@ -5,6 +5,8 @@ mod editor;
 mod encoders;
 mod export;
 mod game;
+mod gameicon;
+mod gpu;
 mod hotkeys;
 mod icons;
 mod library;
@@ -22,6 +24,7 @@ const HELP: &str = "MimiClip – a lightweight game clipper for Linux
 USAGE:
     mimiclip            open MimiClip (or focus the running one)
     mimiclip save       save a clip from the running replay buffer
+    mimiclip screenshot take a screenshot
     mimiclip toggle     start / stop the replay buffer
     mimiclip show       bring the window to the front
     mimiclip quit       stop recording and close MimiClip completely
@@ -51,7 +54,7 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
-        Some(cmd @ ("save" | "toggle" | "show" | "quit")) => {
+        Some(cmd @ ("save" | "toggle" | "show" | "screenshot" | "quit")) => {
             let req = if cmd == "show" { hotkeys::show_request() } else { cmd.to_string() };
             if !hotkeys::send(&req) {
                 eprintln!("MimiClip isn't running.");

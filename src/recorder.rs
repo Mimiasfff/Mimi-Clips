@@ -8,8 +8,8 @@
 //!   MPEG-TS segments into RAM and stitches the last N seconds on save. It can
 //!   use any encoder ffmpeg detected (NVENC, AMF, QSV, VA-API, Vulkan, CPU).
 
-use crate::config::{Backend, Config, GsrEncoder, TrackKind};
-use crate::encoders::{self, Encoder, RateControl};
+use crate::config::{self, Backend, Config, GsrEncoder, TrackKind};
+use crate::encoders::{self, Encoder, GsrInfo, RateControl};
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ impl Recorder {
         matches!(self.state, RecState::Running { .. })
     }
 
-    pub fn start(&mut self, cfg: &Config, encoders: &[Encoder]) {
+    pub fn start(&mut self, cfg: &Config, encoders: &[Encoder], gsr: &GsrInfo) {
         // The old recorder must be fully gone (it may hold the screen-capture
         // session or the ring folder) before a new one starts.
         self.stop_and_wait();
@@ -106,7 +106,7 @@ impl Recorder {
         self.tracks = gsr_audio(cfg).into_iter().map(|(k, _)| k).collect();
 
         let result = match cfg.backend {
-            Backend::Gsr => self.spawn_gsr(cfg),
+            Backend::Gsr => self.spawn_gsr(cfg, gsr),
             Backend::Ffmpeg => self.spawn_ffmpeg(cfg, encoders),
         };
         match result {
@@ -221,11 +221,13 @@ impl Recorder {
 
     // -- gpu-screen-recorder -------------------------------------------------
 
-    fn spawn_gsr(&mut self, cfg: &Config) -> Result<Child, String> {
-        let codec = match cfg.gsr_encoder {
-            GsrEncoder::Vulkan => format!("{}_vulkan", cfg.codec.gsr_name()),
-            _ => cfg.codec.gsr_name().to_string(),
-        };
+    /// The recorder's process id, for the usage readout.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    fn spawn_gsr(&mut self, cfg: &Config, gsr: &GsrInfo) -> Result<Child, String> {
+        let Tuning { codec, args } = gsr_tuning(cfg, gsr, config::is_wayland());
         let mut cmd = crate::process::command("gpu-screen-recorder");
         cmd.args(["-w", &cfg.gsr_capture]);
         cmd.args(["-c", "mp4"]);
@@ -237,6 +239,7 @@ impl Recorder {
         cmd.args(["-cursor", if cfg.show_cursor { "yes" } else { "no" }]);
         cmd.args(["-encoder", if cfg.gsr_encoder == GsrEncoder::Cpu { "cpu" } else { "gpu" }]);
         cmd.args(["-replay-storage", if cfg.replay_in_ram { "ram" } else { "disk" }]);
+        cmd.args(&args);
         if cfg.gsr_capture == "portal" {
             cmd.args(["-restore-portal-session", "yes"]);
             let tok = crate::config::config_dir().join("portal-session-token");
@@ -397,6 +400,63 @@ fn debug_cmd(cmd: &Command) {
 /// track holds (so the editor labels them in the same order). Chat / Music
 /// with no apps listed record nothing and are left out; a merged recording
 /// is one track labelled Game.
+/// What `gsr_tuning` picked.
+#[derive(Debug, PartialEq)]
+pub struct Tuning {
+    pub codec: String,
+    pub args: Vec<String>,
+}
+
+/// Codec and extra gpu-screen-recorder options for this GPU and settings.
+///
+/// Measured on an RX 9060 XT (RDNA 4): the encoder itself costs ~1 % of a
+/// core; what grows in games is the encoding work per frame and the replay
+/// held in RAM. With the resource saver on:
+/// * `-fm content` encodes only frames that actually changed (portal and
+///   X11 capture; monitor capture falls back to gsr's default `vfr`).
+/// * `-bm vbr` caps the bitrate, so a fast game can't balloon the replay
+///   in RAM the way constant-quality (QP) mode does, without padding still
+///   scenes like CBR would.
+/// * AMD: `-low-power yes` lets the GPU clock down between frames (gsr
+///   recommends it together with `-fm content`).
+/// * NVIDIA (GTX 10 series and newer): `-tune performance`, NVENC's fastest
+///   preset.
+///
+/// Codecs the card can't encode (AV1 before RTX 40 / RX 7000, say) fall
+/// back to HEVC, then H.264.
+pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
+    let vulkan = cfg.gsr_encoder == GsrEncoder::Vulkan;
+    let name = |c: &str| if vulkan { format!("{c}_vulkan") } else { c.to_string() };
+    let codec = [cfg.codec.gsr_name(), "hevc", "h264"].into_iter().map(name).find(|c| gsr.supports(c)).unwrap_or_else(|| name("h264"));
+
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |k: &str, v: &str| args.extend([k.to_string(), v.to_string()]);
+    match cfg.max_res.gsr() {
+        Some(s) => push("-s", s),
+        // gsr needs a size for the focused window.
+        None if cfg.gsr_capture == "focused" => {
+            let (w, h) = x11_screen_size().unwrap_or((1920, 1080));
+            push("-s", &format!("{w}x{h}"));
+        }
+        None => {}
+    }
+    if cfg.resource_saver {
+        let window = cfg.gsr_capture == "focused" || cfg.gsr_capture.chars().all(|c| c.is_ascii_digit() || c == 'x');
+        let content = cfg.gsr_capture == "portal" || (!wayland && window);
+        push("-fm", if content { "content" } else { "vfr" });
+        if cfg.gsr_encoder != GsrEncoder::Cpu {
+            // (gsr's CPU encoder only does QP.)
+            push("-bm", "vbr");
+            match gsr.gpu.as_ref().map(|g| g.family) {
+                Some(f) if f.is_amd() => push("-low-power", "yes"),
+                Some(f) if f.is_nvidia() => push("-tune", "performance"),
+                _ => {}
+            }
+        }
+    }
+    Tuning { codec, args }
+}
+
 pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     let enabled: Vec<_> = cfg.audio_tracks.iter().filter(|t| t.enabled).collect();
     let claimed: Vec<String> =
@@ -531,6 +591,54 @@ fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn info(family: crate::gpu::Family, codecs: &[&str]) -> GsrInfo {
+        GsrInfo {
+            video_codecs: codecs.iter().map(|c| c.to_string()).collect(),
+            gpu: Some(crate::gpu::Gpu { family, vendor: 0, device: 0, sysfs: PathBuf::new() }),
+            ..Default::default()
+        }
+    }
+
+    fn args(t: &Tuning) -> String {
+        t.args.join(" ")
+    }
+
+    #[test]
+    fn rdna4_portal_gets_content_sync_vbr_and_low_power() {
+        use crate::gpu::Family;
+        let cfg = Config { gsr_capture: "portal".into(), ..Config::default() };
+        let t = gsr_tuning(&cfg, &info(Family::Rdna4, &["h264", "hevc", "av1"]), true);
+        assert_eq!(t.codec, "h264");
+        assert_eq!(args(&t), "-fm content -bm vbr -low-power yes");
+
+        // Monitor capture can't sync to content; a resolution cap is passed on.
+        let cfg = Config { gsr_capture: "DP-1".into(), max_res: config::MaxRes::P1080, ..cfg };
+        assert_eq!(args(&gsr_tuning(&cfg, &info(Family::Rdna4, &["h264"]), true)), "-s 1920x1080 -fm vfr -bm vbr -low-power yes");
+    }
+
+    #[test]
+    fn nvidia_gets_performance_tune_and_codec_fallback() {
+        use crate::gpu::Family;
+        let cfg = Config { gsr_capture: "portal".into(), codec: crate::encoders::Codec::Av1, ..Config::default() };
+        // A GTX 10 card has no AV1 encoder: HEVC is the next best.
+        let t = gsr_tuning(&cfg, &info(Family::Pascal, &["h264", "hevc"]), true);
+        assert_eq!(t.codec, "hevc");
+        assert_eq!(args(&t), "-fm content -bm vbr -tune performance");
+        // An RTX 40 card keeps AV1.
+        assert_eq!(gsr_tuning(&cfg, &info(Family::Ada, &["h264", "hevc", "av1"]), true).codec, "av1");
+    }
+
+    #[test]
+    fn saver_off_and_cpu_encoding_add_nothing_gsr_cant_use() {
+        use crate::gpu::Family;
+        let off = Config { gsr_capture: "portal".into(), resource_saver: false, ..Config::default() };
+        assert!(gsr_tuning(&off, &info(Family::Rdna4, &["h264"]), true).args.is_empty());
+        let cpu = Config { gsr_capture: "portal".into(), gsr_encoder: GsrEncoder::Cpu, ..Config::default() };
+        assert_eq!(args(&gsr_tuning(&cpu, &info(Family::Rdna4, &["h264"]), true)), "-fm content");
+    }
+
     #[test]
     fn stitch_last_n_seconds() {
         let dir = std::env::temp_dir().join(format!("mimiclip-ring-test-{}", std::process::id()));

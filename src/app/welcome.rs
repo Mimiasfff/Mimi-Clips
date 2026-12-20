@@ -196,7 +196,8 @@ impl App {
         let enter = ease_out(age(w.since) / SLIDE);
         let t = if motion { (now - w.since) as f32 } else { STILL };
         if motion {
-            ctx.request_repaint();
+            // ~60 fps is plenty for these animations, even on 144 Hz+ screens.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
 
         let facts = self.welcome_facts();

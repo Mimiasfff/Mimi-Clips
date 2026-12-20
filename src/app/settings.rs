@@ -23,6 +23,7 @@ const PAGES: &[(SettingsPage, &str, &str)] = &[
     (SettingsPage::General, "General", "Startup, closing, notifications"),
     (SettingsPage::Appearance, "Appearance", "Themes, decorations, pictures"),
     (SettingsPage::Recording, "Recording", "Engine, quality, buffer"),
+    (SettingsPage::Games, "Games", "Detection, your own games"),
     (SettingsPage::Audio, "Audio", "Game, chat, mic and music tracks"),
     (SettingsPage::Hotkeys, "Hotkeys", "Save and replay shortcuts"),
     (SettingsPage::Storage, "Clips & storage", "Folder, auto-cleanup"),
@@ -68,7 +69,7 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
     r
 }
 
-fn hint(ui: &mut egui::Ui, text: &str) {
+pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(font(12.0)).color(DIM()));
 }
 
@@ -130,6 +131,7 @@ impl App {
                         SettingsPage::General => self.page_general(ui),
                         SettingsPage::Appearance => self.page_appearance(ui),
                         SettingsPage::Recording => self.page_recording(ui),
+                        SettingsPage::Games => self.page_games(ui),
                         SettingsPage::Audio => self.page_audio(ui),
                         SettingsPage::Hotkeys => self.page_hotkeys(ui),
                         SettingsPage::Storage => {
@@ -181,7 +183,45 @@ impl App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.cfg.save_sound, "Play a sound");
                 if ui.small_button("Test").clicked() {
-                    play_save_sound();
+                    play_save_sound(&self.cfg);
+                }
+            });
+            ui.add_enabled_ui(self.cfg.save_sound, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("Sound").color(DIM()));
+                    let name = self
+                        .cfg
+                        .save_sound_file
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or_else(|| "MimiClip (default)".to_string(), |n| n.to_string_lossy().into_owned());
+                    ui.label(RichText::new(name).font(font_semi(13.0)));
+                    if ui.small_button("Choose…").clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .set_title("Pick a sound for saved clips")
+                            .add_filter("Audio", &["wav", "ogg", "oga", "opus", "flac", "mp3"])
+                            .pick_file()
+                    {
+                        self.cfg.save_sound_file = Some(p);
+                        play_save_sound(&self.cfg);
+                    }
+                    if self.cfg.save_sound_file.is_some() && ui.small_button("Use default").clicked() {
+                        self.cfg.save_sound_file = None;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("Volume").color(DIM()));
+                    let r = ui.add(egui::Slider::new(&mut self.cfg.save_sound_volume, 0.0..=1.0).show_value(false));
+                    if r.drag_stopped() {
+                        play_save_sound(&self.cfg);
+                    }
+                });
+                if let Some(p) = &self.cfg.save_sound_file
+                    && !p.exists()
+                {
+                    hint(ui, "That sound file is missing, so MimiClip's own sound plays instead.");
                 }
             });
             ui.checkbox(&mut self.cfg.open_editor_after_save, "Open it in the editor");
@@ -739,17 +779,42 @@ fn pick_image() -> Option<PathBuf> {
 }
 
 /// A short "shutter" sound for saved clips, if the system has one.
-pub fn play_save_sound() {
+/// MimiClip's own "clip saved" sound (made by Mimi).
+const CLIP_SOUND: &[u8] = include_bytes!("../../assets/sounds/clip-saved.wav");
+
+/// The built-in sound as a file players can open (written to the cache once).
+fn builtin_sound() -> Option<PathBuf> {
+    let p = config::cache_dir().join("clip-saved.wav");
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() == CLIP_SOUND.len() as u64) {
+        return Some(p);
+    }
+    std::fs::create_dir_all(p.parent()?).ok()?;
+    let tmp = p.with_extension("part");
+    std::fs::write(&tmp, CLIP_SOUND).ok()?;
+    std::fs::rename(&tmp, &p).ok()?;
+    Some(p)
+}
+
+/// Play the "clip saved" sound: your own file if you picked one, else
+/// MimiClip's (or, failing that, the desktop's).
+pub fn play_save_sound(cfg: &Config) {
     const SOUNDS: [&str; 4] = [
         "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
         "/usr/share/sounds/freedesktop/stereo/screen-capture.oga",
         "/usr/share/sounds/freedesktop/stereo/complete.oga",
         "/usr/share/sounds/ocean/stereo/completion-success.oga",
     ];
-    if let Some(f) = SOUNDS.iter().find(|f| Path::new(f).exists())
-        && ["pw-play", "paplay"].iter().any(|p| crate::process::spawn_detached(std::process::Command::new(p).arg(f)))
-    {
-        return;
+    let vol = cfg.save_sound_volume.clamp(0.0, 1.0);
+    let builtin = builtin_sound();
+    let own = cfg.save_sound_file.as_deref().filter(|p| p.exists());
+    let file = own.or(builtin.as_deref()).or_else(|| SOUNDS.iter().map(Path::new).find(|f| f.exists()));
+    if let Some(f) = file {
+        use std::process::Command;
+        let pw = || crate::process::spawn_detached(Command::new("pw-play").arg(format!("--volume={vol:.2}")).arg(f));
+        let pa = || crate::process::spawn_detached(Command::new("paplay").arg(format!("--volume={}", (vol * 65536.0) as u32)).arg(f));
+        if pw() || pa() {
+            return;
+        }
     }
     crate::process::spawn_detached(std::process::Command::new("canberra-gtk-play").args(["-i", "camera-shutter"]));
 }
@@ -866,4 +931,13 @@ fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Res
         p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)], Stroke::new(2.0, BG0()));
     }
     resp.on_hover_text(t.blurb)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_built_in_clip_sound_is_a_wav() {
+        assert_eq!(&super::CLIP_SOUND[..4], b"RIFF");
+        assert_eq!(&super::CLIP_SOUND[8..12], b"WAVE");
+    }
 }
