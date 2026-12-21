@@ -80,6 +80,7 @@ impl Terminal {
         }
     }
     fn export_options(&mut self, ctx: &egui::Context) {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let Some(mut include) = self.export_options else { return };
         let mut save = false;
         let mut cancel = false;

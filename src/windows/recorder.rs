@@ -506,7 +506,10 @@ impl Recorder {
                 writers.retain(|h| !h.is_finished());
                 for request in requests.try_iter() {
                     let (count, bytes) = ring.stats();
-                    diag::detail("Clip", format!("Snapshot | {} s requested | {count} fragments buffered | {bytes} bytes", request.seconds));
+                    diag::detail(
+                        "Clip",
+                        format!("Snapshot | {} s requested | {count} fragments buffered | {bytes} bytes", request.seconds),
+                    );
                     let (snap, dir, tx, ctx, pending) =
                         (ring.snapshot(request.seconds), dir.clone(), tx.clone(), ctx.clone(), pending.clone());
                     writers.push(thread::spawn(move || {

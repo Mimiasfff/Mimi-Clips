@@ -125,7 +125,8 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<M
             format!("Unavailable or already in use: {}", conflicts.join(", "))
         };
         if result.ok {
-            crate::diagnostics::info("Hotkeys", "Registered Alt+F10 and Alt+Shift+F10");
+            let keys: Vec<&str> = result.bound.iter().map(|(_, key)| key.as_str()).collect();
+            crate::diagnostics::info("Hotkeys", format!("Registered {}", keys.join(", ")));
         } else {
             crate::diagnostics::warn("Hotkeys", &result.status);
         }

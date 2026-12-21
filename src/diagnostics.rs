@@ -150,7 +150,8 @@ fn record(level: Level, category: &'static str, message: &str) {
         return;
     }
     let line: Arc<str> =
-        format!("{}  {:5}  {:9}  {}", jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f"), level.name(), category, clean(message)).into();
+        format!("{}  {:5}  {:9}  {}", jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f"), level.name(), category, clean(message))
+            .into();
     let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     h.push(Entry { level, line: line.clone() });
     if let Some(disk) = DISK.get()

@@ -7,7 +7,7 @@ This policy is also published at <https://mimiasfff.xyz/privacy>.
 ## The short version
 
 - MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
-- Your clips, screenshots and settings stay on your computer. MimiClip never uploads them.
+- Your clips, screenshots, settings and logs stay on your computer. MimiClip never uploads them.
 - The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else. If you then click **Download and install**, it downloads that release from GitHub.
 - If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
 - The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
@@ -49,10 +49,21 @@ Everything MimiClip creates stays on your computer:
 | --- | --- | --- |
 | Clips, screenshots and exports | `~/Videos/MimiClip/` | **Videos → MimiClip** |
 | Settings | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
-| Library details, such as favourites and markers | `~/.local/share/mimiclip/` | `%APPDATA%\mimiclip` |
+| Library details, such as favourites and markers, and pictures you add to clips | `~/.local/share/mimiclip/` | `%APPDATA%\mimiclip` |
 | Thumbnails, cache and replay buffer | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
+| Logs | `~/.cache/mimiclip/logs/` | `%LOCALAPPDATA%\mimiclip\logs` |
 
 I can’t see, access or recover any of it. To delete your data, delete these folders. Uninstalling MimiClip leaves your clips and settings in place, so you can keep or remove them yourself.
+
+### Logs
+
+MimiClip keeps a log of what the app does, so problems can be tracked down. It’s written to `current.log` in the logs folder above. On each launch, and whenever it reaches 1 MB, the old log becomes `previous.log` and the one before that is deleted.
+
+- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, whether saves and exports worked, error types and, while recording, buffer size and CPU use. Encoder names can show your GPU brand.
+- **What’s left out:** captured video and audio, game titles, clip names and paths, window titles and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
+- **Exporting:** **Export log** in the log terminal saves a copy wherever you choose. On Windows you can tick **Include system specs for this export** to add your Windows version, CPU, RAM, graphics cards, driver versions and display modes to that one file. It never includes your account name, computer name, serial numbers or network address, and the box is unticked again next time.
+
+MimiClip never uploads a log. If you share one, for example in a GitHub issue, read it first.
 
 ### Update checks
 
