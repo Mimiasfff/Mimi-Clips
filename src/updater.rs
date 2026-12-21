@@ -238,8 +238,9 @@ fn run(plan: &Plan, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -
                 match prebuilt(archive, sums, version, work, set, cancel) {
                     Ok(bin) => {
                         set(Stage::Installing);
-                        install_binary(&bin, exe)?;
-                        return Ok(Finish::Restart(exe.clone()));
+                        let done = install_binary(&bin, exe);
+                        let _ = std::fs::remove_dir_all(work);
+                        return done.map(|()| Finish::Restart(exe.clone()));
                     }
                     Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
                     Err(e) => prebuilt_problem = Some(e),
@@ -254,7 +255,7 @@ fn run(plan: &Plan, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -
             })?;
             set(Stage::Installing);
             let done = install_binary(&bin, exe);
-            // The build folder is about a gigabyte; don't leave it behind.
+            // The build folder is about a gigabyte; don't leave the download or it behind.
             let _ = std::fs::remove_dir_all(work);
             done.map(|()| Finish::Restart(exe.clone()))
         }
@@ -722,6 +723,7 @@ mod tests {
     /// builds its source if it has no Linux download. Network, several
     /// minutes. Installs into a scratch copy, never over the real program.
     /// `MIMICLIP_UPDATE_TEST_DIR=<dir> cargo test --release live_update -- --ignored --nocapture`
+    /// (add `MIMICLIP_UPDATE_TEST_BETA=1` to include pre-releases)
     #[cfg(unix)]
     #[test]
     #[ignore]
@@ -731,7 +733,8 @@ mod tests {
         let exe = dir.join("bin/mimiclip");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "old").unwrap();
-        let rel = crate::updates::check(false).unwrap().expect("set MIMICLIP_PRETEND_VERSION=0.0.1 to see a release");
+        let beta = std::env::var_os("MIMICLIP_UPDATE_TEST_BETA").is_some();
+        let rel = crate::updates::check(beta).unwrap().expect("set MIMICLIP_PRETEND_VERSION=0.0.1 to see a release");
         let plan = linux_plan(&rel, &exe, true, false, find_cargo());
         println!("plan: {}", plan.summary());
         let last = Mutex::new(String::new());
