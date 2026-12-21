@@ -28,6 +28,7 @@ mod process;
 mod recorder;
 mod theme;
 mod themes;
+mod updater;
 mod updates;
 
 use eframe::egui;

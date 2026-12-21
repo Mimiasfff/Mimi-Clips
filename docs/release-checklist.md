@@ -8,7 +8,9 @@ Use a clean checkout of the proposed release commit. Record the distribution, co
 - [ ] Run the [local checks](../CONTRIBUTING.md#check-a-change) and verify the Windows and Linux workflows on the release commit.
 - [ ] Build the [Windows release assets](../WINDOWS.md#package-a-release). Verify SHA-256 hashes, the bundled source and FFmpeg notices. Test Setup, upgrade and uninstall on a clean account. Launch the extracted ZIP without FFmpeg on PATH.
 - [ ] Test Windows Graphics Capture and GDI, WASAPI routing, shortcuts and screenshots. Document which GPU families received live tests.
-- [ ] Install into an empty prefix, launch from the application menu and test the desktop actions. Uninstall and check that recordings and preferences remain.
+- [ ] Build the Linux download with `./package-linux.sh` (on the oldest distribution you want to support) and add its line to the release's **SHA256SUMS.txt** alongside the Windows lines. The in-app updater refuses files that SHA256SUMS.txt doesn't list.
+- [ ] Install into an empty prefix, launch from the application menu and test the desktop actions. Uninstall and check that recordings and preferences remain. Repeat with `./install.sh` from the unpacked Linux download.
+- [ ] Test **Settings → Updates → Download and install** from the previous release: Windows Setup, Windows portable, the Linux download and the Linux source fallback. Confirm MimiClip reopens on the new version and settings remain.
 - [ ] Review the full Git history and all bundled media for private information and redistribution permissions, including the notification sound and brand assets.
 - [ ] Check dependency advisories and document any known issues in the release notes.
 

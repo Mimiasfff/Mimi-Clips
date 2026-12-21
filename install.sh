@@ -40,15 +40,23 @@ case "$prefix" in
 esac
 
 cd "$(dirname "$0")"
-command -v cargo >/dev/null || { echo 'Install Rust and Cargo from https://rustup.rs' >&2; exit 1; }
 for tool in ffmpeg ffprobe gpu-screen-recorder; do
     command -v "$tool" >/dev/null || printf 'Warning: %s is missing. See README.md for runtime dependencies.\n' "$tool" >&2
 done
 
-target=${CARGO_TARGET_DIR:-target}
-cargo build --release --locked --target-dir "$target"
+if [ -f Cargo.toml ]; then
+    # A source checkout: build it.
+    command -v cargo >/dev/null || { echo 'Install Rust and Cargo from https://rustup.rs' >&2; exit 1; }
+    target=${CARGO_TARGET_DIR:-target}
+    cargo build --release --locked --target-dir "$target"
+    built="$target/release/mimiclip"
+else
+    # An unpacked Linux release download: the program is already built.
+    built=bin/mimiclip
+    [ -x "$built" ] || { echo 'bin/mimiclip is missing from this folder.' >&2; exit 1; }
+fi
 
-install -Dm755 "$target/release/mimiclip" "$bin"
+install -Dm755 "$built" "$bin"
 install -Dm644 assets/brand/mimi-kitty.png "$icon"
 install -d "$prefix/share/applications"
 temp=$(mktemp "$desktop.XXXXXX")

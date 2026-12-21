@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::{CardSize, UpdateChannel};
 use crate::themes::{self, THEMES, Theme};
+use crate::updater::{Finish, Plan, Stage};
 use crate::updates::{self, Release};
 
 #[derive(Default)]
@@ -9,6 +10,9 @@ pub struct SettingsUi {
     update_rx: Option<Receiver<Result<Option<Release>, String>>>,
     update_result: Option<Result<Option<Release>, String>>,
     update_auto: bool,
+    /// How this copy would install the release found, if one was.
+    update_plan: Option<crate::updater::Plan>,
+    update_job: Option<crate::updater::Job>,
     autostart_err: Option<String>,
     pending_scale: Option<f32>,
 }
@@ -575,7 +579,115 @@ impl App {
             hotkeys::notify("Update available", &msg, Some(&self.icon_path));
             self.toast(msg, PINK());
         }
+        self.settings_ui.update_plan = match &r {
+            Ok(Some(rel)) => std::env::current_exe().ok().map(|exe| crate::updater::plan(rel, &exe)),
+            _ => None,
+        };
         self.settings_ui.update_result = Some(r);
+    }
+
+    /// The "new version" part of the Updates page: download, progress, and
+    /// the restart that finishes it.
+    fn update_available(&mut self, ui: &mut egui::Ui, r: Release) {
+        let skipped = self.cfg.skipped_version.as_deref() == Some(r.version.as_str());
+        ui.label(
+            RichText::new(format!("MimiClip {} is available{}", r.version, if skipped { " (skipped)" } else { "" }))
+                .font(font_semi(14.0))
+                .color(PINK()),
+        );
+        let notes = plain_notes(&r.notes);
+        if !notes.is_empty() {
+            ui.label(RichText::new(notes).font(font(12.0)).color(DIM()));
+        }
+        ui.add_space(4.0);
+        let stage = self.settings_ui.update_job.as_ref().filter(|j| j.version == r.version).map(|j| j.stage());
+        let plan = self.settings_ui.update_plan.clone();
+        let can_install = plan.as_ref().is_some_and(|p| !matches!(p, Plan::Manual(_)));
+        let mut start = false;
+        let mut cancel = false;
+        match &stage {
+            None => {
+                ui.horizontal(|ui| {
+                    if can_install && theme::primary_button(ui, "Download and install", PINK(), true).clicked() {
+                        start = true;
+                    }
+                    if !r.url.is_empty() && theme::ghost_button(ui, "Open release page").clicked() {
+                        open_external(&r.url);
+                    }
+                    if !skipped && theme::ghost_button(ui, "Skip this version").clicked() {
+                        self.cfg.skipped_version = Some(r.version.clone());
+                    }
+                });
+                if let Some(p) = &plan {
+                    hint(ui, &p.summary());
+                }
+            }
+            Some(Stage::Downloading { done, total }) => {
+                let text = if *total > 0 {
+                    format!("Downloading… {} of {}", crate::media::human_size(*done), crate::media::human_size(*total))
+                } else {
+                    format!("Downloading… {}", crate::media::human_size(*done))
+                };
+                let frac = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).text(text).animate(*total == 0));
+                cancel = ui.button("Cancel").clicked();
+            }
+            Some(Stage::Verifying) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking the download…");
+                });
+            }
+            Some(Stage::Building(step)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(step);
+                });
+                hint(ui, "You can keep using MimiClip while it builds.");
+                cancel = ui.button("Cancel").clicked();
+            }
+            Some(Stage::Installing) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Installing…");
+                });
+            }
+            Some(Stage::Ready(f)) => {
+                let (msg, button) = match f {
+                    Finish::Restart(_) => ("installed. Restart MimiClip to start using it.", "Restart now"),
+                    Finish::Setup { .. } | Finish::Portable { .. } => {
+                        ("downloaded. MimiClip will close, install it and open again.", "Install and restart")
+                    }
+                };
+                ui.label(RichText::new(format!("MimiClip {} is {msg}", r.version)).color(GREEN()));
+                if matches!(self.rec.state, RecState::Running { .. }) {
+                    hint(ui, "Restarting ends the replay buffer. Save a clip first if you want to keep the last few minutes.");
+                }
+                if theme::primary_button(ui, button, PINK(), true).clicked() {
+                    match crate::updater::finish(f) {
+                        Ok(()) => self.quit(ui.ctx()),
+                        Err(e) => self.toast(e, RED()),
+                    }
+                }
+            }
+            Some(Stage::Failed(e)) => {
+                ui.label(RichText::new(format!("The update didn't install: {e}")).color(RED()));
+                ui.horizontal(|ui| {
+                    if can_install && theme::ghost_button(ui, "Try again").clicked() {
+                        start = true;
+                    }
+                    if !r.url.is_empty() && theme::ghost_button(ui, "Open release page").clicked() {
+                        open_external(&r.url);
+                    }
+                });
+            }
+        }
+        if cancel && let Some(j) = &self.settings_ui.update_job {
+            j.cancel();
+        }
+        if start && let Some(p) = plan {
+            self.settings_ui.update_job = Some(crate::updater::Job::start(p, r.version.clone(), ui.ctx().clone()));
+        }
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui) {
@@ -593,6 +705,10 @@ impl App {
                 );
             });
             ui.add_space(6.0);
+            let available = match &self.settings_ui.update_result {
+                Some(Ok(Some(r))) if self.settings_ui.update_rx.is_none() => Some(r.clone()),
+                _ => None,
+            };
             match (&self.settings_ui.update_rx, &self.settings_ui.update_result) {
                 (Some(_), _) => {
                     ui.horizontal(|ui| {
@@ -603,26 +719,7 @@ impl App {
                 (None, Some(Ok(None))) => {
                     ui.label(RichText::new("You're up to date.").color(GREEN()));
                 }
-                (None, Some(Ok(Some(r)))) => {
-                    let skipped = self.cfg.skipped_version.as_deref() == Some(r.version.as_str());
-                    ui.label(
-                        RichText::new(format!("MimiClip {} is available{}", r.version, if skipped { " (skipped)" } else { "" }))
-                            .font(font_semi(14.0))
-                            .color(PINK()),
-                    );
-                    if !r.notes.is_empty() {
-                        ui.label(RichText::new(r.notes.lines().take(8).collect::<Vec<_>>().join("\n")).font(font(12.0)).color(DIM()));
-                    }
-                    ui.horizontal(|ui| {
-                        if !r.url.is_empty() && theme::primary_button(ui, "Open release page", BLUE(), true).clicked() {
-                            open_external(&r.url);
-                        }
-                        if !skipped && theme::ghost_button(ui, "Skip this version").clicked() {
-                            self.cfg.skipped_version = Some(r.version.clone());
-                        }
-                    });
-                    hint(ui, "Update from the project source or download the latest release.");
-                }
+                (None, Some(Ok(Some(_)))) => {}
                 (None, Some(Err(e))) => {
                     ui.label(RichText::new(format!("Couldn't check: {e}")).color(RED()));
                 }
@@ -638,8 +735,12 @@ impl App {
                     );
                 }
             }
+            if let Some(r) = available {
+                self.update_available(ui, r);
+            }
             ui.add_space(6.0);
-            if ui.add_enabled(self.settings_ui.update_rx.is_none(), egui::Button::new("Check for updates")).clicked() {
+            let busy = self.settings_ui.update_job.as_ref().is_some_and(|j| j.busy());
+            if ui.add_enabled(self.settings_ui.update_rx.is_none() && !busy, egui::Button::new("Check for updates")).clicked() {
                 self.start_update_check(ui.ctx());
             }
         });
@@ -650,7 +751,10 @@ impl App {
                 ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Stable, "Stable");
                 ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Beta, "Beta (early builds)");
             });
-            hint(ui, "Checks contact GitHub using curl. MimiClip never installs updates automatically.");
+            hint(
+                ui,
+                "Checks contact GitHub using curl. MimiClip only downloads and installs an update when you click Download and install, and checks every download against the release's checksums first.",
+            );
         });
         card(ui, "What's new", |ui| {
             for (ver, items) in updates::CHANGELOG {
@@ -957,5 +1061,42 @@ mod tests {
     fn the_built_in_clip_sound_is_a_wav() {
         assert_eq!(&super::CLIP_SOUND[..4], b"RIFF");
         assert_eq!(&super::CLIP_SOUND[8..12], b"WAVE");
+    }
+}
+
+/// The first lines of a release's notes without Markdown marks or emoji
+/// (the app's fonts have no emoji, so they'd show as boxes).
+fn plain_notes(notes: &str) -> String {
+    let lines: Vec<String> = notes
+        .lines()
+        .map(|l| {
+            let l: String = l.chars().filter(|c| (*c as u32) < 0x2190 || ('\u{2190}'..='\u{21ff}').contains(c)).collect();
+            let l = l.trim().trim_start_matches('#').trim();
+            let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).map_or(l.to_string(), |b| format!("• {b}"));
+            l.replace("**", "").replace('`', "")
+        })
+        .collect();
+    let mut out: Vec<&str> = vec![];
+    for l in &lines {
+        // Collapse runs of blank lines.
+        if !(l.is_empty() && out.last().is_none_or(|p| p.is_empty())) {
+            out.push(l);
+        }
+        if out.len() == 8 {
+            break;
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod notes_tests {
+    #[test]
+    fn release_notes_read_as_plain_text() {
+        let md = "# \u{1f3ac} MimiClip v0.1.0 \u{2014} First Public Release\n\n\nMimiClip is **free**.\n\n## \u{2728} Features\n- Save `replays`\n";
+        assert_eq!(
+            super::plain_notes(md),
+            "MimiClip v0.1.0 \u{2014} First Public Release\n\nMimiClip is free.\n\nFeatures\n• Save replays"
+        );
     }
 }

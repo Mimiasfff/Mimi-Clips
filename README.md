@@ -31,7 +31,7 @@ Choose one download from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Cli
 > [!IMPORTANT]
 > On a fresh Windows profile, the replay buffer starts after the encoder check. It captures the main display, application audio and default microphone. Close private windows before launch. You can disable the mic in **Settings → Audio** and automatic recording in **Settings → General**.
 
-Save your replay and choose **Quit** before updating. Run the new installer or extract the portable edition into a new folder. See the [Windows guide](WINDOWS.md) for GPU settings, audio routing, uninstalling and building from source.
+To update, use **Settings → Updates → Download and install**, which installs the new version and reopens MimiClip. To update by hand, save your replay and choose **Quit**, then run the new installer or extract the portable edition into a new folder. See the [Windows guide](WINDOWS.md) for GPU settings, audio routing, uninstalling and building from source.
 
 ### Linux
 
@@ -137,7 +137,7 @@ MimiClip checks running processes locally to identify games. Screen capture can 
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
 
-**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. On Linux, to update a clean source checkout, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
+**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
 
 </details>
 

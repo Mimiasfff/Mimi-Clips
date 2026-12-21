@@ -8,7 +8,7 @@ This policy is also published at <https://mimiasfff.xyz/privacy>.
 
 - MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
 - Your clips, screenshots and settings stay on your computer. MimiClip never uploads them.
-- The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else.
+- The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else. If you then click **Download and install**, it downloads that release from GitHub.
 - If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
 - The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
 
@@ -56,9 +56,11 @@ I can’t see, access or recover any of it. To delete your data, delete these fo
 
 ### Update checks
 
-Update checks are **off by default**. If you turn on **Check for updates when MimiClip starts** in **Settings → Updates**, MimiClip checks at most once a day. It also checks when you click **Check for updates**. MimiClip never downloads or installs updates by itself; it only tells you a new version exists.
+Update checks are **off by default**. If you turn on **Check for updates when MimiClip starts** in **Settings → Updates**, MimiClip checks at most once a day. It also checks when you click **Check for updates**. MimiClip never downloads or installs an update unless you click **Download and install**.
 
 A check asks GitHub’s public API for the list of MimiClip releases. GitHub receives your IP address and a label saying the request comes from a MimiClip update check. No clips, settings, usage information or identifiers are sent. MimiClip only remembers when it last checked, in your settings file.
+
+If you click **Download and install**, MimiClip downloads the new version's files from the release on GitHub: the Windows installer or portable ZIP, or on Linux the Linux download or, if there isn't one, the release's source code. GitHub receives your IP address and a label saying the request comes from the MimiClip updater. MimiClip checks each file against the release's published checksums before installing it, keeps the download in its cache folder only until it's installed, and sends nothing about you or your clips.
 
 ### Discord status
 

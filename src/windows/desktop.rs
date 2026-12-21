@@ -100,6 +100,16 @@ pub fn reveal(path: &std::path::Path) {
 }
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Where Setup installed MimiClip for this account, if it did.
+pub fn install_location() -> Option<PathBuf> {
+    CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MimiClip")
+        .and_then(|k| k.get_string("InstallLocation"))
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
 pub fn login_enabled() -> bool {
     CURRENT_USER.open(RUN).and_then(|k| k.get_string("MimiClip")).is_ok()
 }

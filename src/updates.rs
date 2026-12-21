@@ -1,4 +1,4 @@
-const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -14,13 +14,30 @@ pub const CHANGELOG: &[(&str, &[&str])] = &[(
     ],
 )];
 
+/// A file attached to a GitHub release.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
+    /// The git tag, as written on GitHub (the source archive is named after it).
+    pub tag: String,
     pub version: String,
     pub name: String,
     pub url: String,
     pub notes: String,
     pub prerelease: bool,
+    pub assets: Vec<Asset>,
+}
+
+impl Release {
+    pub fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.name == name)
+    }
 }
 
 pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
@@ -33,7 +50,26 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
             let tag = r["tag_name"].as_str()?;
             let parsed = version(tag)?;
             let url = r["html_url"].as_str().unwrap_or_default();
+            // Only files GitHub serves from this project's own releases.
+            let download = format!("{REPOSITORY}/releases/download/");
+            let assets = r["assets"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| {
+                            let url = f["browser_download_url"].as_str().filter(|u| u.starts_with(&download))?;
+                            Some(Asset {
+                                name: f["name"].as_str()?.to_string(),
+                                url: url.to_string(),
+                                size: f["size"].as_u64().unwrap_or(0),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             Some(Release {
+                tag: tag.to_string(),
+                assets,
                 version: tag.trim_start_matches(['v', 'V']).to_string(),
                 name: r["name"].as_str().unwrap_or(tag).to_string(),
                 url: if url.starts_with(&format!("{REPOSITORY}/releases/tag/")) {
@@ -93,7 +129,12 @@ pub fn check(beta: bool) -> Result<Option<Release>, String> {
         return Err(format!("couldn't reach GitHub ({})", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let list = parse_releases(&String::from_utf8_lossy(&out.stdout))?;
-    Ok(newest(&list, beta, CURRENT))
+    Ok(newest(&list, beta, &current()))
+}
+
+/// This version, or `MIMICLIP_PRETEND_VERSION` when testing the updater.
+pub fn current() -> String {
+    std::env::var("MIMICLIP_PRETEND_VERSION").ok().filter(|v| version(v).is_some()).unwrap_or_else(|| CURRENT.to_string())
 }
 
 #[cfg(test)]
@@ -114,6 +155,19 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_this_projects_downloads() {
+        let json = format!(
+            r#"[{{"tag_name":"0.2.0","html_url":"","body":"","prerelease":false,"draft":false,"assets":[
+                {{"name":"SHA256SUMS.txt","size":211,"browser_download_url":"{REPOSITORY}/releases/download/0.2.0/SHA256SUMS.txt"}},
+                {{"name":"evil.exe","size":1,"browser_download_url":"https://example.com/evil.exe"}}
+            ]}}]"#
+        );
+        let r = &parse_releases(&json).unwrap()[0];
+        assert_eq!(r.assets.len(), 1);
+        assert_eq!(r.asset("SHA256SUMS.txt").unwrap().size, 211);
+    }
+
+    #[test]
     fn picks_newest_on_channel() {
         let json = r#"[
             {"tag_name":"v0.3.0-beta.1","name":"Beta","html_url":"u3","body":"","prerelease":true,"draft":false},
@@ -123,6 +177,7 @@ mod tests {
         ]"#;
         let list = parse_releases(json).unwrap();
         assert_eq!(list.len(), 3);
+        assert_eq!(list[0].tag, "v0.3.0-beta.1");
         assert_eq!(newest(&list, false, "0.1.0").unwrap().version, "0.2.1");
         assert_eq!(newest(&list, true, "0.1.0").unwrap().version, "0.3.0-beta.1");
         assert_eq!(newest(&list, false, "0.2.1"), None);
