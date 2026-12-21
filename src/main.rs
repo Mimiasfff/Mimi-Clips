@@ -30,6 +30,7 @@ mod process;
 mod recorder;
 mod theme;
 mod themes;
+mod uninstall;
 mod updater;
 mod updates;
 

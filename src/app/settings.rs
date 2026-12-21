@@ -7,6 +7,10 @@ use crate::updates::{self, Release};
 #[derive(Default)]
 pub struct SettingsUi {
     confirm_reset: bool,
+    confirm_uninstall: bool,
+    uninstall_clips: bool,
+    /// How this copy would be removed, worked out once.
+    uninstall_program: Option<crate::uninstall::Program>,
     update_rx: Option<Receiver<Result<Option<Release>, String>>>,
     update_result: Option<Result<Option<Release>, String>>,
     update_auto: bool,
@@ -29,6 +33,7 @@ const PAGES: &[(SettingsPage, &str, &str)] = &[
     (SettingsPage::Encoders, "Encoders", "GPU and CPU encoders found"),
     (SettingsPage::Updates, "Updates", "Version and what's new"),
     (SettingsPage::Advanced, "Advanced", "Logs, caches, reset"),
+    (SettingsPage::Uninstall, "Uninstall", "Remove MimiClip and its data"),
     (SettingsPage::About, "About", "MimiClip and credits"),
 ];
 
@@ -142,6 +147,7 @@ impl App {
                         SettingsPage::Encoders => self.page_encoders(ui),
                         SettingsPage::Updates => self.page_updates(ui),
                         SettingsPage::Advanced => self.page_advanced(ui),
+                        SettingsPage::Uninstall => self.page_uninstall(ui),
                         SettingsPage::About => self.page_about(ui),
                     }
                     ui.add_space(20.0);
@@ -894,6 +900,99 @@ impl App {
                     }
                 });
             }
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn dev_uninstall(&mut self, ctx: &egui::Context, clips: bool) {
+        self.settings_page = SettingsPage::Uninstall;
+        self.settings_ui.uninstall_clips = clips;
+        self.uninstall(ctx);
+    }
+
+    /// Starts removing MimiClip as the Uninstall page describes, then quits.
+    pub(super) fn uninstall(&mut self, ctx: &egui::Context) {
+        let program = self.settings_ui.uninstall_program.get_or_insert_with(crate::uninstall::this_program).clone();
+        let root = self.cfg.clips_dir.clone();
+        let paths: Vec<PathBuf> = self.lib.clips.iter().map(|c| c.path.clone()).collect();
+        let clips = crate::uninstall::clip_files(&paths, &root);
+        // A test profile leaves this computer's real settings alone.
+        #[cfg(windows)]
+        let real = crate::desktop::profile().is_none();
+        #[cfg(unix)]
+        let real = true;
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut registry = Vec::new();
+        if real {
+            let _ = set_launch_at_login(false, false);
+            #[cfg(windows)]
+            registry.push(format!(r"Software\Classes\AppUserModelId\{}", hotkeys::APP_ID));
+        }
+        let delete_clips = self.settings_ui.uninstall_clips.then_some(root.as_path());
+        let steps = crate::uninstall::steps(&program, &crate::uninstall::own_folders(), &clips, delete_clips, &registry);
+        log::info("App", format!("Uninstalling | {} steps | clips deleted={}", steps.len(), delete_clips.is_some()));
+        match crate::uninstall::start(&steps) {
+            Ok(()) => self.quit(ctx),
+            Err(e) => self.toast(e, RED()),
+        }
+    }
+
+    fn page_uninstall(&mut self, ui: &mut egui::Ui) {
+        let program = self.settings_ui.uninstall_program.get_or_insert_with(crate::uninstall::this_program).clone();
+        let root = self.cfg.clips_dir.clone();
+        let paths: Vec<PathBuf> = self.lib.clips.iter().map(|c| c.path.clone()).collect();
+        let clips = crate::uninstall::clip_files(&paths, &root);
+        let bytes: u64 = self.lib.clips.iter().filter(|c| clips.contains(&c.path)).map(|c| c.size).sum();
+        card(ui, "Uninstall MimiClip", |ui| {
+            hint(ui, "Removes MimiClip from this computer. MimiClip closes first, then these are removed:");
+            ui.add_space(4.0);
+            let keep = matches!(program, crate::uninstall::Program::Keep(_));
+            let item = |ui: &mut egui::Ui, text: &str, color: Color32| {
+                ui.label(RichText::new(format!("•  {text}")).color(color));
+            };
+            item(ui, &program.summary(), if keep { FAINT() } else { DIM() });
+            item(ui, "Your settings, library details such as favourites and markers, and saved pictures", DIM());
+            item(ui, "Thumbnails, logs and the replay buffer", DIM());
+            item(ui, "Starting MimiClip when you log in", DIM());
+            ui.add_space(10.0);
+
+            let label = format!("Also delete my clips, screenshots and exports ({} files, {})", clips.len(), human_size(bytes));
+            ui.checkbox(&mut self.settings_ui.uninstall_clips, RichText::new(label).font(font_semi(14.0)));
+            if self.settings_ui.uninstall_clips {
+                ui.label(
+                    RichText::new(format!(
+                        "They're deleted for good, not moved to the {}. Other files in {} stay.",
+                        if cfg!(windows) { "Recycle Bin" } else { "trash" },
+                        root.display()
+                    ))
+                    .color(RED()),
+                );
+            } else {
+                hint(ui, &format!("Your clips stay in {}.", root.display()));
+            }
+            ui.add_space(10.0);
+
+            if !self.settings_ui.confirm_uninstall {
+                if theme::primary_button(ui, "Uninstall MimiClip…", RED(), true).clicked() {
+                    self.settings_ui.confirm_uninstall = true;
+                }
+                return;
+            }
+            let warning = if self.settings_ui.uninstall_clips {
+                format!("This can't be undone. MimiClip and {} of your clips ({}) will be deleted.", clips.len(), human_size(bytes))
+            } else {
+                "This can't be undone. Your clips are kept.".to_string()
+            };
+            ui.label(RichText::new(warning).font(font_semi(14.0)).color(RED()));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if theme::primary_button(ui, "Yes, uninstall", RED(), true).clicked() {
+                    self.uninstall(ui.ctx());
+                }
+                if theme::ghost_button(ui, "Cancel").clicked() {
+                    self.settings_ui.confirm_uninstall = false;
+                }
+            });
         });
     }
 }

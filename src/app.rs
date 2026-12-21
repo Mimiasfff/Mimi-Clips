@@ -60,6 +60,7 @@ enum SettingsPage {
     Encoders,
     Updates,
     Advanced,
+    Uninstall,
     About,
 }
 
@@ -853,9 +854,19 @@ impl App {
                             Some("export") => SettingsPage::Export,
                             Some("updates") => SettingsPage::Updates,
                             Some("advanced") => SettingsPage::Advanced,
+                            Some("uninstall") => SettingsPage::Uninstall,
                             _ => SettingsPage::Recording,
                         };
                         self.dev_view = None;
+                    }
+                    // Debug builds only, for testing in a MIMICLIP_PROFILE:
+                    // what "Yes, uninstall" does. `uninstall-now:clips` also
+                    // deletes the clips.
+                    #[cfg(debug_assertions)]
+                    Some("uninstall-now") => {
+                        let clips = parts.next() == Some("clips");
+                        self.dev_view = None;
+                        self.dev_uninstall(ctx, clips);
                     }
                     _ => self.dev_view = None,
                 }

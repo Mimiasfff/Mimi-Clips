@@ -3,6 +3,7 @@ pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
+    ("0.1.3", &["Uninstall MimiClip from Settings › Uninstall, removing its settings, caches and logs, and optionally your clips"]),
     (
         "0.1.2",
         &[

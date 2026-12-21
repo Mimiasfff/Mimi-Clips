@@ -53,7 +53,7 @@ Everything MimiClip creates stays on your computer:
 | Thumbnails, cache and replay buffer | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
 | Logs | `~/.cache/mimiclip/logs/` | `%LOCALAPPDATA%\mimiclip\logs` |
 
-I can’t see, access or recover any of it. To delete your data, delete these folders. Uninstalling MimiClip leaves your clips and settings in place, so you can keep or remove them yourself.
+I can’t see, access or recover any of it. To delete your data, use **Settings → Uninstall**, which removes MimiClip and its folders and can also delete your clips, or delete these folders yourself. Uninstalling with Setup’s own uninstaller leaves your clips and settings in place.
 
 ### Logs
 
