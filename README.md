@@ -133,7 +133,7 @@ On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings 
 | Library metadata | `~/.local/share/mimiclip/library.json` |
 | Thumbnails and cache | `~/.cache/mimiclip/` |
 
-MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it.
+MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
 

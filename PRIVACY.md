@@ -1,0 +1,74 @@
+# Privacy policy
+
+_Last updated 21 December 2026_
+
+This policy is also published at <https://mimiasfff.xyz/privacy>.
+
+## The short version
+
+- MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
+- Your clips, screenshots and settings stay on your computer. MimiClip never uploads them.
+- The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else.
+- The website sets no cookies and runs no tracking scripts. Cloudflare hosts it and handles each visit like any website host does.
+
+This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip app for Linux and Windows. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
+
+## The website
+
+The website is a set of static pages. It has no sign-up, no forms and no comments, and it doesn’t ask you for any information.
+
+- **No cookies or local storage.** The site doesn’t store anything in your browser.
+- **No analytics or tracking.** There are no tracking pixels, advertising scripts or third-party analytics.
+- **No third-party content.** All scripts, styles, fonts and images come from the website itself, so loading the page doesn’t contact any other company.
+
+**Hosting.** The site is hosted by Cloudflare. As with any website, your browser sends technical information when it loads a page: your IP address, your browser and device type, the page you asked for and the time. Cloudflare uses this to deliver the site and protect it from attacks, and may keep short-lived logs under its own [privacy policy](https://www.cloudflare.com/privacypolicy/). Basic request information may be visible to me in Cloudflare’s dashboard for troubleshooting. I don’t use it to identify you, build profiles or track you across sites.
+
+**Links to GitHub.** Downloads, release notes, guides and the bug tracker are hosted on GitHub. When you follow one of those links, GitHub’s [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) applies. The website tells your browser not to send GitHub the address of the page you came from.
+
+## The MimiClip app
+
+### What it records
+
+MimiClip records your screen and the audio sources you choose, such as game audio, voice chat, your microphone and music, so you can save replays. Recording happens entirely on your computer, using GPU Screen Recorder or FFmpeg on Linux and FFmpeg on Windows.
+
+- **The replay buffer** keeps only the most recent seconds or minutes, in memory or in the app’s cache folder, and keeps overwriting them. Nothing becomes a clip until you save one. Choosing **Quit** stops recording and clears the buffer.
+- **On Wayland**, your desktop asks your permission before screen capture starts.
+- **On a new Windows profile**, replay starts after the first encoder check and captures your main display, app audio and default microphone. Review **Settings → Audio** before playing, or turn off automatic recording in **Settings → General**.
+- **Game detection** looks at the names of running programs on your computer to tell which game you’re playing, so clips can be sorted by game. This happens on your computer and is never sent anywhere.
+
+Screen recordings can capture anything on screen, including notifications, messages and other private information. Review a clip before you share it.
+
+### Where your data is stored
+
+Everything MimiClip creates stays on your computer:
+
+| What | Linux | Windows |
+| --- | --- | --- |
+| Clips, screenshots and exports | `~/Videos/MimiClip/` | **Videos → MimiClip** |
+| Settings | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
+| Library details, such as favourites and markers | `~/.local/share/mimiclip/` | `%APPDATA%\mimiclip` |
+| Thumbnails, cache and replay buffer | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
+
+I can’t see, access or recover any of it. To delete your data, delete these folders. Uninstalling MimiClip leaves your clips and settings in place, so you can keep or remove them yourself.
+
+### Update checks
+
+Update checks are **off by default**. If you turn on **Check for updates when MimiClip starts** in **Settings → Updates**, MimiClip checks at most once a day. It also checks when you click **Check for updates**. MimiClip never downloads or installs updates by itself; it only tells you a new version exists.
+
+A check asks GitHub’s public API for the list of MimiClip releases. GitHub receives your IP address and a label saying the request comes from a MimiClip update check. No clips, settings, usage information or identifiers are sent. MimiClip only remembers when it last checked, in your settings file.
+
+### Sharing clips
+
+MimiClip doesn’t upload or post anything for you. **Make a Discord copy**, copying and drag and drop all create files on your computer. Once you send a clip to Discord, a browser or anywhere else, that service’s privacy policy covers it.
+
+## Children
+
+MimiClip isn’t aimed at children and doesn’t knowingly collect information from anyone, at any age.
+
+## Changes to this policy
+
+If MimiClip or the website starts handling data differently, I’ll update this policy and the date at the top. You can see every past version in this file’s history.
+
+## Contact
+
+For privacy questions, please [open an issue on GitHub](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose). Issues are public, so don’t include personal information, clips or logs that show private details.
