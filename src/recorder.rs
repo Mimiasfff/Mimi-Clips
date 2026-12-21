@@ -225,6 +225,12 @@ impl Recorder {
         cmd.args(["-ac", "aac"]);
         cmd.args(["-cursor", if cfg.show_cursor { "yes" } else { "no" }]);
         cmd.args(["-encoder", if cfg.gsr_encoder == GsrEncoder::Cpu { "cpu" } else { "gpu" }]);
+        // Like the Windows recorder's startup fallback: if the GPU encoder
+        // won't start (driver trouble, unsupported codec), record on the CPU
+        // instead of failing.
+        if cfg.gsr_encoder != GsrEncoder::Cpu {
+            cmd.args(["-fallback-cpu-encoding", "yes"]);
+        }
         cmd.args(["-replay-storage", if cfg.replay_in_ram { "ram" } else { "disk" }]);
         cmd.args(&args);
         if cfg.gsr_capture == "portal" {
