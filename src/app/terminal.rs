@@ -6,6 +6,7 @@ use std::time::Duration;
 pub(super) struct Terminal {
     pub(super) open: bool,
     paused: bool,
+    export_options: Option<bool>,
     issues: bool,
     search: String,
     lines: Vec<Entry>,
@@ -45,6 +46,7 @@ impl App {
         ctx.show_viewport_deferred(id(), builder, move |ui, _| {
             let mut term = terminal.lock().unwrap();
             if ui.input(|i| i.viewport().close_requested()) {
+                term.export_options = None;
                 term.open = false;
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 return;
@@ -77,7 +79,46 @@ impl Terminal {
                 .collect();
         }
     }
-    fn export(&mut self) {
+    fn export_options(&mut self, ctx: &egui::Context) {
+        let Some(mut include) = self.export_options else { return };
+        let mut save = false;
+        let mut cancel = false;
+        let dialog = egui::Modal::new(egui::Id::unique("export-options")).show(ctx, |ui| {
+            ui.set_width(450.);
+            ui.label(RichText::new("Export log").font(font_bold(20.)).color(WHITE()));
+            ui.add_space(6.);
+            ui.label(concat!(
+                "Save recent events, including hidden and paused messages. ",
+                "The log includes recording settings, encoder activity and CPU usage."
+            ));
+            ui.add_space(12.);
+            #[cfg(windows)]
+            {
+                ui.checkbox(&mut include, RichText::new("Include system specs for this export").font(font_semi(14.)));
+                let description = concat!(
+                    "Add Windows build, CPU, RAM, graphics adapters, driver versions, ",
+                    "adapter memory and display modes where available. Read only after you choose a save location."
+                );
+                ui.label(RichText::new(description).font(font(13.)).color(DIM()));
+                ui.add_space(10.);
+            }
+            ui.label(RichText::new("Saved locally. Review the file before sharing it.").font(font_semi(13.)).color(BLUE()));
+            ui.add_space(12.);
+            ui.horizontal(|ui| {
+                save = primary_button(ui, "Save as…", BLUE(), true).clicked();
+                cancel = ghost_button(ui, "Cancel").clicked();
+            });
+        });
+        if save {
+            self.export_options = None;
+            self.export(include);
+        } else if cancel || dialog.should_close() {
+            self.export_options = None;
+        } else {
+            self.export_options = Some(include);
+        }
+    }
+    fn export(&mut self, include_specs: bool) {
         let (tx, rx) = channel();
         self.export = Some(rx);
         self.status = "Choose a location…".into();
@@ -90,7 +131,7 @@ impl Terminal {
                     path.set_extension("log");
                 }
                 let (total, lines) = log::snapshot(0).unwrap_or_default();
-                let result = log::save(&path, &lines, total).map_err(|e| e.kind());
+                let result = log::save(&path, &lines, total, include_specs).map_err(|e| e.kind());
                 match &result {
                     Ok(()) => log::info("App", format!("Exported {} log entries", lines.len())),
                     Err(e) => log::error("App", format!("Log export failed ({e:?})")),
@@ -125,7 +166,7 @@ impl Terminal {
                     .on_hover_text("Save all recent entries, including hidden and paused messages")
                     .clicked()
                 {
-                    self.export();
+                    self.export_options = Some(false);
                 }
                 if ghost_button(ui, "Log folder").on_hover_text("Current and previous log files").clicked() {
                     open_external(log::folder());
@@ -212,6 +253,7 @@ impl Terminal {
             }
             ui.label(RichText::new(&self.status).color(BLUE()).font(font_semi(12.)));
         });
+        self.export_options(ui.ctx());
         if !self.paused || self.export.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }

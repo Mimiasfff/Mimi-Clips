@@ -120,15 +120,7 @@ pub fn init() {
         flush();
         hook(panic);
     }));
-    info(
-        "App",
-        format!(
-            "MimiClip {BUILD} | {} {} | {} logical CPUs",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            std::thread::available_parallelism().map_or(1, usize::from)
-        ),
-    );
+    info("App", format!("MimiClip {BUILD} | {} {}", std::env::consts::OS, std::env::consts::ARCH));
 }
 
 pub fn flush() {
@@ -227,8 +219,25 @@ pub fn report(lines: &[Entry], total: u64) -> String {
     data
 }
 
-pub fn save(path: &Path, entries: &[Entry], total: u64) -> io::Result<()> {
-    fs::write(path, report(entries, total))
+#[cfg(windows)]
+#[path = "windows/specs.rs"]
+mod specs;
+
+fn export_report(entries: &[Entry], total: u64, include_specs: bool, collect: impl FnOnce() -> String) -> String {
+    let mut data = report(entries, total);
+    if include_specs {
+        data.push_str("\r\n[System specifications - included by user]\r\n");
+        data.push_str(&collect());
+    }
+    data
+}
+
+pub fn save(path: &Path, entries: &[Entry], total: u64, include_specs: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    let collect = specs::collect;
+    #[cfg(not(windows))]
+    let collect = String::new;
+    fs::write(path, export_report(entries, total, include_specs, collect))
 }
 
 #[cfg(test)]
@@ -245,6 +254,25 @@ mod tests {
         let data = report(h.lines.make_contiguous(), (LIMIT + 8) as u64);
         assert!(data.contains("4096 latest of 4104"));
         assert!(data.ends_with("4103\r\n"));
+    }
+    #[test]
+    fn hardware_is_only_queried_for_the_selected_export() {
+        let normal = export_report(&[], 0, false, || panic!("unexpected hardware read"));
+        let opted_in = export_report(&[], 0, true, || "Sample CPU".into());
+        assert!(opted_in.contains("Sample CPU"));
+        assert!(!normal.contains("specifications"));
+        assert_eq!(normal, export_report(&[], 0, false, || panic!("consent leaked")));
+    }
+    #[test]
+    fn specs_are_separate_from_the_log_and_not_kept_for_next_export() {
+        let lines = [Entry { level: Level::Info, line: "Recording active".into() }];
+        let sample = "Windows build 123\r\nCPU  Example\r\nGPU  Example\r\n";
+        let with_specs = export_report(&lines, 1, true, || sample.into());
+        let log_only = export_report(&lines, 1, false, || panic!("must not collect"));
+        assert_eq!(log_only, report(&lines, 1));
+        assert!(with_specs.starts_with(&log_only));
+        assert!(with_specs.ends_with(sample));
+        assert!(!log_only.contains("Example"));
     }
     #[test]
     fn private_input_is_not_echoed() {
@@ -264,8 +292,8 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(dir.path().join("previous.log")).unwrap(), "2\n");
         let path = dir.path().join("tester report.log");
-        save(&path, &[Entry { level: Level::Info, line: "GPU ready".into() }], 1).unwrap();
+        save(&path, &[Entry { level: Level::Info, line: "GPU ready".into() }], 1, false).unwrap();
         assert!(fs::read_to_string(path).unwrap().ends_with("GPU ready\r\n"));
-        assert!(save(dir.path(), &[], 0).is_err());
+        assert!(save(dir.path(), &[], 0, false).is_err());
     }
 }

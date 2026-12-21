@@ -201,24 +201,6 @@ impl App {
                 cfg.quality
             ),
         );
-        #[cfg(windows)]
-        {
-            if let Ok(key) = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
-                && let Ok(build) = key.get_string("CurrentBuildNumber")
-                && let Ok(number) = build.parse::<u32>()
-            {
-                log::info("System", format!("Windows build {number}"));
-            }
-            let mut devices = crate::desktop::gpu_names();
-            devices.sort();
-            devices.dedup();
-            for name in devices {
-                log::info("GPU", name);
-            }
-            for (idx, m) in crate::desktop::monitors().iter().enumerate() {
-                log::detail("Display", format!("Monitor {}  {} x {}", idx + 1, m.width, m.height));
-            }
-        }
         let brand = Brand {
             kitty: load_texture(&ctx, "kitty", KITTY_PNG),
             angel: load_texture(&ctx, "angel", ANGEL_JPG),

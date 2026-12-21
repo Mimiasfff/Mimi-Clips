@@ -19,10 +19,12 @@ Press **Alt+F9** for a shorter replay (15 seconds by default) or **Alt+F8** to m
 
 1. Click **Log terminal** in the sidebar to open a separate live window. It can stay open while you use the main app. Closing the terminal leaves replay running.
 2. Reproduce the problem. Use **Pause** to read the screen, search for a source such as Replay or Audio, or select **Warnings and errors only**. **Copy view** copies the matching rows.
-3. Click **Export log** and choose where to save the text file. This exports the latest 4,096 events from this session, including hidden messages and events logged while paused. Review the file before sending it. MimiClip does not upload it.
+3. Click **Export log**. Leave **Include system specs for this export** off for a standard log, or tick it to add a hardware section. Choose **Save as…** and a location. This exports the latest 4,096 events from this session, including hidden messages and events logged while paused. Review the file before sending it. MimiClip does not upload it.
 4. After a crash, use **Log folder** and look for **previous.log** before restarting again. The folder is also available under **Settings > Advanced**. MimiClip rotates current.log to previous.log on launch and when it reaches 1 MiB. Both files stay under the local cache.
 
-The log records local times, Windows build, display and GPU names, settings, encoder probes and fallback, audio routing, save and export results, and error categories. While replay runs, it samples buffer size and combined app and recorder CPU about every ten seconds. CPU is averaged over logical processors. It does not measure GPU utilization. Captured frames, audio samples, game titles, clip paths and raw FFmpeg commands are excluded. The older recorder output in Advanced is separate and may contain more private details.
+The optional report reads the Windows build, CPU model and available logical processors, usable RAM, graphics adapters, driver versions, adapter memory and display modes when available. It runs after you choose a destination. Those fields go only into that export. The checkbox resets every time. No account name, device serial, computer name or network address is requested. Device checks used for recording and encoder selection work independently of this option.
+
+The normal log records local times, capture resolution, settings, encoder probes and fallback, audio routing, save and export results, and error categories. Encoder names can indicate the GPU vendor. While replay runs, it samples buffer size and combined app and recorder CPU about every ten seconds. CPU is averaged over logical processors. It does not measure GPU utilization. Captured frames, audio samples, game titles, clip paths and raw FFmpeg commands are excluded. The older recorder output in Advanced is separate and may contain more private details.
 
 ## Recording and sound
 
