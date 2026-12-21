@@ -374,7 +374,7 @@ impl App {
             theme::section_title(ui, "Automatic detection");
             ui.label(
                 RichText::new(
-                    "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar.",
+                    if cfg!(windows) {"While recording, MimiClip checks the foreground app. It uses the Steam folder name or the executable name, and keeps the last game briefly when you switch away."} else { "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar." },
                 )
                 .color(DIM()),
             );
@@ -404,7 +404,7 @@ impl App {
             theme::section_title(ui, "Your games");
             ui.label(
                 RichText::new(
-                    "Something not detected, or detected with the wrong name? Add its program file (a Windows .exe or a Linux game) and give it a name. Your games are always checked first.",
+                    "Something not detected, or detected with the wrong name? Add its program file (the game executable) and give it a name. Your games are always checked first.",
                 )
                 .color(DIM()),
             );

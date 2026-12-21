@@ -5,7 +5,9 @@ Use a clean checkout of the proposed release commit. Record the distribution, co
 ## Build and distribution
 
 - [ ] Match the release tag to the version in Cargo.toml and confirm the in-app changelog.
-- [ ] Run the [local checks](../CONTRIBUTING.md#check-a-change) and verify the Linux workflow on the release commit.
+- [ ] Run the [local checks](../CONTRIBUTING.md#check-a-change) and verify the Windows and Linux workflows on the release commit.
+- [ ] Build the [Windows release assets](../WINDOWS.md#package-a-release). Verify SHA-256 hashes, the bundled source and FFmpeg notices. Test Setup, upgrade and uninstall on a clean account. Launch the extracted ZIP without FFmpeg on PATH.
+- [ ] Test Windows Graphics Capture and GDI, WASAPI routing, shortcuts and screenshots. Document which GPU families received live tests.
 - [ ] Install into an empty prefix, launch from the application menu and test the desktop actions. Uninstall and check that recordings and preferences remain.
 - [ ] Review the full Git history and all bundled media for private information and redistribution permissions, including the notification sound and brand assets.
 - [ ] Check dependency advisories and document any known issues in the release notes.

@@ -153,12 +153,17 @@ pub fn make_thumbnail(path: &Path, out: &Path, duration: f64) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+pub const CUT_PREROLL_MS: u64 = if cfg!(windows) { 2000 } else { 600 };
 const AV_DELAY: f64 = 0.075;
+#[cfg(unix)]
 const PULSE_BUFFER_MS: u32 = 40;
 
 pub struct Player {
     speed: f64,
-    audio: Mutex<Option<Child>>,
+    audio: Arc<Mutex<Option<Child>>>,
+    #[cfg(windows)]
+    audio_ready: Arc<AtomicBool>,
+    #[cfg(unix)]
     audio_cmd: Mutex<Option<std::process::Command>>,
     mixer: Mutex<Mixer>,
     stop: Arc<AtomicBool>,
@@ -204,6 +209,7 @@ impl Speed {
     }
 }
 
+#[cfg(unix)]
 fn preview_device() -> Option<&'static Path> {
     static DEVICE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DEVICE
@@ -290,9 +296,13 @@ impl Player {
             }
             fc.push_str("[aout]");
             cmd.args(["-filter_complex", &fc, "-map", "[aout]", "-ac", "2"]);
+            #[cfg(unix)]
             cmd.args(["-f", "pulse", "-buffer_duration", &PULSE_BUFFER_MS.to_string()]);
+            #[cfg(unix)]
             cmd.args(["-name", "MimiClip", "-stream_name", "Clip preview", "default"]);
             cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+            #[cfg(windows)]
+            cmd.args(["-ar", "48000", "-f", "f32le", "pipe:1"]).stdout(Stdio::piped());
             cmd
         });
 
@@ -304,7 +314,11 @@ impl Player {
         thread::spawn(move || {
             let size = w * h * 4;
             let mut n: u64 = 0;
+            #[cfg(windows)]
+            let gpu: Option<&Path> = None;
+            #[cfg(unix)]
             use std::os::fd::AsRawFd;
+            #[cfg(unix)]
             let gpu = if w > 640 { preview_device() } else { None };
             for device in gpu.map(Some).into_iter().chain([None]) {
                 let hardware = device.is_some();
@@ -315,6 +329,7 @@ impl Player {
                 let Ok(mut child) = cmd.spawn() else { continue };
                 let mut out = child.stdout.take().unwrap();
                 let began = std::time::Instant::now();
+                #[cfg(unix)]
                 let mut fd = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 'decode: while n < frames && !s2.load(Ordering::Relaxed) {
                     if q2.lock().unwrap().len() >= cap {
@@ -327,6 +342,16 @@ impl Player {
                         if s2.load(Ordering::Relaxed) || (hardware && n == 0 && began.elapsed().as_secs() >= 1) {
                             break 'decode;
                         }
+                        #[cfg(windows)]
+                        {
+                            // Read directly on this worker. Polling every small Windows pipe
+                            // chunk limits throughput well below the frame rate.
+                            match out.read(rest) {
+                                Ok(0) | Err(_) => break 'decode,
+                                Ok(k) => rest = &mut rest[k..],
+                            }
+                        }
+                        #[cfg(unix)]
                         match unsafe { libc::poll(&mut fd, 1, 40) } {
                             0 => continue,
                             -1 => break 'decode,
@@ -351,9 +376,35 @@ impl Player {
             }
             d2.store(true, Ordering::Relaxed);
         });
+        let audio = Arc::new(Mutex::new(None));
+        #[cfg(windows)]
+        let audio_ready = Arc::new(AtomicBool::new(audio_cmd.is_none()));
+        // Creating an FFmpeg process on Windows can take longer than a cut.
+        // Start both decoders off the UI thread. The PCM pipe provides backpressure
+        // until the video clock releases playback, including preloaded segments.
+        #[cfg(windows)]
+        if let Some(mut cmd) = audio_cmd {
+            let (slot, ready, cancelled) = (audio.clone(), audio_ready.clone(), stop.clone());
+            thread::spawn(move || {
+                if let Ok(mut child) = cmd.spawn() {
+                    let mut slot = slot.lock().unwrap();
+                    if cancelled.load(Ordering::Acquire) {
+                        drop(slot);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    } else {
+                        *slot = Some(child);
+                    }
+                }
+                ready.store(true, Ordering::Release);
+            });
+        }
         Some(Player {
             speed,
-            audio: Mutex::new(None),
+            audio,
+            #[cfg(windows)]
+            audio_ready,
+            #[cfg(unix)]
             audio_cmd: Mutex::new(audio_cmd),
             mixer: Mutex::new(Mixer { stdin: None, sent: req.volumes.clone(), last: None }),
             stop,
@@ -367,6 +418,10 @@ impl Player {
     }
 
     pub fn take_frame(&self) -> Option<(f64, RgbaFrame)> {
+        #[cfg(windows)]
+        if !self.audio_ready.load(Ordering::Acquire) {
+            return None;
+        }
         let now = std::time::Instant::now();
         let mut q = self.queue.lock().unwrap();
         let mut clock = self.clock.lock().unwrap();
@@ -377,12 +432,23 @@ impl Player {
         }
         let (t0, p0) = (*clock)?;
         let start_audio = self.audio_at.lock().unwrap().is_some_and(|t| now >= t);
+        #[cfg(unix)]
         if start_audio
             && let Some(mut cmd) = self.audio_cmd.lock().unwrap().take()
             && let Ok(mut child) = cmd.spawn()
         {
             self.mixer.lock().unwrap().stdin = child.stdin.take();
             *self.audio.lock().unwrap() = Some(child);
+        }
+        #[cfg(windows)]
+        if start_audio {
+            self.audio_at.lock().unwrap().take();
+            if let Some(child) = self.audio.lock().unwrap().as_mut() {
+                self.mixer.lock().unwrap().stdin = child.stdin.take();
+                if let Some(pcm) = child.stdout.take() {
+                    thread::spawn(move || crate::audio::play(pcm));
+                }
+            }
         }
         if now < t0 {
             return None;
@@ -429,8 +495,8 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let audio = self.audio.get_mut().unwrap().take();
+        self.stop.store(true, Ordering::Release);
+        let audio = self.audio.lock().unwrap().take();
         if let Some(mut c) = audio {
             let _ = c.kill();
             thread::spawn(move || {
@@ -642,7 +708,7 @@ mod tests {
             if p.take_frame().is_some() {
                 frames += 1;
             }
-            if t0.elapsed().as_secs_f64() > 1.0 {
+            if p.wall_time_of(0.0).is_some_and(|t| t.elapsed().as_secs_f64() > 1.0) {
                 p.set_volumes(&[0.1, 0.0]);
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -748,6 +814,16 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        // Measure decoder launch separately from the playback rate on Windows.
+        #[cfg(windows)]
+        let wall = {
+            let first = p.wall_time_of(1.0).expect("playback clock");
+            let startup = first.duration_since(t0).as_secs_f64();
+            println!("first frame after {startup:.2}s");
+            assert!(startup < 3.0, "decoder startup took {startup}s");
+            first.elapsed().as_secs_f64()
+        };
+        #[cfg(unix)]
         let wall = t0.elapsed().as_secs_f64();
         println!("{frames} frames shown, last pts {last:.2}, wall {wall:.2}s");
         assert!(p.is_finished());
@@ -822,7 +898,7 @@ mod pacing {
             if !joined
                 && next.is_none()
                 && let Some(at) = cur.wall_time_of(12.0)
-                && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(600)
+                && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(CUT_PREROLL_MS)
             {
                 let n = start(15.0, 17.0);
                 n.schedule(at);

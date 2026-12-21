@@ -122,10 +122,12 @@ pub struct App {
     ctx: egui::Context,
     discord_jobs: Vec<share::DiscordJob>,
     marks: Vec<Instant>,
+    #[cfg(unix)]
     save_req: Option<(Instant, u32)>,
+    #[cfg(unix)]
     meter: crate::gpu::Meter,
-    shot_tx: std::sync::mpsc::Sender<Result<(PathBuf, String), String>>,
-    shot_rx: Receiver<Result<(PathBuf, String), String>>,
+    shot_tx: std::sync::mpsc::Sender<screenshot::ShotResult>,
+    shot_rx: Receiver<screenshot::ShotResult>,
     games: crate::game::Watch,
     game_icons: HashMap<String, Option<TextureHandle>>,
     icon_gen: u64,
@@ -264,7 +266,9 @@ impl App {
             ctx: cc.egui_ctx.clone(),
             discord_jobs: Vec::new(),
             marks: Vec::new(),
+            #[cfg(unix)]
             save_req: None,
+            #[cfg(unix)]
             meter: Default::default(),
             games,
             shot_tx,
@@ -291,7 +295,10 @@ impl App {
 
     fn shutdown(&mut self) {
         self.rec.stop_and_wait();
+        #[cfg(windows)]
+        self.finish_saves();
         self.cfg.save();
+        #[cfg(unix)]
         let _ = std::fs::remove_file(hotkeys::socket_path());
     }
 
@@ -321,7 +328,11 @@ impl App {
             self.toast("The recording engine isn't ready yet – see Settings › Recording.", RED());
             return;
         }
+        self.marks.clear();
+        #[cfg(unix)]
         self.rec.start(&self.cfg, &self.encoders, &self.gsr);
+        #[cfg(windows)]
+        self.rec.start(&self.cfg, &self.encoders);
         if let RecState::Failed(e) = &self.rec.state {
             let e = e.clone();
             if crate::recorder::debug() {
@@ -351,8 +362,20 @@ impl App {
         if !self.has_room_for(self.save_estimate(len), "this clip") {
             return;
         }
-        if self.rec.save(secs) {
-            self.save_req = Some((Instant::now(), len));
+        #[cfg(unix)]
+        let accepted = self.rec.save(secs);
+        #[cfg(windows)]
+        let accepted = self.rec.save(crate::recorder::SaveRequest {
+            game: self.games.for_clip(),
+            tracks: self.rec.tracks.clone(),
+            seconds: len,
+            marks: self.clip_marks(Instant::now(), len),
+        });
+        if accepted {
+            #[cfg(unix)]
+            {
+                self.save_req = Some((Instant::now(), len));
+            }
             self.toast(format!("Saving the last {len} s…"), BLUE());
         }
     }
@@ -369,12 +392,16 @@ impl App {
         self.announce("Moment marked", "It shows up on the timeline when you save the clip", true);
     }
 
-    fn on_saved(&mut self, path: PathBuf) {
+    fn clip_marks(&self, asked: Instant, len: u32) -> Vec<f64> {
+        self.marks.iter().filter_map(|m| asked.checked_duration_since(*m)).map(|d| d.as_secs_f64()).filter(|d| *d <= len as f64).collect()
+    }
+
+    fn on_saved(&mut self, path: PathBuf, game: String, tracks: Vec<TrackKind>, len: u32, marks: Vec<f64>) {
         if !path.exists() {
             return;
         }
+        #[cfg(unix)]
         self.rec.mark_handled(&path);
-        let game = self.games.for_clip();
         let clean = crate::game::sanitize(&game);
         let dir = if self.cfg.organize_by_game { self.cfg.clips_dir.join(&clean) } else { self.cfg.clips_dir.clone() };
         let _ = std::fs::create_dir_all(&dir);
@@ -384,15 +411,7 @@ impl App {
         let moved = std::fs::rename(&path, &dest).is_ok() || (std::fs::copy(&path, &dest).is_ok() && std::fs::remove_file(&path).is_ok());
         let final_path = if moved { dest } else { path };
         let size = std::fs::metadata(&final_path).map_or(0, |m| m.len());
-        let (asked, len) = self.save_req.take().unwrap_or((Instant::now(), self.cfg.replay_seconds));
-        let marks: Vec<f64> = self
-            .marks
-            .iter()
-            .filter_map(|m| asked.checked_duration_since(*m))
-            .map(|d| d.as_secs_f64())
-            .filter(|d| *d <= len as f64)
-            .collect();
-        self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks: self.rec.tracks.clone(), marks, ..Default::default() });
+        self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks, marks, ..Default::default() });
         self.toast(format!("Clip saved · {game} · {}", human_size(size)), GREEN());
         self.announce("Clip saved", &format!("{game} · last {len} s · {}", human_size(size)), false);
         if self.cfg.save_sound {
@@ -489,9 +508,22 @@ impl App {
         self.poll_restart(ctx);
         self.poll_discord();
         self.refresh_disk(false);
+        self.finish_saves();
+        self.lib.poll();
+        self.poll_update_check();
+        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < 4.5);
+    }
+
+    fn finish_saves(&mut self) {
         while let Ok(ev) = self.rec.rx.try_recv() {
             match ev {
-                RecEvent::Saved(p) => self.on_saved(p),
+                #[cfg(unix)]
+                RecEvent::Saved(p) => {
+                    let (asked, len) = self.save_req.take().unwrap_or((Instant::now(), self.cfg.replay_seconds));
+                    self.on_saved(p, self.games.for_clip(), self.rec.tracks.clone(), len, self.clip_marks(asked, len));
+                }
+                #[cfg(windows)]
+                RecEvent::Saved(p, req) => self.on_saved(p, req.game, req.tracks, req.seconds, req.marks),
                 RecEvent::Error(e) => {
                     if crate::recorder::debug() {
                         eprintln!("[recorder] {e}");
@@ -500,9 +532,6 @@ impl App {
                 }
             }
         }
-        self.lib.poll();
-        self.poll_update_check();
-        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < 4.5);
     }
 
     fn thumb(&mut self, ctx: &egui::Context, clip: &Clip, budget: &mut u32) -> Option<TextureHandle> {
@@ -547,7 +576,10 @@ impl eframe::App for App {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let dnd = self.dnd.get_or_insert_with(|| DragOut::new(frame));
+        #[cfg(unix)]
         dnd.pump(ctx);
+        #[cfg(windows)]
+        dnd.pump(ctx, frame);
         if dnd.take_ended() == Some(DragEnd::Dropped) {
             self.toast("Clip dropped", GREEN());
         }
@@ -564,7 +596,7 @@ impl eframe::App for App {
             if self.cfg.notifications {
                 hotkeys::notify(
                     "MimiClip is still recording",
-                    "The replay buffer keeps running. To close it completely, right-click MimiClip in your taskbar or app menu and choose Quit MimiClip, or use Quit in the sidebar.",
+                    "The replay buffer keeps running. To close it completely, use Quit in the sidebar.",
                     Some(&self.icon_path),
                 );
             }
@@ -818,7 +850,11 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(2.0);
                 ui.label(RichText::new("MimiClip").font(font_bold(19.0)).color(WHITE()));
-                ui.label(RichText::new("game clips for linux").font(font(11.5)).color(DIM()));
+                ui.label(
+                    RichText::new(if cfg!(windows) { "game clips for windows" } else { "game clips for linux" })
+                        .font(font(11.5))
+                        .color(DIM()),
+                );
             });
         });
         ui.add_space(20.0);
@@ -903,7 +939,7 @@ impl App {
                             let pulse = (((t * 2.2).sin() + 1.0) / 2.0) as f32;
                             ui.painter().circle_filled(r.center(), 4.0 + pulse * 3.0, PINK().gamma_multiply(0.25));
                             ui.painter().circle_filled(r.center(), 4.0, PINK());
-                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         } else if running {
                             ui.painter().circle_filled(r.center(), 4.0, PINK());
                         } else {
@@ -924,7 +960,10 @@ impl App {
                             media::clock(since.elapsed().as_secs_f64())
                         ),
                         RecState::Failed(_) => "Check Settings › Recording".into(),
-                        RecState::Idle if !self.engine_ready() && self.gsr_rx.is_none() => "Engine not installed".into(),
+                        RecState::Idle if !self.engine_ready() && (self.gsr_rx.is_some() || self.enc_rx.is_some()) => {
+                            "Checking your system…".into()
+                        }
+                        RecState::Idle if !self.engine_ready() => "Check Settings › Recording".into(),
                         RecState::Idle => format!("Keeps the last {} seconds", self.cfg.replay_seconds),
                     };
                     ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
@@ -1669,6 +1708,10 @@ fn clip_card(
     action
 }
 
+/// Show a file selected in the file manager (falls back to opening its folder).
+#[cfg(windows)]
+pub use crate::desktop::{open as open_external, reveal};
+#[cfg(unix)]
 pub fn reveal(path: &Path) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
@@ -1690,6 +1733,8 @@ pub fn reveal(path: &Path) {
     });
 }
 
+/// Open a file, folder or URL with the desktop's default app.
+#[cfg(unix)]
 pub fn open_external(target: impl AsRef<std::ffi::OsStr>) {
     crate::process::spawn_detached(std::process::Command::new("xdg-open").arg(target));
 }
@@ -1783,61 +1828,89 @@ impl App {
 }
 
 impl App {
+    #[cfg(windows)]
+    fn recording_engine(&mut self, ui: &mut egui::Ui) {
+        theme::section_title(ui, "Windows screen capture");
+        ui.add_space(4.0);
+        let monitors = crate::desktop::monitors();
+        let label = |m: &crate::desktop::Monitor| format!("{}  ·  {} × {}", m.name.trim_start_matches(r"\\.\"), m.width, m.height);
+        let current = monitors.iter().find(|m| m.name == self.cfg.monitor).map_or_else(|| "Primary monitor".to_string(), label);
+        egui::ComboBox::from_id_salt("windows-monitor").width(310.0).selected_text(current).show_ui(ui, |ui| {
+            ui.selectable_value(&mut self.cfg.monitor, String::new(), "Primary monitor");
+            for m in &monitors {
+                ui.selectable_value(&mut self.cfg.monitor, m.name.clone(), label(m));
+            }
+        });
+        ui.checkbox(&mut self.cfg.compatibility_capture, "Compatibility mode (GDI)");
+        ui.label(RichText::new("Use compatibility mode if Windows Graphics Capture fails or the picture is black.").color(DIM()));
+        if let Some(active) = self.rec.active_path() {
+            ui.label(RichText::new(format!("Recording with {active}")).color(BLUE()));
+        }
+        if self.enc_rx.is_none() && self.encoders.is_empty() {
+            ui.label(RichText::new("No encoder found. Install FFmpeg with ffprobe and restart MimiClip.").color(RED()));
+        }
+    }
+
+    #[cfg(unix)]
+    fn recording_engine(&mut self, ui: &mut egui::Ui) {
+        theme::section_title(ui, "Recording engine");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.cfg.backend, Backend::Gsr, "GPU Screen Recorder");
+            ui.selectable_value(&mut self.cfg.backend, Backend::Ffmpeg, "FFmpeg (X11)");
+        });
+        match self.cfg.backend {
+            Backend::Gsr => {
+                if self.gsr_rx.is_some() {
+                    ui.label(RichText::new("Checking…").color(DIM()));
+                } else if self.gsr.installed {
+                    ui.horizontal(|ui| {
+                        theme::pill(ui, "Installed", BG0(), GREEN());
+                        ui.label(RichText::new(&self.gsr.version).font(mono(12.0)).color(DIM()));
+                    });
+                    ui.label(RichText::new("Zero-copy capture through the desktop portal (Wayland) or X11. Encodes on NVIDIA (NVENC), AMD & Intel (VA-API), Vulkan Video or the CPU, and keeps Game / Chat / Mic / Music on separate tracks.").color(DIM()));
+                } else {
+                    ui.horizontal(|ui| theme::pill(ui, "Not installed", BG0(), PINK()));
+                    ui.label(RichText::new("MimiClip records through gpu-screen-recorder. Install it, then press Re-check:").color(DIM()));
+                    for (distro, cmd) in [
+                        ("Arch / CachyOS / Manjaro", "sudo pacman -S gpu-screen-recorder"),
+                        ("Other distros", "https://git.dec05eba.com/gpu-screen-recorder/about/"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(distro).font(font_semi(12.5)));
+                            ui.label(RichText::new(cmd).font(mono(12.0)).color(BLUE()));
+                            if ui.small_button("Copy").clicked() {
+                                ui.ctx().copy_text(cmd.to_string());
+                            }
+                        });
+                    }
+                }
+                if theme::ghost_button(ui, "Re-check").clicked() {
+                    let (gtx, grx) = channel();
+                    let c = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = gtx.send(encoders::gsr_info());
+                        c.request_repaint();
+                    });
+                    self.gsr_rx = Some(grx);
+                }
+            }
+            Backend::Ffmpeg => {
+                ui.label(RichText::new("Pure FFmpeg ring buffer: writes 2-second segments to RAM and stitches the last N seconds when you save. Works on X11 only, and can use any encoder detected on this PC (NVENC, AMF, QSV, VA-API, Vulkan or CPU). Per-app Chat / Music tracks need GPU Screen Recorder.").color(DIM()));
+                if config::is_wayland() {
+                    ui.label(RichText::new("You're on Wayland, so this engine can't capture the screen here.").color(PINK()));
+                }
+            }
+        }
+    }
+
     fn page_recording(&mut self, ui: &mut egui::Ui) {
         let running = self.rec.is_running();
         let mut restart = false;
 
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Recording engine");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.cfg.backend, Backend::Gsr, "GPU Screen Recorder");
-                ui.selectable_value(&mut self.cfg.backend, Backend::Ffmpeg, "FFmpeg (X11)");
-            });
-            match self.cfg.backend {
-                Backend::Gsr => {
-                    if self.gsr_rx.is_some() {
-                        ui.label(RichText::new("Checking…").color(DIM()));
-                    } else if self.gsr.installed {
-                        ui.horizontal(|ui| {
-                            theme::pill(ui, "Installed", BG0(), GREEN());
-                            ui.label(RichText::new(&self.gsr.version).font(mono(12.0)).color(DIM()));
-                        });
-                        ui.label(RichText::new("Zero-copy capture through the desktop portal (Wayland) or X11. Encodes on NVIDIA (NVENC), AMD & Intel (VA-API), Vulkan Video or the CPU, and keeps Game / Chat / Mic / Music on separate tracks.").color(DIM()));
-                    } else {
-                        ui.horizontal(|ui| theme::pill(ui, "Not installed", BG0(), PINK()));
-                        ui.label(RichText::new("MimiClip records through gpu-screen-recorder. Install it, then press Re-check:").color(DIM()));
-                        for (distro, cmd) in [
-                            ("Arch / CachyOS / Manjaro", "sudo pacman -S gpu-screen-recorder"),
-                            ("Other distros", "https://git.dec05eba.com/gpu-screen-recorder/about/"),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(distro).font(font_semi(12.5)));
-                                ui.label(RichText::new(cmd).font(mono(12.0)).color(BLUE()));
-                                if ui.small_button("Copy").clicked() {
-                                    ui.ctx().copy_text(cmd.to_string());
-                                }
-                            });
-                        }
-                    }
-                    if theme::ghost_button(ui, "Re-check").clicked() {
-                        let (gtx, grx) = channel();
-                        let c = ui.ctx().clone();
-                        std::thread::spawn(move || {
-                            let _ = gtx.send(encoders::gsr_info());
-                            c.request_repaint();
-                        });
-                        self.gsr_rx = Some(grx);
-                    }
-                }
-                Backend::Ffmpeg => {
-                    ui.label(RichText::new("Pure FFmpeg ring buffer: writes 2-second segments to RAM and stitches the last N seconds when you save. Works on X11 only, and can use any encoder detected on this PC (NVENC, AMF, QSV, VA-API, Vulkan or CPU). Per-app Chat / Music tracks need GPU Screen Recorder.").color(DIM()));
-                    if config::is_wayland() {
-                        ui.label(RichText::new("You're on Wayland, so this engine can't capture the screen here.").color(PINK()));
-                    }
-                }
-            }
+            self.recording_engine(ui);
         });
         ui.add_space(12.0);
 
@@ -1913,7 +1986,9 @@ impl App {
                             Backend::Ffmpeg => self.encoders.iter().any(|e| e.codec == c),
                         };
                         ui.add_enabled_ui(ok, |ui| {
-                            ui.selectable_value(&mut self.cfg.codec, c, c.label());
+                            if ui.selectable_value(&mut self.cfg.codec, c, c.label()).changed() {
+                                self.cfg.ffmpeg_encoder = "auto".into();
+                            }
                         });
                     }
                 });
@@ -1926,6 +2001,26 @@ impl App {
                     }
                 });
                 ui.end_row();
+
+                #[cfg(windows)]
+                if let Some(enc) = crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec) {
+                    use encoders::Api;
+                    let preset = match enc.api {
+                        Api::Amf => Some(("AMD preset", &mut self.cfg.amf_balanced)),
+                        Api::Nvenc => Some(("NVIDIA preset", &mut self.cfg.nvenc_balanced)),
+                        Api::Qsv => Some(("Intel preset", &mut self.cfg.qsv_balanced)),
+                        _ => None,
+                    };
+                    if let Some((label, balanced)) = preset {
+                        ui.label(label);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(balanced, true, "Balanced")
+                                .on_hover_text("Reduce recording overhead at the selected bitrate.");
+                            ui.selectable_value(balanced, false, "Quality").on_hover_text("Use the export encoder preset for recording.");
+                        });
+                        ui.end_row();
+                    }
+                }
 
                 ui.label("Frame rate");
                 ui.horizontal(|ui| {
@@ -1993,6 +2088,7 @@ impl App {
             }
         });
 
+        #[cfg(unix)]
         if self.cfg.backend == Backend::Gsr {
             ui.add_space(12.0);
             self.usage_card(ui);
@@ -2023,6 +2119,14 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    fn record_size(&self) -> (f64, f64) {
+        crate::desktop::monitors()
+            .into_iter()
+            .find(|m| self.cfg.monitor.is_empty() || self.cfg.monitor == m.name)
+            .map_or((1920., 1080.), |m| (m.width as f64, m.height as f64))
+    }
+    #[cfg(unix)]
     fn record_size(&self) -> (f64, f64) {
         let parse = |v: &str| {
             let (w, h) = v.split_once('x')?;
@@ -2044,6 +2148,7 @@ impl App {
         (w, h)
     }
 
+    #[cfg(unix)]
     fn usage_card(&mut self, ui: &mut egui::Ui) {
         let gpu = self.gsr.gpu.clone();
         let u = self.meter.tick(ui.ctx(), self.rec.pid(), gpu.as_ref());
@@ -2114,7 +2219,10 @@ impl App {
                 .color(DIM()),
             );
             ui.add_space(8.0);
+            #[cfg(unix)]
             let gsr = self.cfg.backend == Backend::Gsr;
+            #[cfg(windows)]
+            ui.label(RichText::new("Use app executable names without .exe for Chat and Music. Game captures other apps. Disable both extra channels for full desktop audio.").color(DIM()));
             let n = self.cfg.audio_tracks.len();
             for i in 0..n {
                 let kind = self.cfg.audio_tracks[i].kind;
@@ -2138,6 +2246,7 @@ impl App {
                         let t = &mut self.cfg.audio_tracks[i];
                         match kind {
                             TrackKind::Chat | TrackKind::Music if t.enabled => {
+                                #[cfg(unix)]
                                 if !gsr {
                                     ui.label(RichText::new("Per-app capture needs GPU Screen Recorder.").color(PINK()).font(font(12.0)));
                                 }
@@ -2189,12 +2298,19 @@ impl App {
             theme::section_title(ui, "Apps playing audio right now");
             ui.label(RichText::new("Click an app to send it to Chat or Music.").color(DIM()));
             if theme::ghost_button(ui, "Refresh").clicked() {
-                self.app_audio =
-                    std::process::Command::new("gpu-screen-recorder").arg("--list-application-audio").output().map_or_default(|o| {
-                        String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
-                    });
+                #[cfg(windows)]
+                {
+                    self.app_audio = crate::audio::apps();
+                }
+                #[cfg(unix)]
+                {
+                    self.app_audio =
+                        std::process::Command::new("gpu-screen-recorder").arg("--list-application-audio").output().map_or_default(|o| {
+                            String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+                        });
+                }
                 if self.app_audio.is_empty() {
-                    self.app_audio = vec!["(none found – is GPU Screen Recorder installed?)".into()];
+                    self.app_audio = vec!["(no active audio sessions found)".into()];
                 }
             }
             let apps = self.app_audio.clone();
@@ -2249,8 +2365,12 @@ impl App {
             }
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Change these in your desktop's shortcut settings (KDE: System Settings › Shortcuts › MimiClip).")
-                    .color(DIM()),
+                RichText::new(if cfg!(windows) {
+                    "If a shortcut is unavailable, free it in the other app and restart MimiClip."
+                } else {
+                    "Change these in your desktop shortcut settings."
+                })
+                .color(DIM()),
             );
         });
         ui.add_space(12.0);
@@ -2277,7 +2397,7 @@ impl App {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_title(ui, "Command line");
-            ui.label(RichText::new("Bind these to any key in your desktop or window manager, or use them in scripts:").color(DIM()));
+            ui.label(RichText::new("Run these commands from the app folder or assign them to a shortcut.").color(DIM()));
             for (cmd, what) in [
                 ("mimiclip save", "save a clip"),
                 ("mimiclip save-short", "save a short clip"),
@@ -2393,7 +2513,7 @@ impl App {
                     ui.add_space(14.0);
                     ui.label(RichText::new("MimiClip").font(font_bold(26.0)));
                     ui.label(RichText::new(format!("Version {} · GPL-3.0-or-later", env!("CARGO_PKG_VERSION"))).color(DIM()));
-                    ui.label(RichText::new("A lightweight, open-source game clipper for Linux. Made by Mimi.").color(DIM()));
+                    ui.label(RichText::new("A lightweight, open-source game clipper. Made by Mimi.").color(DIM()));
                     let (r, _) = ui.allocate_exact_size(Vec2::new(80.0, 12.0), Sense::hover());
                     theme::flag_bands(ui.painter(), r, CornerRadius::same(3));
                     ui.add_space(10.0);

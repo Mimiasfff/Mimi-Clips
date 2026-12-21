@@ -1,7 +1,19 @@
 use super::*;
 use crate::config::ShotFormat;
 
+pub(super) type ShotResult = Result<(PathBuf, String, bool), String>;
+
 impl App {
+    #[cfg(windows)]
+    fn screenshot_target(&self) -> String {
+        if self.cfg.screenshot_monitor == "auto" {
+            if self.cfg.monitor.is_empty() { "screen".into() } else { self.cfg.monitor.clone() }
+        } else {
+            self.cfg.screenshot_monitor.clone()
+        }
+    }
+
+    #[cfg(unix)]
     fn screenshot_target(&self) -> String {
         let monitors: Vec<&str> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).map(|(k, _)| k.as_str()).collect();
         if monitors.contains(&self.cfg.screenshot_monitor.as_str()) {
@@ -14,6 +26,7 @@ impl App {
     }
 
     pub(super) fn take_screenshot(&mut self, ctx: &egui::Context) {
+        #[cfg(unix)]
         if !self.gsr.installed {
             self.toast("Screenshots need gpu-screen-recorder – see Settings › Recording.", RED());
             return;
@@ -27,13 +40,49 @@ impl App {
         let stamp = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H-%M-%S").to_string();
         let ext = self.cfg.screenshot_format.ext();
         let target = self.screenshot_target();
-        let clipboard = self.cfg.screenshot_clipboard && clipboard_tool().is_some();
+        let clipboard = self.cfg.screenshot_clipboard;
         let tx = self.shot_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = (|| {
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let path = crate::library::unique_path(&dir, &format!("{clean} {stamp}"), ext);
+                #[cfg(windows)]
+                let out = {
+                    let m = crate::desktop::monitors()
+                        .into_iter()
+                        .find(|m| target == "screen" || target == m.name)
+                        .ok_or("Screenshot monitor unavailable")?;
+                    crate::process::command("ffmpeg")
+                        .args([
+                            "-v",
+                            "error",
+                            "-nostdin",
+                            "-n",
+                            "-f",
+                            "gdigrab",
+                            "-draw_mouse",
+                            "0",
+                            "-offset_x",
+                            &m.x.to_string(),
+                            "-offset_y",
+                            &m.y.to_string(),
+                            "-video_size",
+                            &format!("{}x{}", m.width, m.height),
+                            "-i",
+                            "desktop",
+                            "-frames:v",
+                            "1",
+                            "-update",
+                            "1",
+                            "-q:v",
+                            "2",
+                        ])
+                        .arg(&path)
+                        .output()
+                        .map_err(|e| e.to_string())?
+                };
+                #[cfg(unix)]
                 let out = crate::process::command("gpu-screen-recorder")
                     .args(["-w", &target, "-cursor", "no", "-o"])
                     .arg(&path)
@@ -45,23 +94,21 @@ impl App {
                     let line = err.lines().rev().find(|l| l.contains("error")).unwrap_or("the capture failed");
                     return Err(line.trim().to_string());
                 }
-                if clipboard {
-                    copy_image(&path, ext);
-                }
-                Ok((path, game))
+                let copied = clipboard && copy_image(&path, ext);
+                Ok((path, game, copied))
             })();
             let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
 
-    pub(super) fn screenshot_done(&mut self, r: Result<(PathBuf, String), String>) {
+    pub(super) fn screenshot_done(&mut self, r: ShotResult) {
         match r {
-            Ok((p, game)) => {
+            Ok((p, game, copied)) => {
                 let game = if game == "Desktop" { String::new() } else { game };
                 self.lib.add_new(&p, crate::library::ClipMeta { game, ..Default::default() });
                 let size = std::fs::metadata(&p).map_or(0, |m| m.len());
-                let copied = if self.cfg.screenshot_clipboard && clipboard_tool().is_some() { " · copied" } else { "" };
+                let copied = if copied { " · copied" } else { "" };
                 self.toast(format!("Screenshot saved · {}{copied}", human_size(size)), GREEN());
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if !(self.cfg.ingame_popup
@@ -77,12 +124,15 @@ impl App {
     }
 
     pub(super) fn screenshot_settings(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        let monitors: Vec<_> = crate::desktop::monitors().into_iter().map(|m| (m.name, format!("{}×{}", m.width, m.height))).collect();
+        #[cfg(unix)]
         let monitors: Vec<(String, String)> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).cloned().collect();
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::section_title(ui, "Screenshots");
             ui.label(
-                RichText::new("Press F7 (change it above, like the other shortcuts) or run `mimiclip screenshot`. Screenshots are saved in your clips folder under Screenshots.")
+                RichText::new("Press F7 or run `mimiclip screenshot`. Screenshots are saved in your clips folder under Screenshots.")
                     .color(DIM()),
             );
             ui.add_space(6.0);
@@ -97,7 +147,10 @@ impl App {
                 ui.label("Monitor");
                 let label = |k: &str| {
                     if k == "auto" {
-                        match self.screenshot_target().as_str() { "screen" => "Automatic (main monitor)".to_string(), t => format!("Automatic ({t})") }
+                        match self.screenshot_target().as_str() {
+                            "screen" => "Automatic (main monitor)".to_string(),
+                            t => format!("Automatic ({t})"),
+                        }
                     } else {
                         monitors.iter().find(|(m, _)| m == k).map_or(k.to_string(), |(m, v)| format!("{m} ({v})"))
                     }
@@ -116,9 +169,13 @@ impl App {
                 ui.label("Clipboard");
                 ui.vertical(|ui| {
                     ui.checkbox(&mut self.cfg.screenshot_clipboard, "Copy each screenshot, ready to paste");
+                    #[cfg(unix)]
                     if self.cfg.screenshot_clipboard && clipboard_tool().is_none() {
                         let pkg = if crate::config::is_wayland() { "wl-clipboard" } else { "xclip" };
-                        super::settings::hint(ui, &format!("Install the {pkg} package to copy screenshots; until then they're only saved."));
+                        super::settings::hint(
+                            ui,
+                            &format!("Install the {pkg} package to copy screenshots; until then they're only saved."),
+                        );
                     }
                 });
                 ui.end_row();
@@ -139,15 +196,31 @@ impl App {
     }
 }
 
+#[cfg(windows)]
+fn copy_image(path: &Path, _ext: &str) -> bool {
+    let Ok(img) = image::open(path) else { return false };
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    if img.to_rgb8().write_to(&mut bmp, image::ImageFormat::Bmp).is_err() {
+        return false;
+    }
+    let Ok(_clipboard) = clipboard_win::Clipboard::new_attempts(10) else { return false };
+    clipboard_win::raw::set_bitmap(bmp.get_ref()).is_ok()
+}
+
+#[cfg(unix)]
 fn clipboard_tool() -> Option<&'static str> {
     let tool = if crate::config::is_wayland() { "wl-copy" } else { "xclip" };
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).any(|d| d.join(tool).is_file()).then_some(tool)
 }
 
-fn copy_image(path: &Path, ext: &str) {
+#[cfg(unix)]
+fn copy_image(path: &Path, ext: &str) -> bool {
+    if clipboard_tool().is_none() {
+        return false;
+    }
     let mime = if ext == "png" { "image/png" } else { "image/jpeg" };
-    let Ok(file) = std::fs::File::open(path) else { return };
+    let Ok(file) = std::fs::File::open(path) else { return false };
     let mut cmd = if clipboard_tool() == Some("wl-copy") {
         let mut c = std::process::Command::new("wl-copy");
         c.args(["--type", mime]);
@@ -159,7 +232,9 @@ fn copy_image(path: &Path, ext: &str) {
     };
     if let Ok(mut child) = cmd.stdin(file).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());
+        return true;
     }
+    false
 }
 
 pub struct Viewer {

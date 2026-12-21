@@ -74,12 +74,41 @@ pub struct Encoder {
     pub codec: Codec,
     pub api: Api,
     pub device: Option<PathBuf>,
+    /// Set only when a real test encode succeeded with the bundled older
+    /// NVENC runtime. The user-facing encoder key stays driver-independent.
+    #[cfg(windows)]
+    #[serde(default)]
+    pub compat: bool,
 }
 
 impl Encoder {
+    fn candidate(name: &str, codec: Codec, api: Api, device: Option<PathBuf>) -> Self {
+        Self {
+            name: name.to_owned(),
+            codec,
+            api,
+            device,
+            #[cfg(windows)]
+            compat: false,
+        }
+    }
+
+    pub fn command(&self) -> std::process::Command {
+        #[cfg(windows)]
+        if self.api == Api::Nvenc && self.compat {
+            return crate::process::compat_command();
+        }
+        crate::process::command("ffmpeg")
+    }
+
     pub fn label(&self) -> String {
         let dev = self.device.as_ref().and_then(|d| d.file_name()).map_or_default(|d| format!(" · {}", d.to_string_lossy()));
-        format!("{} {}{}", self.api.label(), self.codec.label(), dev)
+        let label = format!("{} {}{}", self.api.label(), self.codec.label(), dev);
+        #[cfg(windows)]
+        if self.compat {
+            return format!("{label} · compatibility");
+        }
+        label
     }
     pub fn key(&self) -> String {
         match &self.device {
@@ -164,7 +193,22 @@ fn fingerprint(listing: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     listing.hash(&mut h);
+    #[cfg(windows)]
+    {
+        // Invalidate stale results after a driver update, compatibility helper
+        // installation or a change to the hardware test.
+        "windows-video-v2".hash(&mut h);
+        crate::desktop::gpu_names().hash(&mut h);
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("System32");
+        for file in
+            [crate::process::compat_path(), system.join("nvEncodeAPI64.dll"), system.join("amfrt64.dll"), system.join("libmfxhw64.dll")]
+        {
+            std::fs::metadata(file).ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
+        }
+    }
+    #[cfg(unix)]
     render_nodes().hash(&mut h);
+    #[cfg(unix)]
     std::fs::read_to_string("/proc/driver/nvidia/version").unwrap_or_default().lines().next().hash(&mut h);
     h.finish()
 }
@@ -195,20 +239,26 @@ pub fn detect_cached() -> Vec<Encoder> {
 fn detect_with(listing: &str) -> Vec<Encoder> {
     let built: Vec<&(&str, Codec, Api)> = CANDIDATES.iter().filter(|(name, _, _)| listing.split_whitespace().any(|w| w == *name)).collect();
 
+    #[cfg(unix)]
     let nodes = render_nodes();
     let mut jobs: Vec<Encoder> = Vec::new();
     for (name, codec, api) in built {
         match api {
+            #[cfg(windows)]
+            Api::Vulkan => jobs.push(Encoder::candidate(name, *codec, *api, None)),
+            #[cfg(windows)]
+            Api::Vaapi => (),
+            #[cfg(unix)]
             Api::Vaapi | Api::Vulkan => {
                 for n in &nodes {
-                    jobs.push(Encoder { name: name.to_string(), codec: *codec, api: *api, device: Some(n.clone()) });
+                    jobs.push(Encoder::candidate(name, *codec, *api, Some(n.clone())));
                 }
             }
-            _ => jobs.push(Encoder { name: name.to_string(), codec: *codec, api: *api, device: None }),
+            _ => jobs.push(Encoder::candidate(name, *codec, *api, None)),
         }
     }
 
-    let handles: Vec<_> = jobs.into_iter().map(|e| thread::spawn(move || if test_encode(&e) { Some(e) } else { None })).collect();
+    let handles: Vec<_> = jobs.into_iter().map(|e| thread::spawn(move || probe(e, test_encode))).collect();
     let mut ok: Vec<Encoder> = handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect();
     ok.sort_by_key(|e| (e.api.rank(), e.codec as u8, e.device.clone()));
     if ok.iter().any(|e| e.name == "libsvtav1") {
@@ -217,9 +267,32 @@ fn detect_with(listing: &str) -> Vec<Encoder> {
     ok
 }
 
+#[cfg(unix)]
+fn probe(e: Encoder, test: impl Fn(&Encoder) -> bool) -> Option<Encoder> {
+    test(&e).then_some(e)
+}
+
+#[cfg(windows)]
+fn probe(e: Encoder, test: impl Fn(&Encoder) -> bool) -> Option<Encoder> {
+    let available = e.api == Api::Nvenc && crate::process::compat_path().is_file();
+    probe_windows(e, available, test)
+}
+
+#[cfg(windows)]
+fn probe_windows(mut e: Encoder, available: bool, test: impl Fn(&Encoder) -> bool) -> Option<Encoder> {
+    if test(&e) {
+        return Some(e);
+    }
+    if e.api != Api::Nvenc || !available {
+        return None;
+    }
+    e.compat = true;
+    test(&e).then_some(e)
+}
+
 fn test_encode(e: &Encoder) -> bool {
     let args = encoder_args(e, RateControl::Bitrate { kbps: 2000, two_pass_ok: false }, 30);
-    let mut cmd = crate::process::command("ffmpeg");
+    let mut cmd = e.command();
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     cmd.args(&args.global);
     cmd.args(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=0.3"]);
@@ -317,13 +390,21 @@ pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
 #[derive(Clone, Debug, Default)]
 pub struct GsrInfo {
     pub installed: bool,
+    #[cfg(unix)]
     pub version: String,
     pub video_codecs: Vec<String>,
     pub capture_options: Vec<(String, String)>,
     pub audio_devices: Vec<(String, String)>,
+    #[cfg(unix)]
     pub gpu: Option<crate::gpu::Gpu>,
 }
 
+#[cfg(windows)]
+pub fn gsr_info() -> GsrInfo {
+    GsrInfo { audio_devices: crate::audio::microphones(), ..Default::default() }
+}
+
+#[cfg(unix)]
 pub fn gsr_info() -> GsrInfo {
     let mut info = GsrInfo::default();
     let Ok(out) = crate::process::command("gpu-screen-recorder").arg("--version").output() else {
@@ -373,5 +454,45 @@ pub fn gsr_info() -> GsrInfo {
 impl GsrInfo {
     pub fn supports(&self, codec: &str) -> bool {
         self.video_codecs.is_empty() || self.video_codecs.iter().any(|c| c == codec)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn driver_compatibility_uses_a_successful_probe_not_the_gpu_name() {
+        let h264 = Encoder::candidate("h264_nvenc", Codec::H264, Api::Nvenc, None);
+        let old = probe_windows(h264.clone(), true, |e| e.compat).unwrap();
+        assert!(old.compat);
+        assert_eq!(old.key(), h264.key());
+        assert!(std::path::Path::new(old.command().get_program()).ends_with("ffmpeg-nvenc.exe"));
+        let encoded = serde_json::to_string(&old).unwrap();
+        assert_eq!(serde_json::from_str::<Encoder>(&encoded).unwrap(), old);
+        assert!(!probe_windows(h264.clone(), true, |_| true).unwrap().compat);
+        assert!(probe_windows(h264.clone(), false, |e| e.compat).is_none());
+        assert!(probe_windows(h264, true, |_| false).is_none());
+        let amd = Encoder::candidate("h264_amf", Codec::H264, Api::Amf, None);
+        assert!(probe_windows(amd, true, |e| e.compat).is_none());
+    }
+
+    #[test]
+    fn only_supported_codecs_are_offered() {
+        // Simulated probe results cover hardware without NVENC, H.264-only,
+        // H.264 + HEVC, and newer AV1-capable hardware.
+        for count in 0..=3 {
+            let supported = &Codec::ALL[..count];
+            let list: Vec<_> = CANDIDATES
+                .iter()
+                .filter(|c| c.2 == Api::Nvenc)
+                .filter_map(|&(name, codec, api)| {
+                    probe_windows(Encoder::candidate(name, codec, api, None), true, |e| supported.contains(&e.codec))
+                })
+                .collect();
+            for codec in Codec::ALL {
+                assert_eq!(best_for(&list, codec).is_some(), supported.contains(&codec));
+            }
+        }
     }
 }

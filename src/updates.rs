@@ -8,7 +8,7 @@ pub const CHANGELOG: &[(&str, &[&str])] = &[(
         "Save full or short replays and mark moments as you play",
         "Trim, split and slow down sections with a four-track audio mixer",
         "Review audio waveforms and frame drops, then export in landscape or 9:16",
-        "Make size-limited Discord copies and drag clips into other apps on Wayland",
+        "Make size-limited Discord copies and drag clips into other apps on Windows or Wayland",
         "Capture screenshots, crop and draw on a copy",
         "Low-space warnings and automatic recorder restarts",
     ],

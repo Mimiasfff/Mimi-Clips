@@ -14,7 +14,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
 pub fn supported() -> bool {
-    crate::config::is_wayland() && !UNSUPPORTED.load(Ordering::Relaxed)
+    (cfg!(windows) || crate::config::is_wayland()) && !UNSUPPORTED.load(Ordering::Relaxed)
 }
 
 pub fn show(title: &str, body: &str) -> bool {
@@ -25,11 +25,11 @@ pub fn show(title: &str, body: &str) -> bool {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
         let pixels = render(&title, &body);
-        if let Err(e) = wayland::run(pixels, generation) {
+        if let Err(e) = platform::run(pixels, generation) {
             if crate::recorder::debug() {
                 eprintln!("[overlay] {e}");
             }
-            if e.contains("layer shell") {
+            if cfg!(windows) || e.contains("layer shell") {
                 UNSUPPORTED.store(true, Ordering::Relaxed);
             }
         }
@@ -201,7 +201,12 @@ fn raster(px: &mut [[u8; 4]], w: usize, h: usize, mesh: &epaint::Mesh, tex: &egu
     }
 }
 
-mod wayland {
+#[cfg(windows)]
+#[path = "windows/overlay.rs"]
+mod platform;
+
+#[cfg(unix)]
+mod platform {
     use super::*;
     use smithay_client_toolkit::{
         compositor::{CompositorHandler, CompositorState, Region},

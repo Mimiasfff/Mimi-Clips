@@ -16,6 +16,19 @@ pub struct Health {
     restart_at: Option<Instant>,
 }
 
+#[cfg(windows)]
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut p = path;
+    while !p.is_dir() {
+        p = p.parent()?;
+    }
+    let (mut free, mut total) = (0, 0);
+    let ok = unsafe { GetDiskFreeSpaceExW(crate::desktop::wide(p).as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some((free, total))
+}
+
+#[cfg(unix)]
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let mut p = path;
@@ -73,13 +86,17 @@ impl App {
         } else if free > LOW_SPACE + 1_000_000_000 {
             self.health.warned = false;
         }
-        if !self.cfg.replay_in_ram && free < 1_000_000_000 && self.rec.is_running() {
+        #[cfg(windows)]
+        let buffer_free = if self.cfg.replay_in_ram { free } else { disk_space(&crate::config::cache_dir()).map_or(free, |(n, _)| n) };
+        #[cfg(unix)]
+        let buffer_free = free;
+        if !self.cfg.replay_in_ram && buffer_free < 1_000_000_000 && self.rec.is_running() {
             self.rec.stop();
             self.toast("Replay buffer stopped: the drive is full", RED());
             if self.cfg.notifications {
                 hotkeys::notify(
                     "Replay buffer stopped",
-                    &format!("Only {} left on the clips drive.", human_size(free)),
+                    &format!("Only {} left on the buffer drive.", human_size(buffer_free)),
                     Some(&self.icon_path),
                 );
             }
@@ -229,7 +246,7 @@ mod tests {
 
     #[test]
     fn disk_space_of_a_missing_folder_is_its_parents() {
-        let (free, total) = disk_space(Path::new("/tmp/mimiclip-does-not-exist/a/b")).unwrap();
+        let (free, total) = disk_space(&std::env::temp_dir().join("mimiclip-does-not-exist/a/b")).unwrap();
         assert!(total > 0 && free <= total);
     }
 

@@ -115,6 +115,7 @@ fn housekeeping_preserves_unrelated_folders_and_symlinks() {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(".mimiclip-1-0.partial.mp4"), b"test").unwrap();
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, share.join("fedcba9876543210")).unwrap();
     clean_temp_files(&root);
     assert!(unrelated.join(".mimiclip-1-0.partial.mp4").exists());
@@ -350,7 +351,7 @@ impl Editor {
             if self.next_player.is_none()
                 && let (Some(e), Some((na, nb, _))) = (cur_end, next)
                 && let Some(at) = p.wall_time_of(e)
-                && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(600)
+                && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(crate::media::CUT_PREROLL_MS)
             {
                 self.next_player = self.start_player(na, nb);
                 if let Some(n) = &self.next_player {

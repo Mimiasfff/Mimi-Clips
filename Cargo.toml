@@ -1,34 +1,52 @@
 [package]
 name = "mimiclip"
-description = "A lightweight, open-source game clipper for Linux"
+description = "A lightweight, open-source game clipper for Windows and Linux"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Mimiasfff/Mimi-Clips"
 readme = "README.md"
-keywords = ["linux", "gameplay", "replay", "wayland", "video"]
+keywords = ["linux", "gameplay", "replay", "windows", "video"]
 categories = ["multimedia::video", "gui"]
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ashpd = { version = "0.14.3", features = ["global_shortcuts"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
-futures-util = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
-jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-libc = "0.2.192"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 raw-window-handle = "0.6"
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
-rustix = { version = "1.1.6", features = ["fs"] }
 semver = "1.0.28"
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["rt"] }
 toml = "1.2.3"
+trash = "5.4.2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+smithay-client-toolkit = { version = "0.20", default-features = false }
+ashpd = { version = "0.14.3", features = ["global_shortcuts"] }
+futures-util = "0.3.34"
+libc = "0.2.192"
+tokio = { version = "1.54.2", features = ["rt"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-trash = "5.4.2"
-smithay-client-toolkit = { version = "0.20", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5"
+wasapi = "0.28"
+drag = "2.2"
+windows-registry = "0.6"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
 
 [profile.release]
 lto = "thin"

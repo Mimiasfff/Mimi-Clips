@@ -1,11 +1,11 @@
 <div align="center">
   <img src="assets/brand/mimi-kitty.png" width="96" alt="">
   <h1>MimiClip</h1>
-  <p><strong>Save the last minute of your game on Linux.</strong><br>
+  <p><strong>Save the last minute of your game on Windows or Linux.</strong><br>
   Press <kbd>Alt</kbd> + <kbd>F10</kbd> to keep a replay, cut it down and mix the audio before you share it.</p>
   <p><a href="#install">Install</a> · <a href="#first-clip">First clip</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose">Report a bug</a></p>
   <p><img src="docs/editor.png" alt="MimiClip editing a sunset racing clip with two timeline sections, moment markers and separate Game, Chat, Mic and Music controls"></p>
-  <p><sub>Wayland and X11 &nbsp; · &nbsp; Rust and egui &nbsp; · &nbsp; GPL-3.0-or-later</sub></p>
+  <p><sub>Windows x64 · Wayland · X11 &nbsp; · &nbsp; Rust and egui &nbsp; · &nbsp; GPL-3.0-or-later</sub></p>
 </div>
 
 ## What you can do
@@ -14,12 +14,28 @@
 | --- | --- |
 | Keep the last 10–600 seconds in a rolling buffer, in RAM by default. | Hover over a clip for a silent preview. Find it later by game, folder or favourite. |
 | Save a short replay or mark a moment without leaving the game. | Find a marked moment on the timeline, trim the ends and slow a section to ½× or ¼×. |
-| Record game audio, chat, microphone and music on separate tracks with GPU Screen Recorder. | Mute a conversation or lower the music before export. Check the waveform and red frame-drop markers. |
+| Record game audio, chat, microphone and music on separate tracks with WASAPI on Windows or GPU Screen Recorder on Linux. | Mute a conversation or lower the music before export. Check the waveform and red frame-drop markers. |
 | Take a screenshot with <kbd>F7</kbd>. | Draw in your theme colours, crop the picture and save a separate PNG. |
 
 ## Install
 
-MimiClip builds from source. Use a recent stable Rust toolchain from [rustup](https://rustup.rs/), Git, a C compiler, pkg-config and the Wayland and xkbcommon development libraries. Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots. The app calls the command-line tools directly.
+### Windows x64
+
+Choose one download from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Clips/releases). Both include FFmpeg and use the same library and settings.
+
+| Download | How to start |
+| --- | --- |
+| **MimiClip-0.1.0-Windows-x64-Setup.exe** | Run the per-user installer and open **MimiClip** from the Start menu. |
+| **MimiClip-0.1.0-Windows-x64-Portable.zip** | Extract the entire ZIP into a writable folder. Keep the helper programs beside **MimiClip.exe** and launch it there. |
+
+> [!IMPORTANT]
+> On a fresh Windows profile, the replay buffer starts after the encoder check. It captures the main display, application audio and default microphone. Close private windows before launch. You can disable the mic in **Settings → Audio** and automatic recording in **Settings → General**.
+
+Save your replay and choose **Quit** before updating. Run the new installer or extract the portable edition into a new folder. See the [Windows guide](WINDOWS.md) for GPU settings, audio routing, uninstalling and building from source.
+
+### Linux
+
+Build MimiClip from source. Use a recent stable Rust toolchain from [rustup](https://rustup.rs/), Git, a C compiler, pkg-config and the Wayland and xkbcommon development libraries. Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots. The app calls the command-line tools directly.
 
 On Arch Linux or CachyOS, install the system dependencies first.
 
@@ -40,7 +56,7 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 
 ## First clip
 
-1. Open **Settings → Recording** and choose a capture source. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
+1. Open **Settings → Recording** and choose a capture source. On Windows, start with **Auto** and **H.264**. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
 2. Look for the running replay buffer in the sidebar. Click **Start buffer** if it is off.
 3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
 4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it.
@@ -54,13 +70,13 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 
 ![MimiClip library with four racing clips, favourites, game filters and folders](docs/library.png)
 
-Use Ctrl+click to pick individual clips or Shift+click for a range. On Wayland, drag a clip into another app or use **Copy**. On X11, use **Show in folder** to share a file.
+Use Ctrl+click to pick individual clips or Shift+click for a range. On Windows or Wayland, drag a clip into another app or use **Copy**. On X11, use **Show in folder** to share a file.
 
 </details>
 
 ## Shortcuts
 
-These are the requested defaults. Your desktop decides which shortcuts it grants. Check **Settings → Hotkeys** for the actual bindings. If the GlobalShortcuts portal is unavailable, assign the commands in your desktop settings while MimiClip is running.
+Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, free any conflicts in other apps and restart MimiClip. On Linux, if the GlobalShortcuts portal is unavailable, bind the commands in your desktop settings. The commands require a running instance. In Windows PowerShell, run them from the application folder using `.\MimiClip.exe save`.
 
 | Keys | Action | Command |
 | --- | --- | --- |
@@ -77,16 +93,20 @@ By default, closing the window keeps an active recording running in the backgrou
 <details>
 <summary><strong>Recording won't start</strong></summary>
 
-Run `gpu-screen-recorder --version`, `ffmpeg -version` and `ffprobe -version` in a terminal. On Wayland, check that PipeWire and a desktop portal for your compositor are running. The alternative FFmpeg ring buffer uses X11 capture and supports desktop and microphone audio only.
+**Windows** · Check **Settings → Encoders**, then try **Settings → Recording → Compatibility mode (GDI)** and restart the buffer. For missing audio, click **Refresh** while the app is playing sound. See [Windows troubleshooting](WINDOWS.md#recording-and-sound).
 
-For an encoder list, run `mimiclip encoders`. The editor tries VA-API for large previews and falls back to software decoding. In **Settings → Encoders**, check which hardware and software encoders passed the local test.
+**Linux** · Run `gpu-screen-recorder --version`, `ffmpeg -version` and `ffprobe -version` in a terminal. On Wayland, check that PipeWire and a desktop portal for your compositor are running. The alternative FFmpeg ring buffer uses X11 capture and supports desktop and microphone audio only.
+
+For an encoder list, run `mimiclip encoders`. On Linux, the editor tries VA-API for large previews and falls back to software decoding. In **Settings → Encoders**, check which hardware and software encoders passed the local test.
 
 </details>
 
 <details>
 <summary><strong>A screenshot saves but won't paste, or a popup is missing</strong></summary>
 
-For automatic screenshot copying, install `wl-clipboard` on Wayland or `xclip` on X11. File copying and dragging from the library use Wayland and depend on the receiving app. If copying fails, the file is still in the library.
+**Windows** · Check the clipboard option and selected monitor in **Settings → Hotkeys**. Try pasting in Paint. If popups disappear in exclusive fullscreen, try borderless mode.
+
+**Linux** · For automatic screenshot copying, install `wl-clipboard` on Wayland or `xclip` on X11. File copying and dragging from the library use Wayland and depend on the receiving app. If copying fails, the file is still in the library.
 
 In-game popups need a compositor with layer-shell support. Try **Settings → General → Preview**. Desktop notifications use `notify-send`. The optional save sound uses `pw-play` or `paplay`.
 
@@ -102,7 +122,9 @@ Size presets aim for 10, 50 or 500 MB, or a custom limit. If retries cannot fit 
 <details>
 <summary><strong>Storage, privacy and updates</strong></summary>
 
-| Item | Default location |
+On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings and library metadata live in `%APPDATA%\mimiclip` and the cache in `%LOCALAPPDATA%\mimiclip`. Both platforms keep screenshots and exports under the clips folder.
+
+| Item | Linux default location |
 | --- | --- |
 | Clips | `~/Videos/MimiClip/<Game>/` |
 | Screenshots and exported copies | `Screenshots/` and `Exports/` under the clips folder |
@@ -115,13 +137,13 @@ MimiClip checks running processes locally to identify games. Screen capture can 
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
 
-**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. To update a clean source checkout, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
+**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. On Linux, to update a clean source checkout, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
 
 </details>
 
 ## Contributing
 
-See the [development and testing guide](CONTRIBUTING.md). When [reporting an issue](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose), include the desktop, session type, GPU and steps to reproduce it. Remove personal paths and private media from logs and screenshots.
+See the [development and testing guide](CONTRIBUTING.md). When [reporting an issue](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose), include your OS, capture mode, GPU and steps to reproduce it. Remove personal paths and private media from logs and screenshots.
 
 ## Credits and licensing
 

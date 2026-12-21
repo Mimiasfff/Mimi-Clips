@@ -1,0 +1,42 @@
+name: Windows checks
+
+on:
+  push:
+    branches: [main, test-branch, windows-release]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Install FFmpeg for generated-media tests
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'F9A83BE8F97B8989A223A15E4AF234ACCD0842BACF7C126AF5A3AAE759785E48') { throw 'FFmpeg archive mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'ffmpeg-9.1-full_build/bin' | Add-Content $env:GITHUB_PATH
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+      - name: Test and build the portable folder
+        shell: pwsh
+        run: |
+          $env:MIMICLIP_PROFILE = Join-Path $env:RUNNER_TEMP 'MimiClip tests'
+          ./build-windows.ps1 -Test
+          ./target/MimiClip-Windows/MimiClip.exe --version | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Version check failed.' }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq)]
 pub enum IconSrc {
     Exe(PathBuf),
+    #[cfg(unix)]
     Steam(String),
     Program(String),
 }
@@ -11,7 +12,7 @@ pub enum IconSrc {
 const SIZE: u32 = 64;
 
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("mimiclip").join("game-icons")
+    crate::config::cache_dir().join("game-icons")
 }
 
 pub fn path_for(game: &str) -> PathBuf {
@@ -25,6 +26,7 @@ pub fn ensure(game: &str, src: &IconSrc) -> bool {
     }
     let img = match src {
         IconSrc::Exe(p) => fs::read(p).ok().and_then(|b| exe_icon(&b)),
+        #[cfg(unix)]
         IconSrc::Steam(id) => steam_icon(id),
         IconSrc::Program(exe) => program_icon(exe),
     };
@@ -157,6 +159,7 @@ fn load(p: &Path) -> Option<image::DynamicImage> {
     image::open(p).ok()
 }
 
+#[cfg(unix)]
 fn steam_icon(appid: &str) -> Option<image::DynamicImage> {
     let home = dirs::home_dir()?;
     for size in ["256x256", "128x128", "96x96", "64x64", "48x48", "32x32"] {

@@ -1,6 +1,9 @@
 use crate::config::CustomGame;
 use crate::gameicon::IconSrc;
-use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
+use std::collections::HashMap;
+use std::collections::HashSet;
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +49,7 @@ const IGNORE_EXE: &[&str] = &[
     "iexplore.exe",
 ];
 
+#[cfg(unix)]
 const JUNK_WORDS: &[&str] = &["update", "launcher", "helper", "crash", "install", "setup", "service", "redist", "webview", "overlay"];
 
 const NOT_GAMES: &[&str] = &[
@@ -137,6 +141,7 @@ const NOT_GAMES: &[&str] = &[
     "itch",
 ];
 
+#[cfg(unix)]
 #[derive(Clone, Debug, Default)]
 struct Proc {
     pid: u32,
@@ -146,6 +151,7 @@ struct Proc {
     gpu_ns: Option<u64>,
 }
 
+#[cfg(unix)]
 fn own_pids() -> Vec<u32> {
     let uid = unsafe { libc::getuid() };
     let Ok(rd) = fs::read_dir("/proc") else { return Vec::new() };
@@ -158,6 +164,7 @@ fn own_pids() -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn gpu_ns(pid: u32) -> Option<u64> {
     let dir = format!("/proc/{pid}/fd");
     let mut clients: HashMap<String, u64> = HashMap::new();
@@ -183,6 +190,7 @@ fn gpu_ns(pid: u32) -> Option<u64> {
     if clients.is_empty() { None } else { Some(clients.values().sum()) }
 }
 
+#[cfg(unix)]
 fn read_proc(pid: u32, with_gpu: bool) -> Option<Proc> {
     let base = format!("/proc/{pid}");
     let cmd = fs::read(format!("{base}/cmdline")).ok()?;
@@ -202,10 +210,12 @@ fn read_proc(pid: u32, with_gpu: bool) -> Option<Proc> {
     Some(Proc { pid, args, exe, rss, gpu_ns: if with_gpu { gpu_ns(pid) } else { None } })
 }
 
+#[cfg(unix)]
 fn snapshot(gpu_for: impl Fn(u32) -> bool) -> Vec<Proc> {
     own_pids().into_iter().filter_map(|p| read_proc(p, gpu_for(p))).collect()
 }
 
+#[cfg(unix)]
 fn environ(pid: u32) -> Vec<(String, String)> {
     fs::read(format!("/proc/{pid}/environ"))
         .map(|b| {
@@ -219,6 +229,7 @@ fn environ(pid: u32) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 fn steam_roots() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut roots: Vec<PathBuf> = [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
@@ -241,6 +252,7 @@ fn steam_roots() -> Vec<PathBuf> {
     roots
 }
 
+#[cfg(unix)]
 fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
     if appid.is_empty() || appid == "0" || !appid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -251,6 +263,7 @@ fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
     })
 }
 
+#[cfg(unix)]
 fn acf_name(acf: &str) -> Option<String> {
     let l = acf.lines().map(str::trim).find(|l| l.starts_with("\"name\""))?;
     let name = l.rsplit('"').nth(1)?.trim();
@@ -267,6 +280,7 @@ fn found(name: impl Into<String>, icon: Option<IconSrc>) -> Option<Found> {
     Some(Found { name: name.into(), icon })
 }
 
+#[cfg(unix)]
 fn wine_path(p: &Proc, arg: &str) -> Option<PathBuf> {
     let unix = arg.replace('\\', "/");
     let candidates = || -> Vec<PathBuf> {
@@ -297,6 +311,7 @@ fn wine_path(p: &Proc, arg: &str) -> Option<PathBuf> {
     candidates().into_iter().find(|c| c.is_file())
 }
 
+#[cfg(unix)]
 fn custom_match(procs: &[Proc], custom: &[CustomGame]) -> Option<Found> {
     for c in custom {
         let want = c.file_name();
@@ -314,10 +329,12 @@ fn custom_match(procs: &[Proc], custom: &[CustomGame]) -> Option<Found> {
     None
 }
 
+#[cfg(unix)]
 fn is_tool_folder(game: &str) -> bool {
     game.is_empty() || game.starts_with("Proton") || game.starts_with("SteamLinuxRuntime") || game.starts_with("Steamworks")
 }
 
+#[cfg(unix)]
 fn wine_exe(p: &Proc) -> Option<String> {
     let a = p.args.iter().find(|a| a.to_lowercase().ends_with(".exe"))?;
     let lower = a.to_lowercase().replace('\\', "/");
@@ -327,10 +344,12 @@ fn wine_exe(p: &Proc) -> Option<String> {
     (!junk).then(|| file[..file.len() - 4].to_string())
 }
 
+#[cfg(unix)]
 fn not_a_game(exe: &str) -> bool {
     NOT_GAMES.iter().any(|n| exe.starts_with(n)) || exe.ends_with(".exe") || exe.starts_with("wine") || exe.contains("preloader")
 }
 
+#[cfg(unix)]
 fn native_name(p: &Proc) -> String {
     let joined = p.args.join(" ").to_lowercase();
     if p.exe.starts_with("java") && joined.contains("minecraft") {
@@ -345,6 +364,7 @@ fn native_name(p: &Proc) -> String {
     name
 }
 
+#[cfg(unix)]
 fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom: &[CustomGame]) -> Option<Found> {
     let share = |pid: u32| gpu_share.get(&pid).copied().unwrap_or(0.0);
     if let Some(f) = custom_match(procs, custom) {
@@ -414,9 +434,14 @@ fn pick(procs: &[Proc], gpu_share: &HashMap<u32, f32>, steam: &[PathBuf], custom
     found(native_name(native), icon)
 }
 
+#[cfg(unix)]
 pub fn detect(custom: &[CustomGame]) -> String {
     pick(&snapshot(|_| false), &HashMap::new(), &steam_roots(), custom).map_or_else(|| DESKTOP.into(), |f| f.name)
 }
+
+#[cfg(windows)]
+#[path = "windows/game.rs"]
+mod windows;
 
 fn prettify(s: &str) -> String {
     let s = s.trim_end_matches("-Win64-Shipping").trim_end_matches("_x64").trim_end_matches("64").replace(['_', '-'], " ");
@@ -424,8 +449,20 @@ fn prettify(s: &str) -> String {
 }
 
 pub fn sanitize(s: &str) -> String {
-    let t: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' || c.is_control() { ' ' } else { c }).collect();
-    let t = t.trim().trim_matches('.').to_string();
+    let t: String = s
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' || (cfg!(windows) && r#"<>"/\|?*"#.contains(c)) || c.is_control() { ' ' } else { c })
+        .collect();
+    let t = t.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    #[cfg(windows)]
+    {
+        let base = t.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+        if matches!(base.as_str(), "CON" | "AUX" | "NUL" | "PRN" | "CONIN$" | "CONOUT$")
+            || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.as_bytes()[3].is_ascii_digit())
+        {
+            return format!("_{t}");
+        }
+    }
     if t.is_empty() { "Clip".into() } else { t }
 }
 
@@ -454,40 +491,54 @@ impl Watch {
         let handle = std::thread::Builder::new()
             .name("game-watch".into())
             .spawn(move || {
+                #[cfg(unix)]
                 let steam = steam_roots();
                 let mut tried_icons: HashSet<String> = HashSet::new();
+                #[cfg(unix)]
                 let mut prev: HashMap<u32, u64> = HashMap::new();
+                #[cfg(unix)]
                 let mut prev_at = Instant::now();
+                #[cfg(unix)]
                 let mut cycle: u32 = 0;
                 loop {
                     if !a.load(Ordering::Relaxed) {
+                        #[cfg(unix)]
                         prev.clear();
                         if let Ok(mut st) = s.lock() {
                             st.current = None;
                         }
                         std::thread::park();
-                        prev_at = Instant::now();
+                        #[cfg(unix)]
+                        {
+                            prev_at = Instant::now();
+                        }
                         continue;
                     }
-                    let full = prev.is_empty() || cycle.is_multiple_of(6);
-                    cycle = cycle.wrapping_add(1);
-                    let procs = snapshot(|pid| full || prev.contains_key(&pid));
-                    let now = Instant::now();
-                    let span = now.duration_since(prev_at).as_nanos().max(1) as f32;
-                    let mut share = HashMap::new();
-                    let mut next = HashMap::new();
-                    for p in &procs {
-                        if let Some(ns) = p.gpu_ns {
-                            if let Some(old) = prev.get(&p.pid) {
-                                share.insert(p.pid, ns.saturating_sub(*old) as f32 / span);
-                            }
-                            next.insert(p.pid, ns);
-                        }
-                    }
-                    let first = prev.is_empty();
-                    (prev, prev_at) = (next, now);
                     let custom = s.lock().map(|st| st.custom.clone()).unwrap_or_default();
-                    let hit = if first { custom_match(&procs, &custom) } else { pick(&procs, &share, &steam, &custom) };
+                    let now = Instant::now();
+                    #[cfg(windows)]
+                    let (hit, first) = (windows::foreground(&custom), false);
+                    #[cfg(unix)]
+                    let (hit, first) = {
+                        let full = prev.is_empty() || cycle.is_multiple_of(6);
+                        cycle = cycle.wrapping_add(1);
+                        let procs = snapshot(|pid| full || prev.contains_key(&pid));
+                        let span = now.duration_since(prev_at).as_nanos().max(1) as f32;
+                        let mut share = HashMap::new();
+                        let mut next = HashMap::new();
+                        for p in &procs {
+                            if let Some(ns) = p.gpu_ns {
+                                if let Some(old) = prev.get(&p.pid) {
+                                    share.insert(p.pid, ns.saturating_sub(*old) as f32 / span);
+                                }
+                                next.insert(p.pid, ns);
+                            }
+                        }
+                        let first = prev.is_empty();
+                        (prev, prev_at) = (next, now);
+                        let hit = if first { custom_match(&procs, &custom) } else { pick(&procs, &share, &steam, &custom) };
+                        (hit, first)
+                    };
                     let mut new_icon = false;
                     if let Some(Found { name, icon: Some(src) }) = &hit
                         && tried_icons.insert(name.clone())
@@ -537,9 +588,17 @@ impl Watch {
     }
 
     pub fn for_clip(&self) -> String {
+        #[cfg(unix)]
         let mut custom = Vec::new();
         if let Ok(st) = self.state.lock() {
-            custom = st.custom.clone();
+            #[cfg(unix)]
+            {
+                custom = st.custom.clone();
+            }
+            #[cfg(windows)]
+            if let Some(hit) = windows::foreground(&st.custom) {
+                return hit.name;
+            }
             if let Some(g) = &st.current {
                 return g.clone();
             }
@@ -549,11 +608,16 @@ impl Watch {
                 return g.clone();
             }
         }
+        #[cfg(windows)]
+        {
+            DESKTOP.into()
+        }
+        #[cfg(unix)]
         detect(&custom)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

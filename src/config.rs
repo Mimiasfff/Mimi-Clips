@@ -53,6 +53,7 @@ impl MaxRes {
             MaxRes::P720 => "720p",
         }
     }
+    #[cfg(unix)]
     pub fn gsr(self) -> Option<&'static str> {
         match self {
             MaxRes::Native => None,
@@ -88,6 +89,7 @@ impl Quality {
             Quality::Ultra => "Ultra",
         }
     }
+    #[cfg(unix)]
     pub fn gsr(self) -> &'static str {
         match self {
             Quality::Medium => "medium",
@@ -192,6 +194,17 @@ pub struct Config {
     pub codec: Codec,
     pub gsr_capture: String,
     pub gsr_encoder: GsrEncoder,
+    #[cfg(windows)]
+    pub monitor: String,
+    #[cfg(windows)]
+    pub compatibility_capture: bool,
+    /// AMD recording preset, independent of the target bitrate and exports.
+    #[cfg(windows)]
+    pub amf_balanced: bool,
+    #[cfg(windows)]
+    pub nvenc_balanced: bool,
+    #[cfg(windows)]
+    pub qsv_balanced: bool,
     pub show_cursor: bool,
     pub replay_in_ram: bool,
     pub resource_saver: bool,
@@ -278,9 +291,11 @@ pub enum UpdateChannel {
 impl Default for Config {
     fn default() -> Self {
         let videos = dirs::video_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Videos"));
+        #[cfg(windows)]
+        let videos = crate::desktop::profile().unwrap_or(videos);
         Config {
             clips_dir: videos.join("MimiClip"),
-            backend: Backend::Gsr,
+            backend: if cfg!(windows) { Backend::Ffmpeg } else { Backend::Gsr },
             autostart_buffer: true,
             replay_seconds: 60,
             short_save_seconds: 15,
@@ -289,6 +304,16 @@ impl Default for Config {
             codec: Codec::H264,
             gsr_capture: if is_wayland() { "portal".into() } else { "screen".into() },
             gsr_encoder: GsrEncoder::Gpu,
+            #[cfg(windows)]
+            monitor: String::new(),
+            #[cfg(windows)]
+            compatibility_capture: false,
+            #[cfg(windows)]
+            amf_balanced: true,
+            #[cfg(windows)]
+            nvenc_balanced: true,
+            #[cfg(windows)]
+            qsv_balanced: true,
             show_cursor: true,
             replay_in_ram: true,
             ffmpeg_encoder: "auto".into(),
@@ -348,14 +373,29 @@ pub fn is_wayland() -> bool {
 }
 
 pub fn config_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(p) = crate::desktop::profile() {
+        return p.join("config");
+    }
     dirs::config_dir().unwrap_or_default().join("mimiclip")
 }
 pub fn data_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(p) = crate::desktop::profile() {
+        return p.join("data");
+    }
     dirs::data_dir().unwrap_or_default().join("mimiclip")
 }
 pub fn cache_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(p) = crate::desktop::profile() {
+        return p.join("cache");
+    }
     dirs::cache_dir().unwrap_or_default().join("mimiclip")
 }
+/// Where the control socket lives: `$XDG_RUNTIME_DIR`, or a private folder
+/// (mode 700) in the cache dir, never the shared /tmp.
+#[cfg(unix)]
 pub fn runtime_dir() -> PathBuf {
     dirs::runtime_dir().unwrap_or_else(|| {
         use std::os::unix::fs::PermissionsExt;
@@ -371,6 +411,8 @@ impl Config {
         let p = config_dir().join("config.toml");
         let Ok(text) = std::fs::read_to_string(&p) else { return (Config::default(), None) };
         let (cfg, bad) = Config::parse_lenient(&text);
+        #[cfg(windows)]
+        let cfg = Config { backend: Backend::Ffmpeg, ..cfg };
         if bad.is_empty() {
             return (cfg, None);
         }

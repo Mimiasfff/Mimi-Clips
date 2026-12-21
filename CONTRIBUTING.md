@@ -1,12 +1,13 @@
 # Working on MimiClip
 
-Start with the [Linux build dependencies](README.md#install). Build in the checkout with `cargo build --locked --release`. To try that build, save any replay you want to keep and quit an existing instance first. A second launch normally brings the running instance forward.
+Start with the [Linux build dependencies](README.md#linux) or the [Windows build instructions](WINDOWS.md#build-from-the-source-checkout). Build in the checkout with `cargo build --locked --release`. To try that build, save any replay you want to keep and quit an existing instance first. A second launch normally brings the running instance forward.
 
 ## Find the right module
 
 | Area | Files under `src/` |
 | --- | --- |
 | Startup and desktop integration | `main.rs`, `hotkeys.rs`, `dnd.rs`, `overlay.rs` |
+| Windows capture, sound, game detection and desktop integration | `windows/`, `build-windows.ps1`, `package-windows.ps1` |
 | Recording and recovery | `recorder.rs`, `gpu.rs`, `encoders.rs`, `app/health.rs` |
 | Library and game detection | `library.rs`, `game.rs`, `gameicon.rs`, `app/games.rs` |
 | Playback, editing and export | `media.rs`, `editor.rs`, `export.rs`, `app/share.rs`, `app/screenshot.rs` |
@@ -18,6 +19,7 @@ Start with the [Linux build dependencies](README.md#install). Build in the check
 cargo fmt --all -- --check
 cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release -- --test-threads=1
+# Linux only
 sh -n install.sh
 desktop-file-validate packaging/*.desktop
 ```

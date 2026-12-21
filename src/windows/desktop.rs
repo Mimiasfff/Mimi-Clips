@@ -1,0 +1,142 @@
+//! Windows display enumeration, shell integration and user preferences.
+use std::{os::windows::ffi::OsStrExt, path::PathBuf, ptr::null_mut};
+use windows_registry::CURRENT_USER;
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::Threading::*,
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
+};
+
+pub fn profile() -> Option<PathBuf> {
+    std::env::var_os("MIMICLIP_PROFILE").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+pub fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+fn string(s: &[u16]) -> String {
+    String::from_utf16_lossy(s.split(|v| *v == 0).next().unwrap_or_default())
+}
+
+pub struct Monitor {
+    pub name: String,
+    pub handle: usize,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn collect(handle: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) } != 0 {
+            let r = info.monitorInfo.rcMonitor;
+            let v = unsafe { &mut *(data as *mut Vec<Monitor>) };
+            v.push(Monitor {
+                name: string(&info.szDevice),
+                handle: handle as usize,
+                x: r.left,
+                y: r.top,
+                width: (r.right - r.left) as u32,
+                height: (r.bottom - r.top) as u32,
+            });
+        }
+        1
+    }
+    let mut result: Vec<Monitor> = vec![];
+    unsafe {
+        EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(collect), &mut result as *mut _ as isize);
+    }
+    result.sort_by_key(|m| (m.x != 0 || m.y != 0, m.x, m.y));
+    result
+}
+
+pub fn gpu_names() -> Vec<String> {
+    let mut names = Vec::new();
+    let mut dev = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    while unsafe { EnumDisplayDevicesW(std::ptr::null(), names.len() as u32, &mut dev, 0) } != 0 {
+        names.push(string(&dev.DeviceString));
+    }
+    names
+}
+
+pub fn process_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32768];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(process);
+        (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+    }
+}
+pub fn foreground() -> Option<PathBuf> {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+    }
+    if pid == std::process::id() {
+        return None;
+    }
+    process_path(pid)
+}
+
+pub fn open(target: impl AsRef<std::ffi::OsStr>) {
+    unsafe {
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(target).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+pub fn reveal(path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    if let Ok(mut child) = std::process::Command::new("explorer.exe").raw_arg("/select,").arg(path).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub fn login_enabled() -> bool {
+    CURRENT_USER.open(RUN).and_then(|k| k.get_string("MimiClip")).is_ok()
+}
+pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
+    if !on && !login_enabled() {
+        return Ok(());
+    }
+    let key = CURRENT_USER.create(RUN).map_err(|e| e.to_string())?;
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let suffix = if background { " --background" } else { "" };
+        key.set_string("MimiClip", format!("\"{}\"{suffix}", exe.display()))
+    } else {
+        key.remove_value("MimiClip")
+    }
+    .map_err(|e| e.to_string())
+}
+
+pub fn notify(title: &str, body: &str, icon: Option<&std::path::Path>) {
+    use crate::hotkeys::APP_ID;
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+    let send = || -> windows::core::Result<()> {
+        let key = CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
+        key.set_string("DisplayName", "MimiClip")?;
+        if let Some(path) = icon {
+            key.set_string("IconUri", path.to_string_lossy())?;
+        }
+        let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&format!(r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><audio silent="true"/></toast>"#,escape(title),escape(body)).into())?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())?.Show(&toast)
+    };
+    if let Err(e) = send() {
+        eprintln!("Notification: {e}");
+    }
+}

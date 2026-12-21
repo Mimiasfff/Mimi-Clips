@@ -14,8 +14,8 @@ body:
   - type: textarea
     id: system
     attributes:
-      label: Linux setup
-      description: Include the distribution, desktop, Wayland or X11, GPU, driver and recording engine. Add FFmpeg and GPU Screen Recorder versions if relevant.
+      label: Windows or Linux setup
+      description: Include your OS version, GPU, driver and recording mode. On Windows, include the active encoder and frame path. On Linux, include the desktop, Wayland or X11, and recorder version.
     validations:
       required: true
   - type: textarea

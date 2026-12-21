@@ -1,0 +1,23 @@
+MimiClip for Windows x64
+
+If you used Setup, open MimiClip from the Start menu. For the portable
+edition, extract the entire ZIP and launch MimiClip.exe from that folder.
+
+On a fresh profile, recording starts after the encoder check. The default
+buffer holds the last 60 seconds of the main display, application audio
+and default microphone in RAM. Review Settings > Audio and close private
+windows before playing. Turn off automatic recording in Settings > General.
+
+Alt+F10         Save a replay in Videos\MimiClip
+Alt+F9          Save a short replay (15 seconds by default)
+Alt+F8          Mark a moment for the next save
+F7              Save a screenshot and copy it to the clipboard by default
+Alt+Shift+F10   Stop or start recording. Stopping clears the unsaved buffer.
+
+Choose Quit in the sidebar to exit. Closing the window while recording
+can leave the replay buffer active. Both editions share your settings
+and library. Save your replay and quit before updating or uninstalling.
+
+See WINDOWS.md for recording tips, audio routing and troubleshooting.
+The Licenses folder contains the source for packaged releases and
+information on FFmpeg and the bundled fonts.

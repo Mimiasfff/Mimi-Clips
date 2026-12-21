@@ -1,18 +1,29 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
+#[cfg(windows)]
+#[path = "windows/audio.rs"]
+mod audio;
 mod config;
+#[cfg(windows)]
+#[path = "windows/desktop.rs"]
+mod desktop;
+#[cfg_attr(windows, path = "windows/dnd.rs")]
 mod dnd;
 mod editor;
 mod encoders;
 mod export;
 mod game;
 mod gameicon;
+#[cfg(unix)]
 mod gpu;
+#[cfg_attr(windows, path = "windows/hotkeys.rs")]
 mod hotkeys;
 mod icons;
 mod library;
 mod media;
 mod overlay;
 mod process;
+#[cfg_attr(windows, path = "windows/recorder.rs")]
 mod recorder;
 mod theme;
 mod themes;
@@ -20,7 +31,7 @@ mod updates;
 
 use eframe::egui;
 
-const HELP: &str = "MimiClip – a lightweight game clipper for Linux
+const HELP: &str = "MimiClip – a lightweight game clipper
 
 USAGE:
     mimiclip            open MimiClip (or focus the running one)
@@ -37,6 +48,10 @@ USAGE:
 ";
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
     let arg = std::env::args().nth(1);
     match arg.as_deref() {
         Some("-h" | "--help" | "help") => {
@@ -82,6 +97,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let Some(_instance) = hotkeys::claim_instance() else {
+        return Ok(());
+    };
     let icon = image::load_from_memory(app::KITTY_PNG).ok().map(|i| {
         let i = i.to_rgba8();
         egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }

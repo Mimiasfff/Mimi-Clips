@@ -273,6 +273,22 @@ fn partial_path(out: &Path) -> PathBuf {
     out.with_file_name(format!(".mimiclip-{}-{id}.partial.mp4", std::process::id()))
 }
 
+#[cfg(windows)]
+fn finish_export(part: &Path, destination: &Path) -> Result<(), String> {
+    // Unlike std::fs::rename, MoveFileW never replaces an existing file.
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    if unsafe { MoveFileW(crate::desktop::wide(part).as_ptr(), crate::desktop::wide(destination).as_ptr()) } != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        Err("Another file already has that name. Choose a different export name.".into())
+    } else {
+        Err(format!("Couldn't save the export: {error}"))
+    }
+}
+
+#[cfg(unix)]
 fn finish_export(part: &Path, destination: &Path) -> Result<(), String> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     renameat_with(CWD, part, CWD, destination, RenameFlags::NOREPLACE).map_err(|error| {
@@ -474,7 +490,7 @@ fn encode(
             (None, _) => format!("Re-encoding with {}…", enc.label()),
         };
         st.lock().unwrap().stage = label;
-        let mut cmd = crate::process::command("ffmpeg");
+        let mut cmd = enc.command();
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         cmd.args(&args.global);
         if single {
@@ -492,7 +508,9 @@ fn encode(
             cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", &format!("{}k", plan.audio_kbps.max(32)), "-ac", "2"]);
         }
         if first_pass {
-            cmd.args(["-f", "null", "/dev/null"]);
+            // Audio is still mapped (the filter graph needs every output
+            // connected) but goes to the null muxer.
+            cmd.args(["-f", "null", "-"]);
         } else {
             cmd.args(["-movflags", "+faststart"]);
             cmd.arg(&input.out);
@@ -769,6 +787,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn gsr_audio_tracks() {
         let cfg = crate::config::Config::default();

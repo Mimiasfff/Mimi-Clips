@@ -366,6 +366,9 @@ fn image_thumbnail(path: &Path, out: &Path) -> bool {
     ok && std::fs::rename(&tmp, out).is_ok()
 }
 
+/// Like `unique_path`, but creates the (empty) file so a second writer
+/// running at the same moment can't pick the same name.
+#[cfg(unix)]
 pub fn claim_unique_path(dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
     loop {
         let p = unique_path(dir, stem, ext);

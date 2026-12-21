@@ -28,10 +28,15 @@ const PAGES: &[(SettingsPage, &str, &str)] = &[
     (SettingsPage::About, "About", "MimiClip and credits"),
 ];
 
+#[cfg(windows)]
+pub use crate::desktop::set_launch_at_login;
+#[cfg(unix)]
 fn autostart_file() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("autostart").join(format!("{}.desktop", hotkeys::APP_ID))
 }
 
+/// Create or remove ~/.config/autostart/… so MimiClip starts at login.
+#[cfg(unix)]
 pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
     let path = autostart_file();
     if !on {
@@ -146,6 +151,9 @@ impl App {
 
     fn page_general(&mut self, ui: &mut egui::Ui) {
         card(ui, "Startup", |ui| {
+            #[cfg(windows)]
+            let mut login = crate::desktop::login_enabled();
+            #[cfg(unix)]
             let mut login = autostart_file().exists();
             if ui.checkbox(&mut login, "Launch MimiClip when I log in").changed() {
                 self.settings_ui.autostart_err = set_launch_at_login(login, self.cfg.start_minimized).err();
@@ -162,10 +170,7 @@ impl App {
         });
         card(ui, "Closing the window", |ui| {
             ui.checkbox(&mut self.cfg.close_to_background, "Keep recording when the window is closed");
-            hint(
-                ui,
-                "Closing then only minimizes MimiClip. Hotkeys keep working. Quit fully from the sidebar, the taskbar right-click menu, or `mimiclip quit`.",
-            );
+            hint(ui, "Closing then only minimizes MimiClip. Hotkeys keep working. Quit fully from the sidebar or `mimiclip quit`.");
         });
         card(ui, "When a clip is saved", |ui| {
             ui.horizontal(|ui| {
@@ -609,7 +614,7 @@ impl App {
                             self.cfg.skipped_version = Some(r.version.clone());
                         }
                     });
-                    hint(ui, "Update with your package manager, or pull the source and run ./install.sh again.");
+                    hint(ui, "Update from the project source or download the latest release.");
                 }
                 (None, Some(Err(e))) => {
                     ui.label(RichText::new(format!("Couldn't check: {e}")).color(RED()));
@@ -683,10 +688,7 @@ impl App {
             if ui.checkbox(&mut self.cfg.debug_log, "Detailed logging").changed() {
                 crate::recorder::set_debug(self.cfg.debug_log);
             }
-            hint(
-                ui,
-                "Writes extra detail to the system journal (journalctl --user -f) when MimiClip runs from the app menu. Handy for bug reports.",
-            );
+            hint(ui, "Writes extra detail to the console when you start MimiClip from a terminal.");
             ui.add_space(6.0);
             let log = self.rec.log_tail();
             ui.horizontal(|ui| {
@@ -793,6 +795,26 @@ fn builtin_sound() -> Option<PathBuf> {
     Some(p)
 }
 
+#[cfg(windows)]
+pub fn play_save_sound(cfg: &Config) {
+    let volume = cfg.save_sound_volume.clamp(0.0, 1.0);
+    let file = cfg.save_sound_file.clone().filter(|p| p.is_file());
+    std::thread::spawn(move || {
+        let Some(path) = file.or_else(builtin_sound) else { return };
+        if let Ok(mut child) = crate::process::command("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args(["-vn", "-af", &format!("volume={volume}"), "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        {
+            crate::audio::play(child.stdout.take().unwrap());
+            let _ = child.wait();
+        }
+    });
+}
+
+#[cfg(unix)]
 pub fn play_save_sound(cfg: &Config) {
     const SOUNDS: [&str; 4] = [
         "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
