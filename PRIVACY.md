@@ -9,7 +9,7 @@ This policy is also published at <https://mimiasfff.xyz/privacy>.
 - MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
 - Your clips, screenshots and settings stay on your computer. MimiClip never uploads them.
 - The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else.
-- The website sets no cookies and runs no tracking scripts. Cloudflare hosts it and handles each visit like any website host does.
+- The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
 
 This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip app for Linux and Windows. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
 
@@ -17,9 +17,11 @@ This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip ap
 
 The website is a set of static pages. It has no sign-up, no forms and no comments, and it doesn’t ask you for any information.
 
-- **No cookies or local storage.** The site doesn’t store anything in your browser.
+- **No tracking cookies.** The site itself stores nothing in your browser. The only cookie is Cloudflare’s security cookie, described below.
 - **No analytics or tracking.** There are no tracking pixels, advertising scripts or third-party analytics.
-- **No third-party content.** All scripts, styles, fonts and images come from the website itself, so loading the page doesn’t contact any other company.
+- **No third-party content.** The site’s scripts, styles, fonts and images all come from the website itself. Apart from Cloudflare, which hosts and protects the site, loading it doesn’t contact any other company.
+
+**Security check.** To keep automated bots out, Cloudflare may show a “Verifying you are human” check before the site loads. The check runs Cloudflare’s own code, which looks at technical signals from your browser and connection. Sometimes it asks you to tick a box. When you pass, Cloudflare stores a cookie called `cf_clearance` so you aren’t asked again for a while. It is needed for security, isn’t used for advertising or to track you on other sites, and expires automatically. Cloudflare handles the check under its [privacy policy](https://www.cloudflare.com/privacypolicy/) and [cookie policy](https://www.cloudflare.com/cookie-policy/).
 
 **Hosting.** The site is hosted by Cloudflare. As with any website, your browser sends technical information when it loads a page: your IP address, your browser and device type, the page you asked for and the time. Cloudflare uses this to deliver the site and protect it from attacks, and may keep short-lived logs under its own [privacy policy](https://www.cloudflare.com/privacypolicy/). Basic request information may be visible to me in Cloudflare’s dashboard for troubleshooting. I don’t use it to identify you, build profiles or track you across sites.
 
