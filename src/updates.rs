@@ -4,11 +4,20 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.2",
+        &[
+            "Add pictures such as a logo to clips in the editor, drag them into place and save them as named presets",
+            "A live log terminal with rolling log files and a privacy-filtered log export",
+            "The Linux updater removes its download once the new version is installed",
+        ],
+    ),
+    (
         "0.1.1",
         &[
             "Download and install new versions from Settings › Updates on Linux and Windows",
             "Linux recording switches to the CPU if the GPU encoder can't start",
             "Release notes on the Updates page are easier to read",
+            "Show “Playing MimiClip” in your Discord status, with links to the website and GitHub",
         ],
     ),
     (
