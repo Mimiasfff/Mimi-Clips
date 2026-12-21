@@ -3,6 +3,8 @@ pub(crate) mod health;
 mod screenshot;
 mod settings;
 mod share;
+mod terminal;
+use crate::diagnostics as log;
 mod welcome;
 
 use crate::config::{self, Backend, Config, GsrEncoder, MaxRes, Quality, TrackKind};
@@ -75,6 +77,7 @@ struct Toast {
 }
 
 pub struct App {
+    terminal: Arc<Mutex<terminal::Terminal>>,
     cfg: Config,
     encoders: Vec<Encoder>,
     enc_rx: Option<Receiver<Vec<Encoder>>>,
@@ -183,6 +186,39 @@ impl App {
         ctx.set_zoom_factor(cfg.ui_scale.clamp(0.6, 2.0));
         crate::recorder::set_debug(cfg.debug_log);
 
+        if cfg_warning.is_some() {
+            log::warn("Settings", "Recovered invalid settings from defaults");
+        }
+        log::info(
+            "Settings",
+            format!(
+                "Auto replay={} | {} fps | {:?} | {} s | {} | {:?}",
+                cfg.autostart_buffer,
+                cfg.fps,
+                cfg.codec,
+                cfg.replay_seconds,
+                if cfg.replay_in_ram { "RAM" } else { "disk" },
+                cfg.quality
+            ),
+        );
+        #[cfg(windows)]
+        {
+            if let Ok(key) = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+                && let Ok(build) = key.get_string("CurrentBuildNumber")
+                && let Ok(number) = build.parse::<u32>()
+            {
+                log::info("System", format!("Windows build {number}"));
+            }
+            let mut devices = crate::desktop::gpu_names();
+            devices.sort();
+            devices.dedup();
+            for name in devices {
+                log::info("GPU", name);
+            }
+            for (idx, m) in crate::desktop::monitors().iter().enumerate() {
+                log::detail("Display", format!("Monitor {}  {} x {}", idx + 1, m.width, m.height));
+            }
+        }
         let brand = Brand {
             kitty: load_texture(&ctx, "kitty", KITTY_PNG),
             angel: load_texture(&ctx, "angel", ANGEL_JPG),
@@ -216,6 +252,7 @@ impl App {
         crate::editor::clean_temp_files(&cfg.clips_dir);
         let lib = Library::new(cfg.clips_dir.clone(), ctx.clone());
         App {
+            terminal: Default::default(),
             cfg,
             encoders: vec![],
             enc_rx: Some(erx),
@@ -300,6 +337,8 @@ impl App {
         #[cfg(windows)]
         self.finish_saves();
         self.cfg.save();
+        log::info("App", "Session closed");
+        log::flush();
         #[cfg(unix)]
         let _ = std::fs::remove_file(hotkeys::socket_path());
     }
@@ -327,6 +366,7 @@ impl App {
 
     fn start_buffer(&mut self) {
         if !self.engine_ready() {
+            log::warn("Recorder", "Cannot start before encoder detection completes");
             self.toast("The recording engine isn't ready yet – see Settings › Recording.", RED());
             return;
         }
@@ -356,6 +396,7 @@ impl App {
 
     fn save_clip(&mut self, secs: Option<u32>) {
         if !self.rec.is_running() {
+            log::warn("Clip", "Save skipped while replay inactive");
             self.toast("Start the replay buffer first", PINK());
             return;
         }
@@ -374,6 +415,7 @@ impl App {
             marks: self.clip_marks(Instant::now(), len),
         });
         if accepted {
+            log::info("Clip", format!("Replay save queued | {len} s"));
             #[cfg(unix)]
             {
                 self.save_req = Some((Instant::now(), len));
@@ -413,6 +455,7 @@ impl App {
         let moved = std::fs::rename(&path, &dest).is_ok() || (std::fs::copy(&path, &dest).is_ok() && std::fs::remove_file(&path).is_ok());
         let final_path = if moved { dest } else { path };
         let size = std::fs::metadata(&final_path).map_or(0, |m| m.len());
+        log::info("Clip", format!("Clip saved | {} | {} tracks | organized={moved}", human_size(size), tracks.len()));
         self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks, marks, ..Default::default() });
         self.toast(format!("Clip saved · {game} · {}", human_size(size)), GREEN());
         self.announce("Clip saved", &format!("{game} · last {len} s · {}", human_size(size)), false);
@@ -431,6 +474,7 @@ impl App {
             self.toast("Still reading this clip – try again in a second", PINK());
             return;
         };
+        log::info("Editor", "Opened clip for editing");
         self.editor = Some(Editor::new(clip.clone(), probe, &self.cfg, ctx));
         self.view = View::Editor;
     }
@@ -470,6 +514,13 @@ impl App {
         if let Some(rx) = &self.enc_rx
             && let Ok(list) = rx.try_recv()
         {
+            log::info("Encoder", format!("{} working encoder and codec combinations", list.len()));
+            if list.is_empty() {
+                log::error("Encoder", "No working encoders found");
+            }
+            for enc in &list {
+                log::detail("Encoder", format!("Available  {}", enc.label()));
+            }
             self.encoders = list;
             self.enc_rx = None;
         }
@@ -535,6 +586,7 @@ impl App {
                 #[cfg(windows)]
                 RecEvent::Saved(p, req) => self.on_saved(p, req.game, req.tracks, req.seconds, req.marks),
                 RecEvent::Error(e) => {
+                    log::error("Clip", log::failure(&e));
                     if crate::recorder::debug() {
                         eprintln!("[recorder] {e}");
                     }
@@ -643,6 +695,7 @@ impl eframe::App for App {
         });
 
         self.overlays(&ctx);
+        self.terminal_window(&ctx);
 
         if self.start_hidden {
             self.start_hidden = false;
@@ -786,6 +839,10 @@ impl App {
                         }
                         self.dev_view = None;
                     }
+                    Some("logs") => {
+                        self.open_terminal(ctx);
+                        self.dev_view = None;
+                    }
                     Some("select") => {
                         let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(2);
                         self.view = View::Library;
@@ -880,10 +937,15 @@ impl App {
         ] {
             let enabled = view != View::Editor || editor_open;
             if nav_item(ui, icon, label, self.view == view, enabled, sub, count) {
+                log::detail("UI", format!("Opened {label}"));
                 self.view = view;
             }
         }
 
+        let showing_logs = self.terminal.lock().unwrap().open;
+        if nav_item(ui, Icon::Terminal, "Log terminal", showing_logs, true, false, None) {
+            self.open_terminal(ui.ctx());
+        }
         ui.add_space(16.0);
         self.sidebar_folders(ui);
         ui.add_space(12.0);

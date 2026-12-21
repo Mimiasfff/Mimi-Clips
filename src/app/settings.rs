@@ -796,10 +796,22 @@ impl App {
 
     fn page_advanced(&mut self, ui: &mut egui::Ui) {
         card(ui, "Troubleshooting", |ui| {
-            if ui.checkbox(&mut self.cfg.debug_log, "Detailed logging").changed() {
+            ui.horizontal_wrapped(|ui| {
+                if theme::primary_button(ui, "Open log terminal", BLUE(), true).clicked() {
+                    self.open_terminal(ui.ctx());
+                }
+                if theme::ghost_button(ui, "Open log folder").clicked() {
+                    open_external(crate::diagnostics::folder());
+                }
+            });
+            hint(
+                ui,
+                "Use Export log in the terminal to save recent events. The log folder holds the current and previous log, up to 1 MiB each.",
+            );
+            if ui.checkbox(&mut self.cfg.debug_log, "Extra recorder output in the launching console").changed() {
                 crate::recorder::set_debug(self.cfg.debug_log);
             }
-            hint(ui, "Writes extra detail to the console when you start MimiClip from a terminal.");
+            hint(ui, "The log terminal works independently of this setting.");
             ui.add_space(6.0);
             let log = self.rec.log_tail();
             ui.horizontal(|ui| {
@@ -835,6 +847,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if theme::ghost_button(ui, "Re-test encoders").clicked() {
+                    crate::diagnostics::info("Encoder", "Manual hardware re-test requested");
                     let (tx, rx) = channel();
                     let c = ui.ctx().clone();
                     std::thread::spawn(move || {

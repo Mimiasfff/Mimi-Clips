@@ -456,8 +456,8 @@ impl Config {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(s) = toml::to_string_pretty(self) {
             let tmp = dir.join("config.toml.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, dir.join("config.toml"));
+            if let Err(err) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(tmp, dir.join("config.toml"))) {
+                crate::diagnostics::error("Settings", format!("Save failed ({:?})", err.kind()));
             }
         }
     }

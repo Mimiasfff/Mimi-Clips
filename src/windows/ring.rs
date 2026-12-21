@@ -14,6 +14,7 @@ enum Storage {
     Disk(tempfile::TempPath),
 }
 struct Fragment {
+    bytes: usize,
     start: u64,
     data: Storage,
 }
@@ -84,6 +85,7 @@ impl Ring {
                     if &append_box(input, &mut data)? != b"mdat" {
                         return Err(io::Error::other("Missing video data"));
                     }
+                    let bytes = data.len();
                     let data = if let Some(dir) = &self.disk {
                         let mut file = tempfile::NamedTempFile::new_in(dir)?;
                         file.write_all(&data)?;
@@ -91,7 +93,7 @@ impl Ring {
                     } else {
                         Storage::Memory(data)
                     };
-                    self.fragments.push_back(Arc::new(Fragment { start, data }));
+                    self.fragments.push_back(Arc::new(Fragment { bytes, start, data }));
                     while self.fragments.get(1).is_some_and(|f| f.start + 90000 * self.seconds <= start + 90000) {
                         self.fragments.pop_front();
                     }
@@ -101,6 +103,9 @@ impl Ring {
                 _ => {}
             }
         }
+    }
+    pub fn stats(&self) -> (usize, usize) {
+        (self.fragments.len(), self.fragments.iter().map(|f| f.bytes).sum())
     }
     pub fn snapshot(&self, seconds: u32) -> Option<Snapshot> {
         // Use the same keyframe boundary as eviction without shortening the live ring.

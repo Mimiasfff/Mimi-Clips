@@ -313,16 +313,34 @@ pub fn is_partial(p: &Path) -> bool {
 }
 
 pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
+    crate::diagnostics::info(
+        "Export",
+        format!(
+            "{} segments | {} x {} | {:.2} FPS | {:.1} s | lossless={}",
+            input.segments.len(),
+            input.plan.width,
+            input.plan.height,
+            input.plan.fps,
+            input.plan.duration,
+            input.plan.copy
+        ),
+    );
     let status = Arc::new(Mutex::new(JobStatus { stage: "Starting…".into(), ..Default::default() }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (st, cc) = (status.clone(), cancel.clone());
     let final_out = std::mem::replace(&mut input.out, PathBuf::new());
     input.out = partial_path(&final_out);
     thread::spawn(move || {
+        let start = std::time::Instant::now();
         let res = run(&input, &st, &cc, &ctx).and_then(|(part, size)| {
             finish_export(&part, &final_out)?;
             Ok((final_out, size))
         });
+        match &res {
+            Ok((_, bytes)) => crate::diagnostics::info("Export", format!("Saved {} bytes in {} ms", bytes, start.elapsed().as_millis())),
+            Err(_) if cc.load(Ordering::Relaxed) => crate::diagnostics::info("Export", "Cancelled"),
+            Err(e) => crate::diagnostics::error("Export", crate::diagnostics::failure(e)),
+        }
         if res.is_err() {
             let _ = std::fs::remove_file(&input.out);
         }
@@ -378,6 +396,7 @@ fn run(
     let mut plan = input.plan.clone();
     let mut retries = 0;
     for attempt in 0..4 {
+        crate::diagnostics::detail("Export", format!("Attempt {} | {} | {} kbps", attempt + 1, enc.label(), plan.video_kbps));
         let res = encode(input, &plan, &enc, st, cancel, ctx, attempt);
         if cancel.load(Ordering::Relaxed) {
             let _ = std::fs::remove_file(&input.out);
@@ -409,6 +428,7 @@ fn run(
                     && fb.key() != enc.key()
                 {
                     st.lock().unwrap().note = Some(format!("{} failed, using {} instead.", enc.label(), fb.label()));
+                    crate::diagnostics::warn("Export", format!("{} failed, retrying with {}", enc.label(), fb.label()));
                     enc = fb.clone();
                     continue;
                 }

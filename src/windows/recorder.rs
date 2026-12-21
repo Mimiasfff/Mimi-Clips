@@ -2,6 +2,7 @@
 //! local machine. WASAPI stereo pairs are passed on stdin and MP4 on stdout.
 #[path = "ring.rs"]
 mod ring;
+use crate::diagnostics as diag;
 use crate::{
     config::{AudioTrack, Config, TrackKind},
     encoders::{self, Api, Encoder, RateControl},
@@ -10,7 +11,7 @@ use eframe::egui::Context;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -85,6 +86,24 @@ pub struct Recorder {
     ctx: Context,
     log: Log,
     pending: Arc<AtomicUsize>,
+}
+
+// Sample only at replay health checkpoints. Time is in 100 ns units across all cores.
+fn cpu_ticks(child: &OwnedHandle) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, HANDLE},
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    fn ticks(handle: HANDLE) -> Option<u64> {
+        let (mut start, mut end, mut kernel, mut user) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let count = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        Some(count(kernel) + count(user))
+    }
+    Some(ticks(unsafe { GetCurrentProcess() })? + ticks(child.as_raw_handle())?)
 }
 
 // A crash or forced app exit must also terminate the screen recorder.
@@ -238,6 +257,18 @@ fn record_command(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool) ->
     let monitors = crate::desktop::monitors();
     let m = if cfg.monitor.is_empty() { monitors.first() } else { monitors.iter().find(|m| m.name == cfg.monitor) }
         .ok_or("Display unavailable. Select a connected monitor in Settings.")?;
+    diag::info(
+        "Capture",
+        format!(
+            "{} x {} | {} fps | {} | cursor={} | {:?}",
+            m.width,
+            m.height,
+            cfg.fps,
+            if cfg.compatibility_capture { "GDI" } else { "Windows Graphics Capture" },
+            cfg.show_cursor,
+            cfg.quality
+        ),
+    );
     Ok(command_for_display(cfg, enc, count, allow_gpu, m))
 }
 
@@ -248,6 +279,8 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
     let filter =
         gpu_filter(enc.api).filter(|_| allow_gpu && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2));
     recording_preset(cfg, enc, &mut args);
+    let preset = args.codec.windows(2).find(|p| matches!(p[0].as_str(), "-preset" | "-quality")).map_or("default", |p| p[1].as_str());
+    diag::detail("Encoder", format!("{} | target {kbps} kbps | preset {preset}", enc.label()));
     if enc.name == "libx264" || enc.name == "libx265" {
         for a in &mut args.codec {
             if a == "fast" {
@@ -318,28 +351,46 @@ impl Recorder {
     pub fn start(&mut self, cfg: &Config, list: &[Encoder]) {
         self.stop();
         self.log = Log::default();
-        self.begin(cfg, candidates(cfg, list));
+        let plan = candidates(cfg, list);
+        diag::info(
+            "Recorder",
+            format!(
+                "Starting {:?} | {} s | {} | {} paths | auto={}",
+                cfg.codec,
+                cfg.replay_seconds,
+                if cfg.replay_in_ram { "RAM" } else { "disk" },
+                plan.len(),
+                cfg.ffmpeg_encoder == "auto"
+            ),
+        );
+        self.begin(cfg, plan);
     }
     pub fn active_path(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.path.as_str())
     }
     fn begin(&mut self, cfg: &Config, mut queue: VecDeque<(Encoder, bool)>) {
         let Some((enc, allow_gpu)) = queue.pop_front() else {
+            diag::error("Recorder", "No compatible encoder for selected codec");
             self.state = RecState::Failed("No encoder available for this codec.".into());
             return;
         };
         match self.launch(cfg, &enc, allow_gpu, queue) {
             Ok(session) => {
+                diag::info("Recorder", format!("Started FFmpeg | {}", session.path));
                 self.log.push(format!("Recording with {}", session.path));
                 self.session = Some(session);
                 self.state = RecState::Running { since: Instant::now() };
             }
-            Err(e) => self.state = RecState::Failed(e),
+            Err(e) => {
+                diag::error("Recorder", format!("Start failed | {}", diag::failure(&e)));
+                self.state = RecState::Failed(e)
+            }
         }
     }
     fn launch(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool, mut queue: VecDeque<(Encoder, bool)>) -> Result<Session, String> {
         let tracks: Vec<AudioTrack> = cfg.audio_tracks.iter().filter(|t| t.enabled).take(4).cloned().collect();
         self.tracks = if cfg.merge_audio && tracks.len() > 1 { vec![TrackKind::Game] } else { tracks.iter().map(|t| t.kind).collect() };
+        diag::detail("Audio", format!("Enabled {:?} | merge={}", tracks.iter().map(|t| t.kind).collect::<Vec<_>>(), cfg.merge_audio));
         let (mut cmd, gpu) = record_command(cfg, enc, tracks.len(), allow_gpu)?;
         if allow_gpu && !gpu {
             // An odd-sized display needs cropping. Skip the duplicate CPU attempt.
@@ -378,14 +429,33 @@ impl Recorder {
         let err = child.stderr.take().unwrap();
         let log = self.log.clone();
         thread::spawn(move || {
+            let mut last = None;
             for line in BufReader::new(err).lines().map_while(Result::ok) {
+                let reason = diag::failure(&line);
+                if last != Some(reason) {
+                    diag::error("FFmpeg", reason);
+                    last = Some(reason);
+                }
                 log.push(line);
             }
         });
         if let Some(pipe) = child.stdin.take() {
             let log = self.log.clone();
             thread::spawn(move || {
-                if let Err(e) = crate::audio::capture(pipe, tracks, |s| log.push(s)) {
+                if let Err(e) = crate::audio::capture(pipe, tracks, |s| {
+                    let reason = if s.starts_with("Mic unavailable") {
+                        "Microphone unavailable"
+                    } else if s.starts_with("Cannot isolate") {
+                        "Session isolation unavailable, using desktop audio"
+                    } else if s.starts_with("Desktop audio") {
+                        "Desktop audio unavailable"
+                    } else {
+                        "Audio device lost"
+                    };
+                    diag::warn("Audio", reason);
+                    log.push(s)
+                }) {
+                    diag::error("Audio", format!("WASAPI capture stopped | {}", diag::failure(&e.to_string())));
                     log.push(format!("Audio error: {e}"));
                 }
             });
@@ -393,20 +463,60 @@ impl Recorder {
         let mut input = BufReader::new(child.stdout.take().unwrap());
         let (saves, requests) = channel::<SaveRequest>();
         let (tx, ctx, pending, log) = (self.tx.clone(), self.ctx.clone(), self.pending.clone(), self.log.clone());
+        let process = child.as_handle().try_clone_to_owned().ok();
         let reader = thread::spawn(move || {
+            let start = Instant::now();
+            let mut sample = start;
+            let mut last = start;
+            let mut ticks = process.as_ref().and_then(cpu_ticks);
+            let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
+            let mut received = 0u64;
             let mut writers: Vec<thread::JoinHandle<()>> = vec![];
             loop {
                 let read = ring.read_fragment(&mut input);
                 if read.is_ok() {
                     ready.store(true, Ordering::Release);
+                    received += 1;
+                    if received == 1 {
+                        diag::info("Replay", format!("First fragment after {} ms", start.elapsed().as_millis()));
+                    } else if last.elapsed().as_secs() >= 3 {
+                        diag::warn("Replay", format!("Fragment gap {} ms", last.elapsed().as_millis()));
+                    }
+                    last = Instant::now();
+                    if sample.elapsed().as_secs() >= 10 {
+                        let (count, bytes) = ring.stats();
+                        let current = process.as_ref().and_then(cpu_ticks);
+                        let elapsed = sample.elapsed().as_secs_f64();
+                        let cpu = match (current, ticks) {
+                            (Some(now), Some(before)) => format!("{:.2}%", now.saturating_sub(before) as f64 / 100000.0 / elapsed / cores),
+                            _ => "unknown".into(),
+                        };
+                        diag::detail(
+                            "Replay",
+                            format!(
+                                "{received} fragments | {count} buffered | {:.1} MiB | app + recorder CPU {cpu} | {} saves pending",
+                                bytes as f64 / 1048576.,
+                                pending.load(Ordering::Relaxed)
+                            ),
+                        );
+                        ticks = current;
+                        sample = last;
+                    }
                 }
                 writers.retain(|h| !h.is_finished());
                 for request in requests.try_iter() {
+                    let (count, bytes) = ring.stats();
+                    diag::detail("Clip", format!("Snapshot | {} s requested | {count} fragments buffered | {bytes} bytes", request.seconds));
                     let (snap, dir, tx, ctx, pending) =
                         (ring.snapshot(request.seconds), dir.clone(), tx.clone(), ctx.clone(), pending.clone());
                     writers.push(thread::spawn(move || {
+                        let now = Instant::now();
                         let result =
                             snap.ok_or_else(|| std::io::Error::other("The replay buffer is still empty.")).and_then(|s| s.save(&dir));
+                        diag::detail(
+                            "Clip",
+                            format!("Save worker finished in {} ms | success={}", now.elapsed().as_millis(), result.is_ok()),
+                        );
                         let _ = tx.send(match result {
                             Ok(path) => RecEvent::Saved(path, request),
                             Err(e) => RecEvent::Error(e.to_string()),
@@ -417,6 +527,7 @@ impl Recorder {
                 }
                 if let Err(e) = read {
                     if e.kind() != std::io::ErrorKind::UnexpectedEof {
+                        diag::error("Replay", format!("Fragment read failed ({:?})", e.kind()));
                         log.push(format!("Replay buffer: {e}"));
                     }
                     break;
@@ -452,6 +563,7 @@ impl Recorder {
     }
     pub fn stop(&mut self) {
         if let Some(mut s) = self.session.take() {
+            diag::info("Recorder", format!("Stopping | {}", s.path));
             let _ = s.child.kill();
             let _ = s.child.wait();
             let _ = s.reader.join();
@@ -462,12 +574,15 @@ impl Recorder {
         if let Some(s) = &mut self.session
             && (s.reader.is_finished() || matches!(s.child.try_wait(), Ok(Some(_))))
         {
+            let code = s.child.try_wait().ok().flatten().and_then(|status| status.code());
+            diag::error("Recorder", format!("Unexpected stream end | exit code {code:?} | {}", s.path));
             let retry = s.retry.take();
             let ready = s.received_fragment.clone();
             self.stop();
             if let Some((cfg, queue)) = retry
                 && !ready.load(Ordering::Acquire)
             {
+                diag::warn("Recorder", format!("Startup failed | retrying with {} remaining paths", queue.len()));
                 self.log.push("Encoder startup failed. Retrying with the next compatible recording path.".into());
                 self.begin(&cfg, queue);
                 return;

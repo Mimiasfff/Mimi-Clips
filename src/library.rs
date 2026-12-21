@@ -200,6 +200,7 @@ impl Library {
             clips.push(clip);
         }
         clips.sort_by_key(|c| std::cmp::Reverse(c.modified));
+        crate::diagnostics::detail("Library", format!("Scan complete | {} clips", clips.len()));
         self.clips = clips;
     }
 

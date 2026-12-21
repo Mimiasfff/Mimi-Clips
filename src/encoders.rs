@@ -1,3 +1,4 @@
+use crate::diagnostics as log;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -229,6 +230,7 @@ pub fn detect_cached() -> Vec<Encoder> {
         && jiff::Timestamp::now().as_second() - c.at < CACHE_MAX_AGE
         && !c.list.is_empty()
     {
+        log::info("Encoder", format!("Loaded probe cache | age {} s", jiff::Timestamp::now().as_second() - c.at));
         return c.list;
     }
     let list = detect_with(&listing);
@@ -258,6 +260,7 @@ fn detect_with(listing: &str) -> Vec<Encoder> {
         }
     }
 
+    log::info("Encoder", format!("Testing {} candidates in parallel", jobs.len()));
     let handles: Vec<_> = jobs.into_iter().map(|e| thread::spawn(move || probe(e, test_encode))).collect();
     let mut ok: Vec<Encoder> = handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect();
     ok.sort_by_key(|e| (e.api.rank(), e.codec as u8, e.device.clone()));
@@ -291,6 +294,12 @@ fn probe_windows(mut e: Encoder, available: bool, test: impl Fn(&Encoder) -> boo
 }
 
 fn test_encode(e: &Encoder) -> bool {
+    let now = std::time::Instant::now();
+    let ok = sample_encode(e);
+    log::detail("Probe", format!("{} | {} | {} ms", e.label(), if ok { "supported" } else { "unavailable" }, now.elapsed().as_millis()));
+    ok
+}
+fn sample_encode(e: &Encoder) -> bool {
     let args = encoder_args(e, RateControl::Bitrate { kbps: 2000, two_pass_ok: false }, 30);
     let mut cmd = e.command();
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
@@ -308,6 +317,7 @@ fn test_encode(e: &Encoder) -> bool {
                 match child.try_wait() {
                     Ok(Some(st)) => return st.success(),
                     Ok(None) if start.elapsed().as_secs() > 8 => {
+                        log::warn("Probe", format!("Timeout testing {}", e.label()));
                         let _ = child.kill();
                         let _ = child.wait();
                         return false;
@@ -317,7 +327,10 @@ fn test_encode(e: &Encoder) -> bool {
                 }
             }
         }
-        Err(_) => false,
+        Err(e) => {
+            log::error("Probe", format!("FFmpeg launch failed ({:?})", e.kind()));
+            false
+        }
     }
 }
 

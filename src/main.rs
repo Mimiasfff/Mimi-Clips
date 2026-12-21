@@ -7,6 +7,7 @@ mod config;
 #[cfg(windows)]
 #[path = "windows/desktop.rs"]
 mod desktop;
+mod diagnostics;
 #[cfg_attr(windows, path = "windows/dnd.rs")]
 mod dnd;
 mod editor;
@@ -104,6 +105,7 @@ fn main() -> eframe::Result {
     let Some(_instance) = hotkeys::claim_instance() else {
         return Ok(());
     };
+    diagnostics::init();
     let icon = image::load_from_memory(app::KITTY_PNG).ok().map(|i| {
         let i = i.to_rgba8();
         egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
@@ -117,5 +119,10 @@ fn main() -> eframe::Result {
         vp = vp.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
-    eframe::run_native("MimiClip", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    let result = eframe::run_native("MimiClip", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
+    if result.is_err() {
+        diagnostics::error("App", "Native window or graphics runtime failed");
+        diagnostics::flush();
+    }
+    result
 }

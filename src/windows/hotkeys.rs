@@ -124,12 +124,18 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<M
         } else {
             format!("Unavailable or already in use: {}", conflicts.join(", "))
         };
+        if result.ok {
+            crate::diagnostics::info("Hotkeys", "Registered Alt+F10 and Alt+Shift+F10");
+        } else {
+            crate::diagnostics::warn("Hotkeys", &result.status);
+        }
         *st.lock().unwrap() = result;
         ctx.request_repaint();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY {
                 let Some((_, _, _, _, command)) = shortcuts.get(msg.wParam) else { continue };
+                crate::diagnostics::detail("Hotkeys", "Shortcut pressed");
                 if tx.send(command.clone()).is_err() {
                     break;
                 }

@@ -6,6 +6,7 @@ pub enum Icon {
     Grid,
     Scissors,
     Gear,
+    Terminal,
     Play,
     Pause,
     Speaker,
@@ -36,6 +37,18 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.circle_stroke(b, r, st);
             p.line_segment([a + Vec2::new(r * 0.8, r * 0.5), c + Vec2::new(s, s * 0.75)], st);
             p.line_segment([b + Vec2::new(r * 0.8, -r * 0.5), c + Vec2::new(s, -s * 0.75)], st);
+        }
+        Icon::Terminal => {
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(size, size * 0.8)),
+                CornerRadius::same(3),
+                st,
+                eframe::egui::StrokeKind::Inside,
+            );
+            let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
+            p.line_segment([at(-0.5, -0.25), at(-0.2, 0.)], st);
+            p.line_segment([at(-0.2, 0.), at(-0.5, 0.25)], st);
+            p.line_segment([at(0., 0.25), at(0.5, 0.25)], st);
         }
         Icon::Gear => {
             p.circle_stroke(c, s * 0.55, st);

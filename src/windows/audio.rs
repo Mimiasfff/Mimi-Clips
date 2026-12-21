@@ -1,6 +1,7 @@
 //! WASAPI sessions are mixed into one interleaved pipe. Each enabled channel
 //! owns one stereo pair. Silence keeps the timeline running between sessions.
 use crate::config::{AudioTrack, TrackKind};
+use crate::diagnostics as diag;
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
@@ -127,6 +128,8 @@ pub fn capture(mut pipe: impl Write, tracks: Vec<AudioTrack>, log: impl Fn(Strin
     let mut bytes = Vec::with_capacity(pcm.len() * 4);
     let mut next = Instant::now();
     let mut refresh = next;
+    let mut last_sources = None;
+    diag::info("Audio", format!("WASAPI | 48 kHz stereo | split={split} | {} pairs", tracks.len()));
     loop {
         if Instant::now() >= refresh {
             refresh = Instant::now() + Duration::from_millis(750);
@@ -135,6 +138,7 @@ pub fn capture(mut pipe: impl Write, tracks: Vec<AudioTrack>, log: impl Fn(Strin
             {
                 match microphone(&devs, &tracks[i], i) {
                     Ok(s) => {
+                        diag::info("Audio", "Microphone capture started");
                         sources.insert(0, s);
                     }
                     Err(e) => log(format!("Mic unavailable: {e}")),
@@ -151,6 +155,7 @@ pub fn capture(mut pipe: impl Write, tracks: Vec<AudioTrack>, log: impl Fn(Strin
                         AudioClient::new_application_loopback_client(pid, true).map_err(Into::into).and_then(|c| Source::new(c, pair));
                     match source {
                         Ok(s) => {
+                            diag::detail("Audio", format!("New session routed to {:?}", tracks[pair].kind));
                             sources.insert(pid, s);
                         }
                         Err(e) => {
@@ -168,10 +173,15 @@ pub fn capture(mut pipe: impl Write, tracks: Vec<AudioTrack>, log: impl Fn(Strin
             {
                 match desktop(&devs, i) {
                     Ok(s) => {
+                        diag::info("Audio", "Desktop loopback started");
                         sources.insert(u32::MAX, s);
                     }
                     Err(e) => log(format!("Desktop audio unavailable: {e}")),
                 }
+            }
+            if last_sources != Some(sources.len()) {
+                last_sources = Some(sources.len());
+                diag::detail("Audio", format!("{} active sources", sources.len()));
             }
         }
         pcm.fill(0.0);
@@ -212,6 +222,7 @@ fn render(pcm: &mut impl Read) -> Result<()> {
 
 pub fn play(mut pcm: impl Read) {
     if let Err(e) = render(&mut pcm) {
+        diag::warn("Audio", "Editor preview unavailable");
         eprintln!("Audio preview unavailable: {e}");
         // Keep draining so a missing speaker cannot block video decoding.
         let _ = std::io::copy(&mut pcm, &mut std::io::sink());
