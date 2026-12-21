@@ -172,6 +172,13 @@ impl App {
             ui.checkbox(&mut self.cfg.close_to_background, "Keep recording when the window is closed");
             hint(ui, "Closing then only minimizes MimiClip. Hotkeys keep working. Quit fully from the sidebar or `mimiclip quit`.");
         });
+        card(ui, "Discord status", |ui| {
+            ui.checkbox(&mut self.cfg.discord_status, "Show \u{201c}Playing MimiClip\u{201d} in my Discord status");
+            hint(
+                ui,
+                "Friends see what you're doing in MimiClip (browsing, clipping or editing) with buttons to the MimiClip website and GitHub. MimiClip only talks to the Discord app on this computer and never shares your clips or games.",
+            );
+        });
         card(ui, "When a clip is saved", |ui| {
             ui.horizontal(|ui| {
                 ui.add_enabled(crate::overlay::supported(), egui::Checkbox::new(&mut self.cfg.ingame_popup, "Show a popup over games"));

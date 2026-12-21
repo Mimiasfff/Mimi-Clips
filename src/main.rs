@@ -22,6 +22,7 @@ mod icons;
 mod library;
 mod media;
 mod overlay;
+mod presence;
 mod process;
 #[cfg_attr(windows, path = "windows/recorder.rs")]
 mod recorder;

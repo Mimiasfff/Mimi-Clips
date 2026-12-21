@@ -135,6 +135,7 @@ pub struct App {
     folder_filter: Option<String>,
     edit: Option<games::Edit>,
     welcome: Option<welcome::Welcome>,
+    presence: crate::presence::Presence,
 }
 
 pub static START_IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -279,6 +280,7 @@ impl App {
             folder_filter: None,
             edit: None,
             welcome: show_welcome.then(|| welcome::Welcome::new(0.0)),
+            presence: crate::presence::Presence::new(),
             pending_open: None,
             startup_jobs_done: false,
             created: Instant::now(),
@@ -439,6 +441,14 @@ impl App {
         }
         self.games.set_active(self.rec.is_running());
         self.games.set_custom(&self.cfg.custom_games);
+        let activity = if self.view == View::Editor && self.editor.is_some() {
+            crate::presence::Activity::Editing
+        } else if self.rec.is_running() {
+            crate::presence::Activity::Recording
+        } else {
+            crate::presence::Activity::Browsing
+        };
+        self.presence.set(self.cfg.discord_status.then_some(activity));
         if !self.startup_jobs_done && self.created.elapsed().as_secs() >= 15 {
             self.startup_jobs_done = true;
             self.run_cleanup();

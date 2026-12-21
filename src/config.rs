@@ -255,6 +255,8 @@ pub struct Config {
     pub cleanup_max_gb: f32,
     pub cleanup_max_days: u32,
 
+    pub discord_status: bool,
+
     pub update_check: bool,
     pub update_channel: UpdateChannel,
     pub last_update_check: Option<i64>,
@@ -359,6 +361,7 @@ impl Default for Config {
             cleanup_enabled: false,
             cleanup_max_gb: 50.0,
             cleanup_max_days: 0,
+            discord_status: true,
             update_check: false,
             update_channel: UpdateChannel::Stable,
             last_update_check: None,

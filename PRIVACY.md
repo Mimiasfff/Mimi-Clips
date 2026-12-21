@@ -9,6 +9,7 @@ This policy is also published at <https://mimiasfff.xyz/privacy>.
 - MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
 - Your clips, screenshots and settings stay on your computer. MimiClip never uploads them.
 - The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else.
+- If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
 - The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
 
 This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip app for Linux and Windows. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
@@ -58,6 +59,14 @@ I can’t see, access or recover any of it. To delete your data, delete these fo
 Update checks are **off by default**. If you turn on **Check for updates when MimiClip starts** in **Settings → Updates**, MimiClip checks at most once a day. It also checks when you click **Check for updates**. MimiClip never downloads or installs updates by itself; it only tells you a new version exists.
 
 A check asks GitHub’s public API for the list of MimiClip releases. GitHub receives your IP address and a label saying the request comes from a MimiClip update check. No clips, settings, usage information or identifiers are sent. MimiClip only remembers when it last checked, in your settings file.
+
+### Discord status
+
+This is **on by default**. When the Discord app is running on your computer, MimiClip asks it to show “Playing MimiClip” in your status. The status says whether you’re browsing clips, clipping gameplay or editing a clip, shows how long MimiClip has been open, and has buttons to the MimiClip website and GitHub.
+
+MimiClip sends this only to the Discord app on your own computer, not over the internet itself. Discord then shows it to people who can see your status, under Discord’s [privacy policy](https://discord.com/privacy). MimiClip doesn’t tell Discord about your clips, the games you play or anything else.
+
+To stop it, turn off **Show “Playing MimiClip” in my Discord status** in **Settings → General**. The status disappears straight away, and also whenever you quit MimiClip.
 
 ### Sharing clips
 
