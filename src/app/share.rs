@@ -40,6 +40,7 @@ impl App {
             preset: Preset::Target(mb),
             res: Res::Source,
             crop: None,
+            overlays: Vec::new(),
             fps: Fps::Source,
             codec: self.cfg.export_codec,
             encoder_key: self.cfg.export_encoder.clone(),

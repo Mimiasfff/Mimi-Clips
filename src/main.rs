@@ -19,6 +19,7 @@ mod gpu;
 #[cfg_attr(windows, path = "windows/hotkeys.rs")]
 mod hotkeys;
 mod icons;
+mod image_overlay;
 mod library;
 mod media;
 mod overlay;

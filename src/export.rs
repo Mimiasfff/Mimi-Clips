@@ -1,4 +1,5 @@
 use crate::encoders::{self, Codec, Encoder, RateControl};
+use crate::image_overlay::{self, ImageOverlay};
 use crate::media::Probe;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,8 @@ impl Fps {
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
     pub crop: Option<f32>,
+    /// Pictures burned into the video, drawn in order (the last one on top).
+    pub overlays: Vec<ImageOverlay>,
     pub preset: Preset,
     pub res: Res,
     pub fps: Fps,
@@ -91,6 +94,7 @@ pub struct ExportSettings {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub crop: Option<f32>,
+    pub overlays: Vec<ImageOverlay>,
     pub copy: bool,
     pub width: u32,
     pub height: u32,
@@ -148,6 +152,7 @@ pub fn plan(
         && segments.len() == 1
         && segments[0].2 == crate::media::Speed::Normal
         && s.crop.is_none()
+        && s.overlays.is_empty()
         && untouched_audio
         && s.res == Res::Source
         && s.fps == Fps::Source
@@ -156,6 +161,7 @@ pub fn plan(
         return Plan {
             copy: true,
             crop: None,
+            overlays: Vec::new(),
             width: w,
             height: h,
             fps,
@@ -204,6 +210,7 @@ pub fn plan(
             Plan {
                 copy: false,
                 crop: s.crop,
+                overlays: s.overlays.clone(),
                 width: w,
                 height: h,
                 fps,
@@ -225,6 +232,7 @@ pub fn plan(
             Plan {
                 copy: false,
                 crop: s.crop,
+                overlays: s.overlays.clone(),
                 width: w,
                 height: h,
                 fps,
@@ -363,6 +371,9 @@ fn run(
         return Ok((input.out.clone(), size));
     }
 
+    if let Some(missing) = input.plan.overlays.iter().find(|o| !o.image.is_file()) {
+        return Err(format!("The picture \u{201c}{}\u{201d} is missing. Remove it under Images and add it again.", missing.label));
+    }
     let mut enc = input.encoder.clone().ok_or("No encoder available for this codec.")?;
     let mut plan = input.plan.clone();
     let mut retries = 0;
@@ -409,6 +420,31 @@ fn run(
     Err("The export failed with every encoder MimiClip tried.".into())
 }
 
+/// The video's filter chain from `input` to `[vout]`: crop, scale and frame rate, then each
+/// picture on top, then the encoder's own steps (such as a hardware upload), which must come
+/// last. Picture n is FFmpeg input n + 1; a still image is held for the whole clip.
+fn video_chain(input: &str, plan: &Plan, filter_tail: &str) -> String {
+    let crop = plan.crop.map_or_default(|x| format!("crop=trunc(ih*9/32)*2:ih:(iw-ow)*{x:.6}:0,"));
+    let mut chain = format!("{input}{crop}scale={}:{}:flags=lanczos,setsar=1,fps={:.3}", plan.width, plan.height, plan.fps);
+    for (i, overlay) in plan.overlays.iter().enumerate() {
+        let (left, top, w, h) = image_overlay::placement(overlay, plan.width as f32, plan.height as f32);
+        let (ew, eh) = (even(f64::from(w)), even(f64::from(h)));
+        let x = (left + w / 2.0 - ew as f32 / 2.0).round() as i32;
+        let y = (top + h / 2.0 - eh as f32 / 2.0).round() as i32;
+        let alpha = overlay.opacity.clamp(0.0, 1.0);
+        chain.push_str(&format!(
+            "[b{i}];[{}:v]scale={ew}:{eh}:flags=lanczos,format=rgba,colorchannelmixer=aa={alpha:.3}[o{i}];[b{i}][o{i}]overlay=x={x}:y={y}:eof_action=repeat",
+            i + 1
+        ));
+    }
+    if !filter_tail.is_empty() {
+        chain.push(',');
+        chain.push_str(filter_tail);
+    }
+    chain.push_str("[vout]");
+    chain
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode(
     input: &JobInput,
@@ -425,14 +461,6 @@ fn encode(
 
     let single = input.segments.len() == 1 && input.segments[0].2 == crate::media::Speed::Normal;
     let mut fc = String::new();
-    let crop = plan.crop.map_or_default(|x| format!("crop=trunc(ih*9/32)*2:ih:(iw-ow)*{x:.6}:0,"));
-    let tail = format!(
-        "{crop}scale={}:{}:flags=lanczos,setsar=1,fps={:.3}{}",
-        plan.width,
-        plan.height,
-        plan.fps,
-        if args.filter_tail.is_empty() { String::new() } else { format!(",{}", args.filter_tail) }
-    );
     let audible: Vec<(usize, f32)> = input.volumes.iter().copied().enumerate().filter(|(_, v)| *v > 0.001).collect();
     let n = input.segments.len();
 
@@ -444,7 +472,7 @@ fn encode(
         fc.push_str(&format!("{ins}amix=inputs={}:normalize=0:duration=longest[amix];", audible.len()));
     }
     if single {
-        fc.push_str(&format!("[0:v:0]{tail}[vout]"));
+        fc.push_str(&video_chain("[0:v:0]", plan, &args.filter_tail));
         if !audible.is_empty() {
             fc.push_str(";[amix]anull[aout]");
         }
@@ -473,7 +501,8 @@ fn encode(
         if a == 1 {
             fc.push_str("[aout]");
         }
-        fc.push_str(&format!(";[vc]{tail}[vout]"));
+        fc.push(';');
+        fc.push_str(&video_chain("[vc]", plan, &args.filter_tail));
     }
 
     let _ = std::fs::create_dir_all(crate::config::cache_dir());
@@ -498,6 +527,10 @@ fn encode(
             cmd.args(["-ss", &format!("{a:.3}"), "-t", &format!("{:.3}", b - a)]);
         }
         cmd.arg("-i").arg(&input.src);
+        // Inputs 1, 2 … are the pictures, in the order video_chain uses them.
+        for overlay in &plan.overlays {
+            cmd.arg("-i").arg(&overlay.image);
+        }
         cmd.args(["-filter_complex", &fc, "-map", "[vout]"]);
         cmd.args(&args.codec);
         if let Some(p) = pass {
@@ -614,6 +647,7 @@ mod tests {
             preset,
             res: Res::Source,
             crop: None,
+            overlays: Vec::new(),
             fps: Fps::Source,
             codec: Codec::H264,
             encoder_key: "auto".into(),
@@ -645,6 +679,105 @@ mod tests {
         })
         .expect("export");
         println!("exported {bytes} bytes");
+    }
+
+    fn overlay(image: PathBuf, x: f32, y: f32, size: f32, opacity: f32) -> ImageOverlay {
+        ImageOverlay { label: "test".into(), image, aspect: 1.0, x, y, size, opacity }
+    }
+
+    #[test]
+    fn pictures_go_between_scaling_and_the_encoder_steps() {
+        let mut s = settings(Preset::Medium);
+        s.overlays = vec![overlay("a.png".into(), 0.5, 0.5, 0.25, 1.0), overlay("b.png".into(), 0.0, 1.0, 0.1, 0.5)];
+        let probe = Probe { width: 1920, height: 1080, fps: 60.0, duration: 10.0, ..Default::default() };
+        let p = plan(&s, &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
+        assert!(!p.copy, "pictures need a re-encode");
+        let chain = video_chain("[0:v:0]", &p, "format=nv12,hwupload");
+        assert_eq!(
+            chain,
+            "[0:v:0]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[b0];\
+             [1:v]scale=480:480:flags=lanczos,format=rgba,colorchannelmixer=aa=1.000[o0];[b0][o0]overlay=x=720:y=300:eof_action=repeat[b1];\
+             [2:v]scale=192:192:flags=lanczos,format=rgba,colorchannelmixer=aa=0.500[o1];[b1][o1]overlay=x=-96:y=984:eof_action=repeat,\
+             format=nv12,hwupload[vout]"
+        );
+        let bare = plan(&settings(Preset::Medium), &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
+        assert_eq!(video_chain("[vc]", &bare, ""), "[vc]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[vout]");
+    }
+
+    /// Exports a black clip with a red picture on it and checks the pixels where it should
+    /// be, with and without the vertical crop and with cut sections.
+    #[test]
+    fn pictures_are_burned_in_where_placed() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-overlay-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("black.mp4");
+        let st = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=black:size=1280x720:rate=30:duration=3"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let red = dir.join("red.png");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
+        let probe = crate::media::probe(&src).expect("probe");
+        let sw = crate::encoders::detect().into_iter().find(|e| e.name == "libx264");
+
+        let pixel = |video: &Path, x: u32, y: u32, w: u32| -> [u8; 3] {
+            let out = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-ss", "1", "-i"])
+                .arg(video)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output()
+                .unwrap();
+            let i = ((y * w + x) * 3) as usize;
+            [out.stdout[i], out.stdout[i + 1], out.stdout[i + 2]]
+        };
+        let is_red = |p: [u8; 3]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+        let is_black = |p: [u8; 3]| p.iter().all(|c| *c < 40);
+
+        use crate::media::Speed;
+        for (name, crop, segments) in [
+            ("plain", None, vec![(0.0, 3.0, Speed::Normal)]),
+            ("vertical", Some(0.5), vec![(0.0, 1.5, Speed::Normal), (2.0, 3.0, Speed::Normal)]),
+        ] {
+            let mut s = settings(Preset::Medium);
+            s.crop = crop;
+            s.overlays = vec![overlay(red.clone(), 0.25, 0.5, 0.2, 1.0)];
+            let p = plan(&s, &probe, 1, &segments, &[], 1.0);
+            let (w, h) = (p.width, p.height);
+            let out = dir.join(format!("{name}.mp4"));
+            run_job(JobInput {
+                src: src.clone(),
+                out: out.clone(),
+                plan: p,
+                segments,
+                volumes: vec![],
+                encoder: sw.clone(),
+                fallback: None,
+            })
+            .expect("export with a picture");
+            assert!(is_red(pixel(&out, w / 4, h / 2, w)), "{name}: picture at its centre");
+            assert!(is_black(pixel(&out, w * 3 / 4, h / 2, w)), "{name}: rest of the frame untouched");
+            assert!(is_black(pixel(&out, w / 4, h / 2 + w / 5, w)), "{name}: picture is its set size");
+        }
+
+        let mut s = settings(Preset::Medium);
+        s.overlays = vec![overlay(dir.join("gone.png"), 0.5, 0.5, 0.2, 1.0)];
+        let p = plan(&s, &probe, 1, &[(0.0, 3.0, Speed::Normal)], &[], 1.0);
+        let err = run_job(JobInput {
+            src,
+            out: dir.join("x.mp4"),
+            plan: p,
+            segments: vec![(0.0, 3.0, Speed::Normal)],
+            volumes: vec![],
+            encoder: sw,
+            fallback: None,
+        })
+        .unwrap_err();
+        assert!(err.contains("missing"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

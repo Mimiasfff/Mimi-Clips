@@ -3,10 +3,12 @@ use crate::dnd::DragOut;
 use crate::encoders::{self, Api, Codec, Encoder};
 use crate::export::{self, ExportSettings, Fps, Job, Plan, Preset, Res};
 use crate::icons::{self, Icon};
+use crate::image_overlay::{self, ImageOverlay};
 use crate::library::Clip;
 use crate::media::{self, FrameWorker, PlayRequest, Player, Probe, RgbaFrame, human_size};
 use crate::theme::{self, *};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +19,18 @@ const PREVIEW_W: u32 = 1280;
 enum Drag {
     Playhead,
     Handle { seg: usize, start: bool },
+}
+
+/// A picture being dragged in the preview: moved by its body or resized by its corner.
+#[derive(Clone, Copy)]
+enum OverlayDrag {
+    Move(usize),
+    Resize(usize),
+}
+
+/// The grab handle on a selected picture's bottom-right corner.
+fn resize_handle(r: Rect) -> Rect {
+    Rect::from_center_size(r.right_bottom(), Vec2::splat(18.0))
 }
 
 #[derive(Default)]
@@ -57,6 +71,12 @@ pub struct Editor {
     share: Option<Share>,
     share_pending_drag: bool,
     dnd_ok: bool,
+    overlay_tex: HashMap<PathBuf, Option<TextureHandle>>,
+    overlay_sel: Option<usize>,
+    overlay_drag: Option<OverlayDrag>,
+    preset_name: String,
+    /// Where the exported frame sat in the preview last time it was drawn.
+    preview_frame: Rect,
 }
 
 struct Share {
@@ -201,6 +221,12 @@ impl Editor {
                 preset: preset_list[preset_ix].1,
                 res: Res::Source,
                 crop: None,
+                overlays: cfg
+                    .overlay_presets
+                    .iter()
+                    .filter(|p| p.auto_add && p.overlay.image.is_file())
+                    .map(|p| p.overlay.clone())
+                    .collect(),
                 fps: Fps::Source,
                 codec,
                 encoder_key: cfg.export_encoder.clone(),
@@ -214,6 +240,11 @@ impl Editor {
             share: None,
             share_pending_drag: false,
             dnd_ok: false,
+            overlay_tex: HashMap::new(),
+            overlay_sel: None,
+            overlay_drag: None,
+            preset_name: String::new(),
+            preview_frame: Rect::NOTHING,
             clip,
             probe,
         }
@@ -469,6 +500,8 @@ impl Editor {
                     ui.add_space(12.0);
                     self.mixer(ui);
                     ui.add_space(12.0);
+                    self.images_panel(ui, cfg, &mut out);
+                    ui.add_space(12.0);
                     self.export_panel(ui, encoders, cfg, &mut out);
                 });
             });
@@ -481,10 +514,56 @@ impl Editor {
             let aspect = self.probe.width as f32 / self.probe.height.max(1) as f32;
             let (vw, vh) = if pw / ph > aspect { (ph * aspect, ph) } else { (pw, pw / aspect) };
             let (area, resp) = ui.allocate_exact_size(Vec2::new(pw, vh), Sense::click_and_drag());
-            if self.settings.crop.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
-                self.share_pending_drag = true;
-            }
             let vrect = Rect::from_center_size(area.center(), Vec2::new(vw, vh));
+            // The exported frame: the 9:16 window when cropping, otherwise the whole video.
+            let frame = self.settings.crop.map_or(vrect, |x| {
+                let width = vh * 9. / 16.;
+                Rect::from_min_size(vrect.min + Vec2::new((vw - width).max(0.) * x, 0.), Vec2::new(width, vh))
+            });
+            let picture_rects: Vec<Rect> = self
+                .settings
+                .overlays
+                .iter()
+                .map(|o| {
+                    let (x, y, w, h) = image_overlay::placement(o, frame.width(), frame.height());
+                    Rect::from_min_size(frame.min + Vec2::new(x, y), Vec2::new(w, h))
+                })
+                .collect();
+            let picture_at = |p: Pos2| picture_rects.iter().rposition(|r| r.contains(p));
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                let corner = self.overlay_sel.filter(|&s| picture_rects.get(s).is_some_and(|r| resize_handle(*r).contains(p)));
+                self.overlay_drag = corner.map(OverlayDrag::Resize).or_else(|| picture_at(p).map(OverlayDrag::Move));
+                if let Some(OverlayDrag::Move(i) | OverlayDrag::Resize(i)) = self.overlay_drag {
+                    self.select_picture(Some(i));
+                } else if self.settings.crop.is_none() {
+                    self.share_pending_drag = true;
+                }
+            }
+            if let Some(drag) = self.overlay_drag {
+                let d = resp.drag_delta();
+                match drag {
+                    OverlayDrag::Move(i) => {
+                        if let Some(o) = self.settings.overlays.get_mut(i) {
+                            o.x = (o.x + d.x / frame.width()).clamp(0., 1.);
+                            o.y = (o.y + d.y / frame.height()).clamp(0., 1.);
+                        }
+                    }
+                    OverlayDrag::Resize(i) => {
+                        if let Some(o) = self.settings.overlays.get_mut(i) {
+                            o.size = (o.size + d.x * 2. / frame.width()).clamp(image_overlay::MIN_SIZE, 1.);
+                        }
+                    }
+                }
+                ui.ctx().set_cursor_icon(match drag {
+                    OverlayDrag::Move(_) => egui::CursorIcon::Grabbing,
+                    OverlayDrag::Resize(_) => egui::CursorIcon::ResizeNwSe,
+                });
+                if resp.drag_stopped() || !resp.dragged() {
+                    self.overlay_drag = None;
+                }
+            }
             ui.painter().rect_filled(vrect, CornerRadius::same(R_LG), Color32::BLACK);
             if let Some(t) = &self.frame_tex {
                 egui::Image::new(t).corner_radius(CornerRadius::same(R_LG)).paint_at(ui, vrect);
@@ -493,7 +572,7 @@ impl Editor {
             if let Some(x) = &mut self.settings.crop {
                 let width = vh * 9. / 16.;
                 let travel = (vw - width).max(0.);
-                if resp.dragged() && travel > 0. {
+                if resp.dragged() && travel > 0. && self.overlay_drag.is_none() {
                     *x = (*x + resp.drag_delta().x / travel).clamp(0., 1.);
                 }
                 resp.clone().on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -514,8 +593,27 @@ impl Editor {
                 icons::paint(ui.painter(), Icon::Share, pr.left_center() + Vec2::new(14.0, 0.0), 12.0, BLUE());
                 ui.painter().galley(pr.min + Vec2::new(26.0, 5.0), g, WHITE());
             }
+            self.preview_frame = frame;
+            self.paint_pictures(ui, frame, &picture_rects);
+            let hover = resp.hover_pos();
+            if self.overlay_drag.is_none()
+                && let Some(p) = hover
+            {
+                let on_corner = self.overlay_sel.and_then(|s| picture_rects.get(s)).is_some_and(|r| resize_handle(*r).contains(p));
+                if on_corner {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                } else if picture_at(p).is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+            }
             if resp.clicked() {
-                self.toggle_play();
+                match resp.interact_pointer_pos().and_then(picture_at) {
+                    Some(i) => self.select_picture(Some(i)),
+                    None => {
+                        self.select_picture(None);
+                        self.toggle_play();
+                    }
+                }
             }
             ui.add_space(12.0);
             self.transport(ui);
@@ -915,6 +1013,246 @@ impl Editor {
         let gains = self.gains();
         for p in self.player.iter().chain(&self.next_player) {
             p.set_volumes(&gains);
+        }
+    }
+
+    fn select_picture(&mut self, i: Option<usize>) {
+        if i != self.overlay_sel {
+            self.overlay_sel = i;
+            self.preset_name = i.and_then(|i| self.settings.overlays.get(i)).map(|o| o.label.clone()).unwrap_or_default();
+        }
+    }
+
+    /// The picture's texture, loaded once. None if the file can't be read.
+    fn picture_texture(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
+        self.overlay_tex
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let img = image::open(path).ok()?.to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                Some(ctx.load_texture(format!("overlay:{}", path.display()), ci, egui::TextureOptions::LINEAR))
+            })
+            .clone()
+    }
+
+    fn paint_pictures(&mut self, ui: &egui::Ui, frame: Rect, rects: &[Rect]) {
+        let painter = ui.painter().with_clip_rect(frame);
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        for (i, rect) in rects.iter().enumerate() {
+            let (path, opacity) = (self.settings.overlays[i].image.clone(), self.settings.overlays[i].opacity);
+            match self.picture_texture(ui.ctx(), &path) {
+                Some(t) => {
+                    painter.image(t.id(), *rect, uv, Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+                }
+                None => {
+                    painter.rect_filled(*rect, 0.0, RED().gamma_multiply(0.4));
+                }
+            }
+        }
+        if let Some(rect) = self.overlay_sel.and_then(|s| rects.get(s)) {
+            let p = ui.painter();
+            theme::stroke_rect(p, *rect, 0, Stroke::new(1.5, PINK()));
+            let handle = resize_handle(*rect);
+            p.circle_filled(handle.center(), 6.0, WHITE());
+            p.circle_stroke(handle.center(), 6.0, Stroke::new(1.5, PINK()));
+        }
+    }
+
+    fn images_panel(&mut self, ui: &mut egui::Ui, cfg: &mut Config, out: &mut EditorOut) {
+        let ctx = ui.ctx().clone();
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Images");
+            if self.settings.overlays.is_empty() {
+                ui.label(RichText::new("Put a logo, watermark or sticker on your clip.").font(font(12.0)).color(DIM()));
+            }
+            ui.add_space(4.0);
+            let mut remove = None;
+            for i in 0..self.settings.overlays.len() {
+                let sel = self.overlay_sel == Some(i);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(
+                    rect,
+                    CornerRadius::same(R_MD),
+                    if sel {
+                        BG3()
+                    } else if resp.hovered() {
+                        BG2()
+                    } else {
+                        BG1()
+                    },
+                );
+                if sel {
+                    theme::stroke_rect(p, rect, R_MD, Stroke::new(1.0, PINK().gamma_multiply(0.6)));
+                }
+                let thumb = Rect::from_min_size(rect.left_top() + Vec2::new(7.0, 7.0), Vec2::splat(30.0));
+                let path = self.settings.overlays[i].image.clone();
+                if let Some(t) = self.picture_texture(&ctx, &path) {
+                    let [w, h] = t.resolution();
+                    let fit = Rect::from_center_size(thumb.center(), egui::vec2(w as f32, h as f32) * (30.0 / w.max(h) as f32));
+                    ui.painter().image(t.id(), fit, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                let label = &self.settings.overlays[i].label;
+                ui.painter().text(rect.left_center() + Vec2::new(46.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(13.0), TEXT());
+                let remove_rect = Rect::from_center_size(rect.right_center() - Vec2::new(44.0, 0.0), Vec2::new(76.0, 26.0));
+                if ui
+                    .put(remove_rect, egui::Button::new(RichText::new("Remove").font(font(12.0))).wrap_mode(egui::TextWrapMode::Extend))
+                    .clicked()
+                {
+                    remove = Some(i);
+                } else if resp.clicked() {
+                    self.select_picture(if sel { None } else { Some(i) });
+                }
+                ui.add_space(2.0);
+                if sel {
+                    self.picture_controls(ui, i, cfg, out);
+                }
+            }
+            if let Some(i) = remove {
+                self.settings.overlays.remove(i);
+                self.overlay_drag = None;
+                self.select_picture(None);
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Add image…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_title("Pick a picture to put on your clip")
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+                        .set_directory(dirs::picture_dir().unwrap_or_default())
+                        .pick_file()
+                {
+                    match image_overlay::import(&path) {
+                        Ok(o) => self.add_picture(o),
+                        Err(e) => out.toasts.push((e, RED())),
+                    }
+                }
+                if !cfg.overlay_presets.is_empty() {
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt("add-preset").width(150.0).selected_text("Add a saved image").show_ui(ui, |ui| {
+                        for (ix, preset) in cfg.overlay_presets.iter().enumerate() {
+                            if ui.selectable_label(false, &preset.name).clicked() {
+                                chosen = Some(ix);
+                            }
+                        }
+                    });
+                    if let Some(preset) = chosen.map(|ix| &cfg.overlay_presets[ix]) {
+                        if preset.overlay.image.is_file() {
+                            self.add_picture(preset.overlay.clone());
+                        } else {
+                            out.toasts.push((
+                                format!("The picture for \u{201c}{}\u{201d} is missing. Delete the preset and save it again.", preset.name),
+                                RED(),
+                            ));
+                        }
+                    }
+                }
+            });
+            if !self.settings.overlays.is_empty() {
+                ui.label(
+                    RichText::new("Drag a picture in the preview to move it, or its corner to resize it.").font(font(11.5)).color(FAINT()),
+                );
+            }
+            if !cfg.overlay_presets.is_empty() {
+                egui::CollapsingHeader::new(RichText::new(format!("Saved images ({})", cfg.overlay_presets.len())).font(font_semi(13.0)))
+                    .id_salt("saved-images")
+                    .show(ui, |ui| self.manage_presets(ui, cfg));
+            }
+        });
+    }
+
+    fn add_picture(&mut self, overlay: ImageOverlay) {
+        self.settings.overlays.push(overlay);
+        let last = self.settings.overlays.len() - 1;
+        self.select_picture(Some(last));
+        self.preset_name = self.settings.overlays[last].label.clone();
+    }
+
+    /// Size, opacity and "save as preset" for the selected picture.
+    fn picture_controls(&mut self, ui: &mut egui::Ui, i: usize, cfg: &mut Config, out: &mut EditorOut) {
+        egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 4, top: 2, bottom: 8 }).show(ui, |ui| {
+            let o = &mut self.settings.overlays[i];
+            egui::Grid::new(("picture", i)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Size").font(font(12.0)).color(DIM()));
+                ui.add(egui::Slider::new(&mut o.size, image_overlay::MIN_SIZE..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.end_row();
+                ui.label(RichText::new("Opacity").font(font(12.0)).color(DIM()));
+                ui.add(egui::Slider::new(&mut o.opacity, 0.05..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let field =
+                    egui::TextEdit::singleline(&mut self.preset_name).hint_text("Preset name").desired_width(ui.available_width() - 104.0);
+                let entered = ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let name = self.preset_name.trim().to_string();
+                let existing = cfg.overlay_presets.iter().position(|p| !name.is_empty() && p.name.eq_ignore_ascii_case(&name));
+                let label = if existing.is_some() { "Update preset" } else { "Save preset" };
+                if ui.add_enabled(!name.is_empty(), egui::Button::new(label)).clicked() || (entered && !name.is_empty()) {
+                    let mut overlay = self.settings.overlays[i].clone();
+                    match existing {
+                        Some(ix) => {
+                            overlay.label = cfg.overlay_presets[ix].name.clone();
+                            cfg.overlay_presets[ix].overlay = overlay.clone();
+                        }
+                        None => {
+                            overlay.label = image_overlay::free_name(&name, &cfg.overlay_presets, None);
+                            cfg.overlay_presets.push(image_overlay::OverlayPreset {
+                                name: overlay.label.clone(),
+                                overlay: overlay.clone(),
+                                auto_add: false,
+                            });
+                        }
+                    }
+                    self.preset_name = overlay.label.clone();
+                    out.toasts.push((format!("Saved \u{201c}{}\u{201d}", overlay.label), GREEN()));
+                    self.settings.overlays[i] = overlay;
+                    cfg.save();
+                }
+            });
+        });
+    }
+
+    /// Rename, auto-add and delete saved images.
+    fn manage_presets(&mut self, ui: &mut egui::Ui, cfg: &mut Config) {
+        let mut delete = None;
+        let mut changed = false;
+        for ix in 0..cfg.overlay_presets.len() {
+            ui.horizontal(|ui| {
+                let mut name = cfg.overlay_presets[ix].name.clone();
+                let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width() - 78.0));
+                if field.changed() {
+                    cfg.overlay_presets[ix].name = name;
+                }
+                if field.lost_focus() {
+                    let wanted = cfg.overlay_presets[ix].name.clone();
+                    cfg.overlay_presets[ix].name = image_overlay::free_name(&wanted, &cfg.overlay_presets, Some(ix));
+                    changed = true;
+                }
+                if ui.small_button("Delete").clicked() {
+                    delete = Some(ix);
+                }
+            });
+            if ui.checkbox(&mut cfg.overlay_presets[ix].auto_add, RichText::new("Add to every new edit").font(font(12.0))).changed() {
+                changed = true;
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(ix) = delete {
+            let gone = cfg.overlay_presets.remove(ix);
+            let in_use: Vec<&Path> = cfg
+                .overlay_presets
+                .iter()
+                .map(|p| p.overlay.image.as_path())
+                .chain(self.settings.overlays.iter().map(|o| o.image.as_path()))
+                .collect();
+            image_overlay::forget(&gone.overlay.image, &in_use);
+            changed = true;
+        }
+        if changed {
+            cfg.save();
         }
     }
 
@@ -1387,5 +1725,124 @@ fn progress_bar(ui: &mut egui::Ui, frac: f32) {
         let fill = Rect::from_min_size(rect.min, Vec2::new(rect.width() * f, rect.height()));
         let clip = ui.painter_at(fill);
         theme::hgradient(&clip, rect, &[BLUE(), PINK(), WHITE()]);
+    }
+}
+
+/// Drives the real editor UI with simulated mouse input, without a window.
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    struct Harness {
+        ctx: egui::Context,
+        editor: Editor,
+        cfg: Config,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let probe = Probe { width: 1920, height: 1080, fps: 60.0, duration: 5.0, ..Default::default() };
+            let clip = Clip {
+                path: std::env::temp_dir().join("mimiclip-no-such-clip.mp4"),
+                size: 1,
+                modified: std::time::SystemTime::now(),
+                is_export: false,
+                is_shot: false,
+                dims: None,
+                meta: Default::default(),
+            };
+            let cfg = Config::default();
+            let mut editor = Editor::new(clip, probe, &cfg, &ctx);
+            editor.settings.overlays = vec![ImageOverlay {
+                label: "Logo".into(),
+                image: "no-such-picture.png".into(),
+                x: 0.5,
+                y: 0.5,
+                size: 0.2,
+                ..Default::default()
+            }];
+            let mut h = Harness { ctx, editor, cfg, time: 0.0 };
+            h.frame(vec![]);
+            h
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let (editor, cfg) = (&mut self.editor, &mut self.cfg);
+            let mut output = self.ctx.run_ui(input, |ui| {
+                editor.ui(ui, &[], cfg, None);
+            });
+            // No renderer here, so drop the texture uploads on purpose.
+            output.textures_delta.clear();
+        }
+
+        /// Presses at `from`, moves to `to` in small steps and lets go.
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            for step in 1..=10 {
+                self.frame(vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 10.0))]);
+            }
+            self.frame(vec![button(to, false)]);
+            self.frame(vec![]);
+        }
+
+        fn picture(&self) -> &ImageOverlay {
+            &self.editor.settings.overlays[0]
+        }
+
+        fn picture_rect(&self) -> Rect {
+            let f = self.editor.preview_frame;
+            let (x, y, w, h) = image_overlay::placement(self.picture(), f.width(), f.height());
+            Rect::from_min_size(f.min + Vec2::new(x, y), Vec2::new(w, h))
+        }
+    }
+
+    #[test]
+    fn pictures_move_and_resize_by_dragging() {
+        let mut h = Harness::new();
+        let frame = h.editor.preview_frame;
+        assert!(frame.width() > 100.0, "the preview was laid out: {frame:?}");
+
+        // Dragging the picture's body moves it by the same distance in the frame.
+        let start = h.picture_rect().center();
+        h.drag(start, start + Vec2::new(-frame.width() * 0.25, frame.height() * 0.2));
+        assert!((h.picture().x - 0.25).abs() < 0.01, "x {}", h.picture().x);
+        assert!((h.picture().y - 0.7).abs() < 0.01, "y {}", h.picture().y);
+        assert!((h.picture().size - 0.2).abs() < 1e-6, "moving keeps the size");
+        assert_eq!(h.editor.overlay_sel, Some(0), "the dragged picture is selected");
+        assert!(!h.editor.share_pending_drag, "dragging a picture doesn't start drag-to-share");
+
+        // Dragging the selected picture's corner resizes it around its centre.
+        let corner = h.picture_rect().right_bottom();
+        h.drag(corner, corner + Vec2::new(frame.width() * 0.05, 0.0));
+        assert!((h.picture().size - 0.3).abs() < 0.01, "size {}", h.picture().size);
+        assert!((h.picture().x - 0.25).abs() < 0.01, "resizing keeps the position");
+
+        // It can't be dragged out of the frame entirely.
+        let centre = h.picture_rect().center();
+        h.drag(centre, centre + Vec2::new(-frame.width() * 2.0, -frame.height() * 2.0));
+        assert_eq!((h.picture().x, h.picture().y), (0.0, 0.0));
+
+        // Dragging empty video doesn't touch the picture.
+        let before = h.picture().clone();
+        let empty = frame.right_bottom() - Vec2::new(20.0, 20.0);
+        h.drag(empty, empty - Vec2::new(200.0, 100.0));
+        assert_eq!(h.picture(), &before);
     }
 }

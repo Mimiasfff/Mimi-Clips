@@ -256,6 +256,7 @@ pub struct Config {
     pub cleanup_max_days: u32,
 
     pub discord_status: bool,
+    pub overlay_presets: Vec<crate::image_overlay::OverlayPreset>,
 
     pub update_check: bool,
     pub update_channel: UpdateChannel,
@@ -362,6 +363,7 @@ impl Default for Config {
             cleanup_max_gb: 50.0,
             cleanup_max_days: 0,
             discord_status: true,
+            overlay_presets: Vec::new(),
             update_check: false,
             update_channel: UpdateChannel::Stable,
             last_update_check: None,
