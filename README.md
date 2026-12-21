@@ -147,4 +147,6 @@ See the [development and testing guide](CONTRIBUTING.md). When [reporting an iss
 
 ## Credits and licensing
 
+## This project uses the SignPath Foundation for code signing.
+
 MimiClip is written in Rust with [egui](https://github.com/emilk/egui). The code uses [GPL-3.0-or-later](LICENSE). [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound. The artwork in `assets/brand/` belongs to Mimi and is excluded from the code licence. Please replace it in forks.
