@@ -3,6 +3,20 @@ pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
+    (
+        "0.1.4",
+        &[
+            "Record only while a game is running, or the whole desktop as before, from Settings › Recording",
+            "Save clips, mark moments and take screenshots with a controller button combo",
+            "Import clips from Medal, SteelSeries Moments, NVIDIA, AMD, OBS Studio and other apps",
+            "Send a clip to your phone by scanning a QR code",
+            "Post clips to your Discord channels, by hand or automatically",
+            "Take background noise out of your mic when you export or share",
+            "Add your webcam to clips as a layer you can move, resize or hide",
+            "Choose what each audio track records, with a warning when an app can't be recorded on its own",
+            "Your Discord status names the game you're clipping",
+        ],
+    ),
     ("0.1.3", &["Uninstall MimiClip from Settings › Uninstall, removing its settings, caches and logs, and optionally your clips"]),
     (
         "0.1.2",
