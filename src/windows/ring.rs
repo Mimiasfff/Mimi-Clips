@@ -71,6 +71,34 @@ fn decode_time(moof: &[u8]) -> Option<u64> {
     }
 }
 
+/// Maps the recording's clock to real time. A fragment comes out just after
+/// the next one starts, so each arrival bounds when that moment was
+/// recorded; the lowest recent bound is the closest.
+#[derive(Default)]
+pub struct Clock {
+    arrived: Option<f64>,
+    bounds: VecDeque<f64>,
+}
+
+impl Clock {
+    /// The fragment that starts `start` seconds into the recording arrived at
+    /// `now`, in Unix seconds.
+    pub fn arrived(&mut self, start: f64, now: f64) {
+        if let Some(prev) = self.arrived {
+            self.bounds.push_back(prev - start);
+            if self.bounds.len() > 120 {
+                self.bounds.pop_front();
+            }
+        }
+        self.arrived = Some(now);
+    }
+
+    /// When the moment `t` seconds into the recording was recorded, in Unix seconds.
+    pub fn real(&self, t: f64) -> Option<f64> {
+        self.bounds.iter().copied().reduce(f64::min).map(|c| c + t)
+    }
+}
+
 impl Ring {
     pub fn new(seconds: u32, disk: Option<PathBuf>) -> Self {
         Self { header: vec![], fragments: VecDeque::new(), seconds: seconds.max(1) as u64, disk }
@@ -104,6 +132,10 @@ impl Ring {
             }
         }
     }
+    /// Where the newest fragment starts, in seconds of the recording.
+    pub fn newest_start(&self) -> Option<f64> {
+        self.fragments.back().map(|f| f.start as f64 / 90_000.0)
+    }
     pub fn stats(&self) -> (usize, usize) {
         (self.fragments.len(), self.fragments.iter().map(|f| f.bytes).sum())
     }
@@ -117,6 +149,10 @@ impl Ring {
 }
 
 impl Snapshot {
+    /// Where the saved video starts, in seconds of the recording.
+    pub fn start(&self) -> Option<f64> {
+        self.fragments.first().map(|f| f.start as f64 / 90_000.0)
+    }
     fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(&self.header)?;
         for fragment in &self.fragments {

@@ -27,6 +27,12 @@ impl App {
         self.dnd.as_mut().ok_or_else(|| "The clipboard isn't available.".to_string())?.copy(files)
     }
 
+    /// Mic noise removal for exports and shares of this clip, if it's on.
+    pub(super) fn mic_denoise(&self, clip: &Clip) -> Option<export::Denoise> {
+        let m = &self.cfg.mic_cleanup;
+        if m.enabled { export::Denoise::new(m.level, clip.mic_tracks()) } else { None }
+    }
+
     pub(super) fn start_discord_copy(&mut self, clip: &Clip) {
         let Some(probe) = clip.meta.probe.clone() else {
             self.toast("Still reading this clip – try again in a second", PINK());
@@ -37,6 +43,8 @@ impl App {
         }
         let mb = self.cfg.discord_mb;
         let s = ExportSettings {
+            denoise: self.mic_denoise(clip),
+            webcam: self.cam_layer(clip),
             preset: Preset::Target(mb),
             res: Res::Source,
             crop: None,

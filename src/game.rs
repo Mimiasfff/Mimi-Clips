@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const DESKTOP: &str = "Desktop";
+pub const DESKTOP: &str = "Desktop";
 
 const IGNORE_EXE: &[&str] = &[
     "wineserver",
@@ -274,10 +274,14 @@ fn acf_name(acf: &str) -> Option<String> {
 pub struct Found {
     pub name: String,
     pub icon: Option<IconSrc>,
+    /// Surely a game, as opposed to whatever app is in front, which Windows
+    /// clip names fall back to. Games only recording needs a sure one.
+    pub sure: bool,
 }
 
+#[cfg(unix)]
 fn found(name: impl Into<String>, icon: Option<IconSrc>) -> Option<Found> {
-    Some(Found { name: name.into(), icon })
+    Some(Found { name: name.into(), icon, sure: true })
 }
 
 #[cfg(unix)]
@@ -472,7 +476,11 @@ const LINGER: Duration = Duration::from_secs(120);
 #[derive(Default)]
 struct WatchState {
     current: Option<String>,
+    /// `current` is surely a game.
+    sure: bool,
     last: Option<(String, Instant)>,
+    /// The last time a sure game was seen.
+    last_game: Option<(String, Instant)>,
     custom: Vec<CustomGame>,
     icons: u64,
 }
@@ -500,12 +508,20 @@ impl Watch {
                 let mut prev_at = Instant::now();
                 #[cfg(unix)]
                 let mut cycle: u32 = 0;
+                // The last game in front: its process, program and name.
+                #[cfg(windows)]
+                let mut playing: Option<(u32, PathBuf, String)> = None;
                 loop {
                     if !a.load(Ordering::Relaxed) {
                         #[cfg(unix)]
                         prev.clear();
+                        #[cfg(windows)]
+                        {
+                            playing = None;
+                        }
                         if let Ok(mut st) = s.lock() {
                             st.current = None;
+                            st.sure = false;
                         }
                         std::thread::park();
                         #[cfg(unix)]
@@ -517,7 +533,13 @@ impl Watch {
                     let custom = s.lock().map(|st| st.custom.clone()).unwrap_or_default();
                     let now = Instant::now();
                     #[cfg(windows)]
-                    let (hit, first) = (windows::foreground(&custom), false);
+                    let (hit, first) = {
+                        let front = windows::foreground(&custom);
+                        if let Some((Found { name, icon: Some(IconSrc::Exe(exe)), sure: true }, pid)) = &front {
+                            playing = Some((*pid, exe.clone(), name.clone()));
+                        }
+                        (front.map(|(f, _)| f), false)
+                    };
                     #[cfg(unix)]
                     let (hit, first) = {
                         let full = prev.is_empty() || cycle.is_multiple_of(6);
@@ -540,14 +562,25 @@ impl Watch {
                         (hit, first)
                     };
                     let mut new_icon = false;
-                    if let Some(Found { name, icon: Some(src) }) = &hit
+                    if let Some(Found { name, icon: Some(src), .. }) = &hit
                         && tried_icons.insert(name.clone())
                     {
                         new_icon = crate::gameicon::ensure(name, src);
                     }
+                    let sure = hit.as_ref().is_some_and(|f| f.sure);
                     let game = hit.map(|f| f.name);
+                    // A game the player switched away from still runs.
+                    #[cfg(windows)]
+                    let background = if sure {
+                        None
+                    } else {
+                        playing.take_if(|(pid, exe, _)| !windows::still_running(*pid, exe));
+                        playing.as_ref().map(|(_, _, name)| name.clone())
+                    };
+                    #[cfg(unix)]
+                    let background: Option<String> = None;
                     if let Ok(mut st) = s.lock() {
-                        if st.current != game || new_icon {
+                        if st.current != game || st.sure != sure || new_icon {
                             ctx.request_repaint();
                         }
                         if new_icon {
@@ -555,8 +588,15 @@ impl Watch {
                         }
                         if let Some(g) = &game {
                             st.last = Some((g.clone(), now));
+                            if sure {
+                                st.last_game = Some((g.clone(), now));
+                            }
+                        }
+                        if let Some(g) = background {
+                            st.last_game = Some((g, now));
                         }
                         st.current = game;
+                        st.sure = sure;
                     }
                     std::thread::park_timeout(if first { Duration::from_secs(1) } else { EVERY });
                 }
@@ -587,6 +627,44 @@ impl Watch {
         self.state.lock().ok()?.current.clone()
     }
 
+    /// What's being clipped, for the Discord status: the game, or the desktop.
+    /// A game you alt-tab out of keeps the name for a while, the same as clip
+    /// names. Cheap enough to call every frame: it only reads what the
+    /// watcher found.
+    pub fn clipping(&self) -> String {
+        self.seen_within(LINGER).unwrap_or_else(|| DESKTOP.into())
+    }
+
+    /// The game or app running now, or the last one seen within `within`.
+    fn seen_within(&self, within: Duration) -> Option<String> {
+        let st = self.state.lock().ok()?;
+        let lingering = st.last.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g);
+        st.current.as_ref().or(lingering).cloned()
+    }
+
+    /// The game running now, only when it's surely a game: on Windows the
+    /// app in front can be anything.
+    pub fn game_now(&self) -> Option<String> {
+        let st = self.state.lock().ok()?;
+        st.current.clone().filter(|_| st.sure)
+    }
+
+    /// The game running now, or the last one seen within `within`.
+    pub fn game_within(&self, within: Duration) -> Option<String> {
+        let st = self.state.lock().ok()?;
+        let now = st.current.as_ref().filter(|_| st.sure);
+        now.or_else(|| st.last_game.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g)).cloned()
+    }
+
+    /// How long ago a game was last seen, if one was.
+    pub fn game_last_seen(&self) -> Option<Duration> {
+        let st = self.state.lock().ok()?;
+        if st.sure && st.current.is_some() {
+            return Some(Duration::ZERO);
+        }
+        st.last_game.as_ref().map(|(_, at)| at.elapsed())
+    }
+
     pub fn for_clip(&self) -> String {
         #[cfg(unix)]
         let mut custom = Vec::new();
@@ -596,7 +674,7 @@ impl Watch {
                 custom = st.custom.clone();
             }
             #[cfg(windows)]
-            if let Some(hit) = windows::foreground(&st.custom) {
+            if let Some((hit, _)) = windows::foreground(&st.custom) {
                 return hit.name;
             }
             if let Some(g) = &st.current {

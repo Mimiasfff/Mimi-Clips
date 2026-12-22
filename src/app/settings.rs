@@ -19,6 +19,8 @@ pub struct SettingsUi {
     update_job: Option<crate::updater::Job>,
     autostart_err: Option<String>,
     pending_scale: Option<f32>,
+    /// For screenshots: scroll the page this far down once.
+    pub dev_scroll: Option<f32>,
 }
 
 const PAGES: &[(SettingsPage, &str, &str)] = &[
@@ -29,7 +31,9 @@ const PAGES: &[(SettingsPage, &str, &str)] = &[
     (SettingsPage::Audio, "Audio", "Game, chat, mic and music tracks"),
     (SettingsPage::Hotkeys, "Hotkeys", "Save and replay shortcuts"),
     (SettingsPage::Storage, "Clips & storage", "Folder, auto-cleanup"),
+    (SettingsPage::Import, "Import", "Clips from other apps"),
     (SettingsPage::Export, "Export", "Default export settings"),
+    (SettingsPage::Sharing, "Sharing", "Discord and your phone"),
     (SettingsPage::Encoders, "Encoders", "GPU and CPU encoders found"),
     (SettingsPage::Updates, "Updates", "Version and what's new"),
     (SettingsPage::Advanced, "Advanced", "Logs, caches, reset"),
@@ -78,6 +82,59 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
 
 pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(font(12.0)).color(DIM()));
+}
+
+/// Picks what a track records: its apps, or a device. Mic picks a microphone.
+pub(super) fn track_source(ui: &mut egui::Ui, i: usize, t: &mut config::AudioTrack, devices: &[encoders::AudioDevice]) {
+    let mic = t.kind == TrackKind::Mic;
+    let (apps_id, apps) = match t.kind {
+        TrackKind::Mic => ("default_input", "Default microphone"),
+        TrackKind::Game => ("", "Apps: everything not on Chat or Music"),
+        TrackKind::Chat => ("", "Apps: the chat apps listed below"),
+        TrackKind::Music => ("", "Apps: the music players listed below"),
+    };
+    let default = t.device == apps_id || (mic && t.device.is_empty());
+    let found = devices.iter().find(|d| d.id == t.device);
+    let current = match found {
+        _ if default => apps.to_string(),
+        Some(d) => d.name.clone(),
+        None if !t.device_name.is_empty() => format!("{} (not connected)", t.device_name),
+        None => format!("{} (not connected)", t.device),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Record from").font(font(12.5)).color(DIM()));
+        egui::ComboBox::from_id_salt(("track-source", i)).width(360.0).selected_text(current).show_ui(ui, |ui| {
+            let mut pick = |ui: &mut egui::Ui, id: &str, name: &str, label: &str| {
+                if ui.selectable_label(t.device == id || (id == apps_id && default), label).clicked() {
+                    t.device = id.to_string();
+                    t.device_name = name.to_string();
+                }
+            };
+            pick(ui, apps_id, "", apps);
+            let listed = |output: bool| devices.iter().filter(move |d| d.output == output && d.id != apps_id);
+            if !mic && listed(true).next().is_some() {
+                ui.label(RichText::new("Everything that plays on").font(font(11.5)).color(FAINT()));
+                for d in listed(true) {
+                    pick(ui, &d.id, &d.name, &d.name);
+                }
+            }
+            if listed(false).next().is_some() {
+                if !mic {
+                    ui.label(RichText::new("Inputs").font(font(11.5)).color(FAINT()));
+                }
+                for d in listed(false) {
+                    pick(ui, &d.id, &d.name, &d.name);
+                }
+            }
+        });
+    });
+    match found {
+        _ if default => {}
+        Some(d) if d.output => hint(ui, &format!("Records everything that plays on {}.", d.name)),
+        Some(d) if !mic => hint(ui, &format!("Records {}.", d.name)),
+        Some(_) => {}
+        None => hint(ui, "MimiClip records it again once it's connected."),
+    }
 }
 
 impl App {
@@ -130,7 +187,11 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(title).font(font_bold(20.0)));
                 ui.add_space(10.0);
-                egui::ScrollArea::vertical().id_salt(("settings", title)).auto_shrink([false, false]).show(ui, |ui| {
+                let mut area = egui::ScrollArea::vertical().id_salt(("settings", title)).auto_shrink([false, false]);
+                if let Some(y) = self.settings_ui.dev_scroll.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show(ui, |ui| {
                     ui.set_max_width(780.0);
                     match self.settings_page {
                         SettingsPage::General => self.page_general(ui),
@@ -143,7 +204,9 @@ impl App {
                             self.page_storage(ui);
                             self.page_cleanup(ui);
                         }
+                        SettingsPage::Import => self.page_import(ui),
                         SettingsPage::Export => self.page_export(ui),
+                        SettingsPage::Sharing => self.page_sharing(ui),
                         SettingsPage::Encoders => self.page_encoders(ui),
                         SettingsPage::Updates => self.page_updates(ui),
                         SettingsPage::Advanced => self.page_advanced(ui),
@@ -155,6 +218,9 @@ impl App {
             });
         });
         if self.cfg != before {
+            if self.cfg.controller != before.controller {
+                self.controller.set(&self.cfg.controller);
+            }
             self.cfg.save();
         }
     }
@@ -173,7 +239,11 @@ impl App {
                     self.settings_ui.autostart_err = set_launch_at_login(true, self.cfg.start_minimized).err();
                 }
             });
-            ui.checkbox(&mut self.cfg.autostart_buffer, "Start the replay buffer when MimiClip opens");
+            let games_only = self.games_only();
+            ui.add_enabled(!games_only, egui::Checkbox::new(&mut self.cfg.autostart_buffer, "Start the replay buffer when MimiClip opens"));
+            if games_only {
+                hint(ui, "Games only recording is on, so the buffer starts when a game opens. Change it in Settings › Recording.");
+            }
             if let Some(e) = &self.settings_ui.autostart_err {
                 ui.label(RichText::new(format!("Couldn't update autostart: {e}")).color(RED()));
             }
@@ -186,7 +256,7 @@ impl App {
             ui.checkbox(&mut self.cfg.discord_status, "Show \u{201c}Playing MimiClip\u{201d} in my Discord status");
             hint(
                 ui,
-                "Friends see what you're doing in MimiClip (browsing, clipping or editing) with buttons to the MimiClip website and GitHub. MimiClip only talks to the Discord app on this computer and never shares your clips or games.",
+                "Friends see what you're doing in MimiClip, such as \u{201c}Clipping VALORANT\u{201d} or \u{201c}Clipping Desktop\u{201d} when no game is detected, with buttons to the MimiClip website and GitHub. MimiClip only talks to the Discord app on this computer and never shares your clips.",
             );
         });
         card(ui, "When a clip is saved", |ui| {
@@ -462,6 +532,12 @@ impl App {
             });
             hint(ui, "In the file name, {title} is the clip's title, {game} the game and {date} today's date.");
         });
+        card(ui, "After exporting", |ui| {
+            ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");
+        });
+    }
+
+    fn page_sharing(&mut self, ui: &mut egui::Ui) {
         card(ui, "Discord copies", |ui| {
             ui.horizontal(|ui| {
                 ui.label("\u{201c}Make a Discord copy\u{201d} fits clips into");
@@ -481,8 +557,53 @@ impl App {
                 "Right-click a clip in the library and choose Make a Discord copy. It's saved in Exports and copied, ready to paste with Ctrl+V.",
             );
         });
-        card(ui, "After exporting", |ui| {
-            ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");
+        card(ui, "Post to Discord", |ui| self.discord_channels_card(ui));
+        card(ui, "Send to phone", |ui| {
+            use crate::config::PhoneSend;
+            ui.checkbox(&mut self.cfg.phone.enabled, "Offer \u{201c}Send to phone\u{201d} on clips");
+            ui.add_enabled_ui(self.cfg.phone.enabled, |ui| {
+                egui::Grid::new("phone").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    ui.label("Send");
+                    let label = |s: PhoneSend| match s {
+                        PhoneSend::Auto => "The clip, or a copy if the phone can't play it",
+                        PhoneSend::Original => "The clip as it is",
+                        PhoneSend::Friendly => "Always a phone-friendly copy",
+                    };
+                    egui::ComboBox::from_id_salt("phone-send").width(300.0).selected_text(label(self.cfg.phone.send)).show_ui(ui, |ui| {
+                        for s in [PhoneSend::Auto, PhoneSend::Original, PhoneSend::Friendly] {
+                            ui.selectable_value(&mut self.cfg.phone.send, s, label(s));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Link works for");
+                    egui::ComboBox::from_id_salt("phone-minutes").width(120.0).selected_text(format!("{} min", self.cfg.phone.minutes)).show_ui(
+                        ui,
+                        |ui| {
+                            for m in [5, 15, 30, 60] {
+                                ui.selectable_value(&mut self.cfg.phone.minutes, m, format!("{m} min"));
+                            }
+                        },
+                    );
+                    ui.end_row();
+                    ui.label("Port");
+                    ui.horizontal(|ui| {
+                        let mut fixed = self.cfg.phone.port != 0;
+                        if ui.checkbox(&mut fixed, "Always use").changed() {
+                            self.cfg.phone.port = if fixed { 47615 } else { 0 };
+                        }
+                        if fixed {
+                            ui.add(egui::DragValue::new(&mut self.cfg.phone.port).range(1024..=65535));
+                        } else {
+                            ui.label(RichText::new("any free one").color(DIM()));
+                        }
+                    });
+                    ui.end_row();
+                });
+                hint(
+                    ui,
+                    "Right-click a clip and choose Send to phone, then scan the code with your phone. The clip goes straight from this computer to your phone over your own network, never through the internet. A phone-friendly copy is H.264 with all audio mixed into one track, at 1080p at most.",
+                );
+            });
         });
     }
 
@@ -548,7 +669,13 @@ impl App {
         }
         let max_bytes = (self.cfg.cleanup_max_gb.max(0.0) as f64 * 1e9) as u64;
         let max_age = (self.cfg.cleanup_max_days > 0).then(|| std::time::Duration::from_secs(self.cfg.cleanup_max_days as u64 * 86400));
-        crate::library::cleanup_candidates(&self.lib.clips, max_bytes, max_age, std::time::SystemTime::now())
+        crate::library::cleanup_candidates(
+            &self.lib.clips,
+            max_bytes,
+            max_age,
+            self.cfg.import.keep_from_cleanup,
+            std::time::SystemTime::now(),
+        )
     }
 
     pub(super) fn run_cleanup(&mut self) {

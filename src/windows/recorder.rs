@@ -30,10 +30,19 @@ pub struct SaveRequest {
     pub tracks: Vec<TrackKind>,
     pub seconds: u32,
     pub marks: Vec<f64>,
+    /// When the clip's first frame was recorded, in Unix seconds. The
+    /// recorder fills it in; the webcam is cut to match.
+    pub started: Option<f64>,
 }
 pub enum RecEvent {
     Saved(PathBuf, SaveRequest),
     Error(String),
+    /// Something the user should know about the recording, such as an app
+    /// whose sound can't be recorded on its own.
+    Notice {
+        title: String,
+        body: String,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecState {
@@ -107,7 +116,7 @@ fn cpu_ticks(child: &OwnedHandle) -> Option<u64> {
 }
 
 // A crash or forced app exit must also terminate the screen recorder.
-fn guard(child: &Child) -> std::io::Result<OwnedHandle> {
+pub(crate) fn guard(child: &Child) -> std::io::Result<OwnedHandle> {
     unsafe {
         let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if h.is_null() {
@@ -440,21 +449,34 @@ impl Recorder {
             }
         });
         if let Some(pipe) = child.stdin.take() {
-            let log = self.log.clone();
+            let (log, tx, ctx) = (self.log.clone(), self.tx.clone(), self.ctx.clone());
             thread::spawn(move || {
-                if let Err(e) = crate::audio::capture(pipe, tracks, |s| {
-                    let reason = if s.starts_with("Mic unavailable") {
-                        "Microphone unavailable"
-                    } else if s.starts_with("Cannot isolate") {
-                        "Session isolation unavailable, using desktop audio"
-                    } else if s.starts_with("Desktop audio") {
-                        "Desktop audio unavailable"
-                    } else {
-                        "Audio device lost"
-                    };
-                    diag::warn("Audio", reason);
-                    log.push(s)
-                }) {
+                let notice = |title, body| {
+                    let _ = tx.send(RecEvent::Notice { title, body });
+                    ctx.request_repaint();
+                };
+                if let Err(e) = crate::audio::capture(
+                    pipe,
+                    tracks,
+                    |s| {
+                        let reason = if s.starts_with("Mic unavailable") {
+                            "Microphone unavailable"
+                        } else if s.starts_with("Cannot isolate") {
+                            "Session isolation unavailable, using desktop audio"
+                        } else if s.starts_with("Desktop audio") {
+                            "Desktop audio unavailable"
+                        } else if s.contains("device unavailable") {
+                            "Picked audio device unavailable"
+                        } else if s.starts_with("Sound missing") {
+                            "App sound taken before it could be recorded"
+                        } else {
+                            "Audio device lost"
+                        };
+                        diag::warn("Audio", reason);
+                        log.push(s)
+                    },
+                    notice,
+                ) {
                     diag::error("Audio", format!("WASAPI capture stopped | {}", diag::failure(&e.to_string())));
                     log.push(format!("Audio error: {e}"));
                 }
@@ -472,9 +494,13 @@ impl Recorder {
             let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
             let mut received = 0u64;
             let mut writers: Vec<thread::JoinHandle<()>> = vec![];
+            let mut clock = ring::Clock::default();
             loop {
                 let read = ring.read_fragment(&mut input);
                 if read.is_ok() {
+                    if let Some(at) = ring.newest_start() {
+                        clock.arrived(at, crate::webcam::now());
+                    }
                     ready.store(true, Ordering::Release);
                     received += 1;
                     if received == 1 {
@@ -504,7 +530,7 @@ impl Recorder {
                     }
                 }
                 writers.retain(|h| !h.is_finished());
-                for request in requests.try_iter() {
+                for mut request in requests.try_iter() {
                     let (count, bytes) = ring.stats();
                     diag::detail(
                         "Clip",
@@ -512,6 +538,7 @@ impl Recorder {
                     );
                     let (snap, dir, tx, ctx, pending) =
                         (ring.snapshot(request.seconds), dir.clone(), tx.clone(), ctx.clone(), pending.clone());
+                    request.started = snap.as_ref().and_then(|s| s.start()).and_then(|s| clock.real(s));
                     writers.push(thread::spawn(move || {
                         let now = Instant::now();
                         let result =
@@ -629,11 +656,15 @@ mod tests {
                 for _ in 0..8 {
                     ring.read_fragment(&mut data).unwrap();
                 }
+                let newest = ring.newest_start().unwrap();
+                assert!((newest - 7.0).abs() < 0.1, "newest fragment at {newest} s");
                 let short = ring.snapshot(1).unwrap().save(dir.path()).unwrap();
                 let short = crate::media::probe(&short).unwrap();
                 assert!((0.9..1.2).contains(&short.duration), "short replay: {}", short.duration);
                 assert_eq!(short.audio_streams, expected);
                 let snap = ring.snapshot(3).unwrap();
+                let from = snap.start().unwrap();
+                assert!((newest - from - 2.0).abs() < 0.1, "a 3 s replay starts 2 s before the newest fragment: {from}");
                 drop(ring);
                 let clip = snap.save(dir.path()).unwrap();
                 let other = snap.save(dir.path()).unwrap();
@@ -645,6 +676,25 @@ mod tests {
                 assert!(crate::media::frame_at(&clip, 1.0, 160, pr.width, pr.height).is_some());
             }
         }
+    }
+
+    #[test]
+    fn clock_finds_when_fragments_were_recorded() {
+        let mut clock = ring::Clock::default();
+        assert_eq!(clock.real(0.0), None);
+        // Recording began at 1000 s. Fragment k (k to k+1 s) comes out 30-90 ms
+        // after k+1 s, once the next one begins.
+        for (k, lag) in [0.09, 0.03, 0.05, 0.07, 0.04].into_iter().enumerate() {
+            clock.arrived(k as f64, 1000.0 + (k + 1) as f64 + lag);
+        }
+        let t = clock.real(2.5).unwrap();
+        assert!((t - 1002.53).abs() < 1e-6, "{t}");
+        // A scene change can start a fragment early (5 to 5.4 s, then 5.4 to
+        // 6 s): each still comes out once the next begins.
+        clock.arrived(5.0, 1005.46);
+        clock.arrived(5.4, 1006.05);
+        clock.arrived(6.0, 1007.05);
+        assert!((clock.real(0.0).unwrap() - 1000.03).abs() < 1e-6);
     }
 
     #[test]

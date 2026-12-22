@@ -1,4 +1,4 @@
-//! "Playing MimiClip" on Discord, with buttons to the website and GitHub.
+//! "Playing MimiClip" on Discord, saying what it clips, with buttons to the website and GitHub.
 //!
 //! MimiClip talks only to the Discord app on this computer, over its local pipe (Windows) or
 //! socket (Linux, including the Flatpak and Snap builds of Discord). Discord then shows the
@@ -23,19 +23,21 @@ const RETRY: Duration = Duration::from_secs(20);
 const REFRESH: Duration = Duration::from_secs(90);
 
 /// What MimiClip is doing, as the status line says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Activity {
     Browsing,
-    Recording,
+    /// Recording what's named: the game MimiClip detects, or the desktop.
+    Recording(String),
     Editing,
 }
 
 impl Activity {
-    fn line(self) -> &'static str {
+    fn line(&self) -> String {
         match self {
-            Activity::Browsing => "Browsing clips",
-            Activity::Recording => "Clipping gameplay",
-            Activity::Editing => "Editing a clip",
+            Activity::Browsing => "Browsing clips".into(),
+            // Discord shows at most 128 characters.
+            Activity::Recording(what) => format!("Clipping {what}").chars().take(128).collect(),
+            Activity::Editing => "Editing a clip".into(),
         }
     }
 }
@@ -56,8 +58,8 @@ impl Presence {
 
     /// Show `activity`, or clear the status with None. Cheap to call every frame.
     pub fn set(&mut self, activity: Option<Activity>) {
-        if self.sent != Some(activity) {
-            self.sent = Some(activity);
+        if self.sent.as_ref() != Some(&activity) {
+            self.sent = Some(activity.clone());
             let _ = self.tx.send(activity);
         }
     }
@@ -76,7 +78,7 @@ fn run(rx: &Receiver<Option<Activity>>) {
             // The app has quit. Closing the connection makes Discord drop the status.
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let Some(activity) = wanted else {
+        let Some(activity) = &wanted else {
             if let Some(mut stream) = discord.take() {
                 let _ = command(&mut stream, json!({ "pid": std::process::id() }));
             }
@@ -89,10 +91,10 @@ fn run(rx: &Receiver<Option<Activity>>) {
             shown = None;
         }
         let Some(stream) = &mut discord else { continue };
-        if shown.is_none_or(|(on, at)| on != activity || at.elapsed() >= REFRESH) {
+        if shown.as_ref().is_none_or(|(on, at)| on != activity || at.elapsed() >= REFRESH) {
             let args = json!({ "pid": std::process::id(), "activity": status(activity, started) });
             match command(stream, args) {
-                Ok(()) => shown = Some((activity, Instant::now())),
+                Ok(()) => shown = Some((activity.clone(), Instant::now())),
                 Err(e) => {
                     log(&format!("status not shown: {e}"));
                     discord = None;
@@ -103,7 +105,7 @@ fn run(rx: &Receiver<Option<Activity>>) {
     }
 }
 
-fn status(activity: Activity, started: u64) -> Value {
+fn status(activity: &Activity, started: u64) -> Value {
     json!({
         "type": 0,
         "details": activity.line(),
@@ -242,7 +244,7 @@ mod tests {
         let mut stream = open().expect("Discord isn't running, or it refused MimiClip's application ID");
         let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         let nonce = "live-test";
-        let args = json!({ "pid": std::process::id(), "activity": status(Activity::Recording, started) });
+        let args = json!({ "pid": std::process::id(), "activity": status(&Activity::Recording("VALORANT".into()), started) });
         write_frame(&mut stream, FRAME, &json!({ "cmd": "SET_ACTIVITY", "args": args, "nonce": nonce })).unwrap();
         let (_, reply) = read_frame(&mut stream).unwrap();
         println!("Discord answered: {reply}");
@@ -257,7 +259,8 @@ mod tests {
     #[ignore = "needs the Discord app running"]
     fn live_discord_through_presence() {
         let mut presence = Presence::new();
-        for activity in [Activity::Browsing, Activity::Recording, Activity::Editing] {
+        let clipping = |what: &str| Activity::Recording(what.into());
+        for activity in [Activity::Browsing, clipping("VALORANT"), clipping("Desktop"), Activity::Editing] {
             presence.set(Some(activity));
             std::thread::sleep(Duration::from_secs(4));
         }
@@ -274,8 +277,11 @@ mod tests {
 
     #[test]
     fn status_has_both_links_within_discord_limits() {
-        for activity in [Activity::Browsing, Activity::Recording, Activity::Editing] {
-            let status = status(activity, 100);
+        let long = Activity::Recording("A game with a very long name ".repeat(10));
+        assert_eq!(long.line().chars().count(), 128, "cut to fit");
+        assert_eq!(Activity::Recording("VALORANT".into()).line(), "Clipping VALORANT");
+        for activity in [Activity::Browsing, Activity::Recording("Desktop".into()), long, Activity::Editing] {
+            let status = status(&activity, 100);
             assert_eq!(status["details"], activity.line());
             assert_eq!(status["timestamps"]["start"], 100);
             let buttons = status["buttons"].as_array().unwrap();
@@ -324,14 +330,14 @@ mod tests {
         });
 
         let mut presence = Presence::new();
-        presence.set(Some(Activity::Recording));
+        presence.set(Some(Activity::Recording("Desktop".into())));
         std::thread::sleep(Duration::from_millis(300));
         presence.set(None);
         let seen = discord.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(seen[0]["cmd"], "SET_ACTIVITY");
-        assert_eq!(seen[0]["args"]["activity"]["details"], "Clipping gameplay");
+        assert_eq!(seen[0]["args"]["activity"]["details"], "Clipping Desktop");
         assert_eq!(seen[0]["args"]["activity"]["buttons"][1]["url"], GITHUB);
         assert!(seen[1]["args"].get("activity").is_none(), "turning it off clears the status");
     }

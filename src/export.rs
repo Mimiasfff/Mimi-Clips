@@ -1,3 +1,4 @@
+use crate::config::NoiseLevel;
 use crate::encoders::{self, Codec, Encoder, RateControl};
 use crate::image_overlay::{self, ImageOverlay};
 use crate::media::Probe;
@@ -77,9 +78,67 @@ impl Fps {
     }
 }
 
+/// A webcam drawn over the video, from the file saved with the clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CamLayer {
+    pub file: PathBuf,
+    pub layer: crate::config::WebcamLayer,
+}
+
+impl CamLayer {
+    /// Left, top, width and height in a `w` by `h` frame.
+    pub fn placement(layer: &crate::config::WebcamLayer, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        use crate::config::Corner;
+        let cw = w * layer.size.clamp(0.05, 0.6);
+        let ch = (cw / layer.aspect.clamp(0.3, 4.0)).min(h);
+        let m = w * 0.02;
+        let x = if matches!(layer.corner, Corner::TopLeft | Corner::BottomLeft) { m } else { w - cw - m };
+        let y = if matches!(layer.corner, Corner::TopLeft | Corner::TopRight) { m } else { h - ch - m };
+        (x.max(0.0), y.max(0.0), cw, ch)
+    }
+}
+
+/// Background noise taken out of some audio tracks: the mic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Denoise {
+    pub level: NoiseLevel,
+    pub tracks: Vec<usize>,
+}
+
+impl Denoise {
+    /// None when there's no track to clean.
+    pub fn new(level: NoiseLevel, tracks: Vec<usize>) -> Option<Denoise> {
+        (!tracks.is_empty()).then_some(Denoise { level, tracks })
+    }
+
+    /// The filters for audio track `i`, ending in a comma, or nothing.
+    fn filters(denoise: Option<&Denoise>, i: usize) -> String {
+        denoise.filter(|d| d.tracks.contains(&i)).map_or_else(String::new, |d| format!("{},", noise_filter(d.level)))
+    }
+}
+
+/// FFmpeg filters for a mic track, tuned on fan, hum and hiss noise: a
+/// high-pass for rumble, an FFT denoiser for steady noise and, for the
+/// stronger levels, a gentle gate that lowers the room between words.
+pub fn noise_filter(level: NoiseLevel) -> &'static str {
+    match level {
+        NoiseLevel::Light => "highpass=f=80,afftdn=nr=12:nf=-50:rf=-60:tn=1",
+        NoiseLevel::Medium => {
+            "highpass=f=80,afftdn=nr=24:nf=-45:rf=-65:tn=1,agate=threshold=0.0025:ratio=2:range=0.25:attack=10:release=300"
+        }
+        NoiseLevel::Strong => {
+            "highpass=f=100,afftdn=nr=36:nf=-40:rf=-75:tn=1,agate=threshold=0.006:ratio=3:range=0.06:attack=10:release=300"
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportSettings {
     pub crop: Option<f32>,
+    /// The webcam over the video.
+    pub webcam: Option<CamLayer>,
+    /// Noise taken out of the mic.
+    pub denoise: Option<Denoise>,
     /// Pictures burned into the video, drawn in order (the last one on top).
     pub overlays: Vec<ImageOverlay>,
     pub preset: Preset,
@@ -94,6 +153,8 @@ pub struct ExportSettings {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub crop: Option<f32>,
+    pub webcam: Option<CamLayer>,
+    pub denoise: Option<Denoise>,
     pub overlays: Vec<ImageOverlay>,
     pub copy: bool,
     pub width: u32,
@@ -154,11 +215,15 @@ pub fn plan(
         && s.crop.is_none()
         && s.overlays.is_empty()
         && untouched_audio
+        && s.denoise.is_none()
+        && s.webcam.is_none()
         && s.res == Res::Source
         && s.fps == Fps::Source
     {
         let frac = duration / probe.duration.max(0.05);
         return Plan {
+            denoise: None,
+            webcam: None,
             copy: true,
             crop: None,
             overlays: Vec::new(),
@@ -208,6 +273,8 @@ pub fn plan(
             let v = v.min(src_kbps * 1.1);
             let est = ((v + a) * 1000.0 / 8.0 * duration) as u64;
             Plan {
+                denoise: s.denoise.clone(),
+                webcam: s.webcam.clone(),
                 copy: false,
                 crop: s.crop,
                 overlays: s.overlays.clone(),
@@ -230,6 +297,8 @@ pub fn plan(
             };
             let v = v.max(300.0);
             Plan {
+                denoise: s.denoise.clone(),
+                webcam: s.webcam.clone(),
                 copy: false,
                 crop: s.crop,
                 overlays: s.overlays.clone(),
@@ -443,9 +512,18 @@ fn run(
 /// The video's filter chain from `input` to `[vout]`: crop, scale and frame rate, then each
 /// picture on top, then the encoder's own steps (such as a hardware upload), which must come
 /// last. Picture n is FFmpeg input n + 1; a still image is held for the whole clip.
-fn video_chain(input: &str, plan: &Plan, filter_tail: &str) -> String {
+fn video_chain(input: &str, plan: &Plan, filter_tail: &str, cam: Option<&str>) -> String {
     let crop = plan.crop.map_or_default(|x| format!("crop=trunc(ih*9/32)*2:ih:(iw-ow)*{x:.6}:0,"));
     let mut chain = format!("{input}{crop}scale={}:{}:flags=lanczos,setsar=1,fps={:.3}", plan.width, plan.height, plan.fps);
+    if let (Some(label), Some(c)) = (cam, &plan.webcam) {
+        let (x, y, w, h) = CamLayer::placement(&c.layer, plan.width as f32, plan.height as f32);
+        let (ew, eh) = (even(f64::from(w)), even(f64::from(h)));
+        chain.push_str(&format!(
+            "[bcam];{label}scale={ew}:{eh}:flags=bicubic,setsar=1[camv];[bcam][camv]overlay=x={}:y={}:eof_action=pass",
+            x.round() as i32,
+            y.round() as i32
+        ));
+    }
     for (i, overlay) in plan.overlays.iter().enumerate() {
         let (left, top, w, h) = image_overlay::placement(overlay, plan.width as f32, plan.height as f32);
         let (ew, eh) = (even(f64::from(w)), even(f64::from(h)));
@@ -482,17 +560,19 @@ fn encode(
     let single = input.segments.len() == 1 && input.segments[0].2 == crate::media::Speed::Normal;
     let mut fc = String::new();
     let audible: Vec<(usize, f32)> = input.volumes.iter().copied().enumerate().filter(|(_, v)| *v > 0.001).collect();
+    // The webcam is the input after the pictures.
+    let cam_input = plan.webcam.as_ref().map(|_| 1 + plan.overlays.len());
     let n = input.segments.len();
 
     if !audible.is_empty() {
         for (i, v) in &audible {
-            fc.push_str(&format!("[0:a:{i}]volume={v:.3},aresample=48000[t{i}];"));
+            fc.push_str(&format!("[0:a:{i}]{}volume={v:.3},aresample=48000[t{i}];", Denoise::filters(plan.denoise.as_ref(), *i)));
         }
         let ins: String = audible.iter().map(|(i, _)| format!("[t{i}]")).collect();
         fc.push_str(&format!("{ins}amix=inputs={}:normalize=0:duration=longest[amix];", audible.len()));
     }
     if single {
-        fc.push_str(&video_chain("[0:v:0]", plan, &args.filter_tail));
+        fc.push_str(&video_chain("[0:v:0]", plan, &args.filter_tail, cam_input.map(|w| format!("[{w}:v]")).as_deref()));
         if !audible.is_empty() {
             fc.push_str(";[amix]anull[aout]");
         }
@@ -516,13 +596,23 @@ fn encode(
                 cat.push_str(&format!("[a{i}]"));
             }
         }
+        if let Some(w) = cam_input {
+            // The webcam is cut and sped up just like the video.
+            let cs: String = (0..n).map(|i| format!("[cs{i}]")).collect();
+            fc.push_str(&format!("[{w}:v]split={n}{cs};"));
+            for (i, (a, b, speed)) in input.segments.iter().enumerate() {
+                fc.push_str(&format!("[cs{i}]trim=start={a:.3}:end={b:.3},setpts=(PTS-STARTPTS)/{}[c{i}];", speed.rate()));
+            }
+            let cc: String = (0..n).map(|i| format!("[c{i}]")).collect();
+            fc.push_str(&format!("{cc}concat=n={n}:v=1:a=0[camc];"));
+        }
         let a = if audible.is_empty() { 0 } else { 1 };
         fc.push_str(&format!("{cat}concat=n={n}:v=1:a={a}[vc]"));
         if a == 1 {
             fc.push_str("[aout]");
         }
         fc.push(';');
-        fc.push_str(&video_chain("[vc]", plan, &args.filter_tail));
+        fc.push_str(&video_chain("[vc]", plan, &args.filter_tail, cam_input.map(|_| "[camc]")));
     }
 
     let _ = std::fs::create_dir_all(crate::config::cache_dir());
@@ -550,6 +640,13 @@ fn encode(
         // Inputs 1, 2 … are the pictures, in the order video_chain uses them.
         for overlay in &plan.overlays {
             cmd.arg("-i").arg(&overlay.image);
+        }
+        if let Some(cam) = &plan.webcam {
+            if single {
+                let (a, b, _) = input.segments[0];
+                cmd.args(["-ss", &format!("{a:.3}"), "-t", &format!("{:.3}", b - a)]);
+            }
+            cmd.arg("-i").arg(&cam.file);
         }
         cmd.args(["-filter_complex", &fc, "-map", "[vout]"]);
         cmd.args(&args.codec);
@@ -664,6 +761,8 @@ mod tests {
 
     fn settings(preset: Preset) -> ExportSettings {
         ExportSettings {
+            denoise: None,
+            webcam: None,
             preset,
             res: Res::Source,
             crop: None,
@@ -712,7 +811,7 @@ mod tests {
         let probe = Probe { width: 1920, height: 1080, fps: 60.0, duration: 10.0, ..Default::default() };
         let p = plan(&s, &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
         assert!(!p.copy, "pictures need a re-encode");
-        let chain = video_chain("[0:v:0]", &p, "format=nv12,hwupload");
+        let chain = video_chain("[0:v:0]", &p, "format=nv12,hwupload", None);
         assert_eq!(
             chain,
             "[0:v:0]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[b0];\
@@ -721,7 +820,7 @@ mod tests {
              format=nv12,hwupload[vout]"
         );
         let bare = plan(&settings(Preset::Medium), &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
-        assert_eq!(video_chain("[vc]", &bare, ""), "[vc]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[vout]");
+        assert_eq!(video_chain("[vc]", &bare, "", None), "[vc]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[vout]");
     }
 
     /// Exports a black clip with a red picture on it and checks the pixels where it should
@@ -960,9 +1059,194 @@ mod tests {
         use crate::config::TrackKind::{Game, Mic, Music};
         assert_eq!(kinds(&e), vec![Game, Mic, Music]);
         assert!(!args(&e)[0].contains("discord"), "Game no longer excludes chat apps");
+        let mut p = cfg.clone();
+        p.audio_tracks[3].device = "alsa_output.usb-headset.analog-stereo.monitor".into();
+        let a = args(&p);
+        assert_eq!(a[3], "device:alsa_output.usb-headset.analog-stereo.monitor");
+        assert!(a[0].contains("app-inverse:discord"));
+        assert!(!a[0].contains("spotify"), "Music records a device, so its apps play into Game");
+        p.audio_tracks[0].device = "default_output".into();
+        assert_eq!(args(&p)[0], "default_output");
         let mut m = cfg;
         m.merge_audio = true;
         assert_eq!(args(&m).len(), 1);
         assert_eq!(kinds(&m), vec![Game]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffmpeg_audio_inputs() {
+        use crate::recorder::pulse_source;
+        let mut tracks = crate::config::AudioTrack::defaults();
+        assert_eq!(pulse_source(&tracks[0]).as_deref(), Some("@DEFAULT_MONITOR@"));
+        assert_eq!(pulse_source(&tracks[1]), None, "chat apps need gpu-screen-recorder");
+        assert_eq!(pulse_source(&tracks[2]).as_deref(), Some("default"));
+        tracks[3].device = "alsa_output.usb-headset.analog-stereo.monitor".into();
+        assert_eq!(pulse_source(&tracks[3]).as_deref(), Some("alsa_output.usb-headset.analog-stereo.monitor"));
+        tracks[1].device = "default_output".into();
+        assert_eq!(pulse_source(&tracks[1]).as_deref(), Some("@DEFAULT_MONITOR@"));
+        tracks[2].device = "device:alsa_input.usb-fifine.mono-fallback".into();
+        assert_eq!(pulse_source(&tracks[2]).as_deref(), Some("alsa_input.usb-fifine.mono-fallback"));
+    }
+
+    #[test]
+    fn noise_comes_out_of_the_mic_track_only() {
+        let d = Denoise::new(NoiseLevel::Medium, vec![1]);
+        assert_eq!(Denoise::new(NoiseLevel::Medium, vec![]), None);
+        assert_eq!(Denoise::filters(d.as_ref(), 0), "");
+        let mic = Denoise::filters(d.as_ref(), 1);
+        assert!(mic.starts_with("highpass=f=80,afftdn=") && mic.ends_with(','), "{mic}");
+        let probe = Probe {
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            vcodec: "h264".into(),
+            bitrate: 8_000_000,
+            audio_streams: 2,
+            audio_titles: vec![],
+            rev: 1,
+        };
+        let segs = [(0.0, 10.0, crate::media::Speed::Normal)];
+        assert!(plan(&settings(Preset::Original), &probe, 10_000_000, &segs, &[1.0, 1.0], 1.0).copy);
+        let cleaned = ExportSettings { denoise: d.clone(), ..settings(Preset::Original) };
+        let p = plan(&cleaned, &probe, 10_000_000, &segs, &[1.0, 1.0], 1.0);
+        assert!(!p.copy && p.denoise == d, "a cleaned clip can't be copied as it is");
+    }
+
+    /// The loudness of `path` between `a` and `b` seconds, in dB.
+    fn rms_db(path: &Path, a: f64, b: f64) -> f64 {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostats", "-i"])
+            .arg(path)
+            .args(["-af", &format!("atrim=start={a}:end={b},astats=metadata=0:measure_overall=RMS_level:measure_perchannel=none")])
+            .args(["-f", "null", "-"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        text.lines().filter_map(|l| l.split("RMS level dB:").nth(1)).next_back().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn cleaned_mic_exports_with_less_noise() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skipped: needs FFmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mimiclip-denoise-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Track 0 is the game, track 1 a mic: a voice-like hum every other
+        // second over steady fan noise.
+        let src = dir.join("src.mp4");
+        let voice = "aevalsrc='0.05*(sin(2*PI*150*t)+0.7*sin(2*PI*300*t)+0.35*sin(2*PI*900*t))*lt(mod(t\\,2)\\,1)':s=48000:d=6";
+        let st = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=6"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=6"])
+            .args(["-f", "lavfi", "-i", voice])
+            .args(["-f", "lavfi", "-i", "anoisesrc=duration=6:color=pink:amplitude=0.01:sample_rate=48000:seed=3"])
+            .args(["-filter_complex", "[2][3]amix=inputs=2:normalize=0[mic]"])
+            .args(["-map", "0:v", "-map", "1:a", "-map", "[mic]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "192k"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let probe = crate::media::probe(&src).expect("probe");
+        let size = std::fs::metadata(&src).unwrap().len();
+        let sw = crate::encoders::detect().into_iter().find(|e| e.name == "libx264");
+        let segs = vec![(0.0, probe.duration, crate::media::Speed::Normal)];
+        // Only the mic is heard, to measure it.
+        let vols = vec![0.0, 1.0];
+        let export = |denoise: Option<Denoise>, name: &str| {
+            let s = ExportSettings { denoise, ..settings(Preset::High) };
+            let plan = plan(&s, &probe, size, &segs, &vols, 1.0);
+            let out = dir.join(name);
+            run_job(JobInput {
+                src: src.clone(),
+                out,
+                plan,
+                segments: segs.clone(),
+                volumes: vols.clone(),
+                encoder: sw.clone(),
+                fallback: None,
+            })
+            .expect("export")
+            .0
+        };
+        let plain = export(None, "plain.mp4");
+        for level in NoiseLevel::ALL {
+            let cleaned = export(Denoise::new(level, vec![1]), &format!("{level:?}.mp4"));
+            let (gap_before, gap_after) = (rms_db(&plain, 3.2, 3.8), rms_db(&cleaned, 3.2, 3.8));
+            let (voice_before, voice_after) = (rms_db(&plain, 4.2, 4.8), rms_db(&cleaned, 4.2, 4.8));
+            println!("{level:?}: noise {gap_before:.1} -> {gap_after:.1} dB, voice {voice_before:.1} -> {voice_after:.1} dB");
+            assert!(gap_after < gap_before - 3.0, "{level:?} takes noise out");
+            assert!((voice_after - voice_before).abs() < 1.5, "{level:?} keeps the voice");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// The brightness around (x, y) in the picture `t` seconds into a video.
+    fn brightness_at(path: &Path, t: f64, x: u32, y: u32) -> u8 {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{t:.3}"), "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", &format!("crop=8:8:{x}:{y},scale=1:1"), "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap();
+        out.stdout[0]
+    }
+
+    #[test]
+    fn webcam_sits_in_its_corner_and_follows_cuts() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skipped: needs FFmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mimiclip-webcam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A black game, and a stand-in camera that gets brighter every second.
+        let (src, cam) = (dir.join("src.mp4"), dir.join("src.webcam"));
+        let make = |args: &[&str], out: &Path| {
+            Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).arg(out).status().unwrap().success()
+        };
+        let game =
+            ["-f", "lavfi", "-i", "color=c=black:size=640x360:rate=30:duration=6", "-f", "lavfi", "-i", "sine=frequency=440:duration=6"];
+        assert!(make(&[&game[..], &["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest"]].concat(), &src));
+        let lit = "nullsrc=size=320x180:rate=30:duration=6,format=yuv420p,geq=lum='30+30*floor(T)':cb=128:cr=128";
+        assert!(make(&["-f", "lavfi", "-i", lit, "-c:v", "libx264", "-preset", "ultrafast", "-f", "mp4"], &cam));
+        let probe = crate::media::probe(&src).expect("probe");
+        let size = std::fs::metadata(&src).unwrap().len();
+        let sw = crate::encoders::detect().into_iter().find(|e| e.name == "libx264");
+        let layer = crate::config::WebcamLayer { show: true, corner: crate::config::Corner::BottomRight, size: 0.25, aspect: 16.0 / 9.0 };
+        let export = |segs: Vec<(f64, f64, crate::media::Speed)>, name: &str| {
+            let s = ExportSettings { webcam: Some(CamLayer { file: cam.clone(), layer: layer.clone() }), ..settings(Preset::High) };
+            let vols = vec![1.0];
+            let plan = plan(&s, &probe, size, &segs, &vols, 1.0);
+            assert!(!plan.copy, "a webcam needs an encode");
+            let input = JobInput {
+                src: src.clone(),
+                out: dir.join(name),
+                plan,
+                segments: segs,
+                volumes: vols,
+                encoder: sw.clone(),
+                fallback: None,
+            };
+            run_job(input).expect("export").0
+        };
+        use crate::media::Speed::Normal;
+        // In a 640x360 frame a quarter-wide camera in the bottom right
+        // covers x 467-627, y 257-347.
+        let whole = export(vec![(0.0, probe.duration, Normal)], "whole.mp4");
+        let cam_at = |p: &Path, t: f64| brightness_at(p, t, 540, 296);
+        let (game, left, there) = (brightness_at(&whole, 3.5, 40, 40), brightness_at(&whole, 3.5, 40, 296), cam_at(&whole, 3.5));
+        assert!(there > game + 50, "the camera shows in its corner: {there} over {game}");
+        assert!(left.abs_diff(game) <= 4, "and only there: {left}");
+        let (early, late) = (cam_at(&whole, 1.5), cam_at(&whole, 4.5));
+        assert!(late > early + 40, "it plays along: {early} then {late}");
+        // Cut to 1-2 s and 4-5 s: the camera is cut the same way.
+        let cut = export(vec![(1.0, 2.0, Normal), (4.0, 5.0, Normal)], "cut.mp4");
+        let (first, second) = (cam_at(&cut, 0.5), cam_at(&cut, 1.5));
+        assert!(first.abs_diff(early) <= 6 && second.abs_diff(late) <= 6, "it follows the cuts: {first} {second} vs {early} {late}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

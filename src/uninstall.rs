@@ -155,9 +155,14 @@ fn is_own_folder(dir: &Path) -> bool {
     dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mimiclip"))
 }
 
-/// The library's files that are inside `root`, the clips folder.
+/// The library's files that are inside `root`, the clips folder, and the
+/// webcam file saved next to any of them.
 pub fn clip_files(clips: &[PathBuf], root: &Path) -> Vec<PathBuf> {
-    clips.iter().filter(|c| root.is_absolute() && c.starts_with(root) && c.as_path() != root).cloned().collect()
+    let mut files: Vec<PathBuf> =
+        clips.iter().filter(|c| root.is_absolute() && c.starts_with(root) && c.as_path() != root).cloned().collect();
+    let cams: Vec<PathBuf> = files.iter().map(|c| crate::webcam::sidecar(c)).filter(|c| c.is_file()).collect();
+    files.extend(cams);
+    files
 }
 
 /// Everything to remove, in order.

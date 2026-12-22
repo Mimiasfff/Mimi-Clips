@@ -13,7 +13,7 @@ pub struct Health {
     warned: bool,
     pub banner_hidden: bool,
     crashes: Vec<Instant>,
-    restart_at: Option<Instant>,
+    pub restart_at: Option<Instant>,
 }
 
 #[cfg(windows)]

@@ -400,6 +400,15 @@ pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
     list.iter().filter(|e| e.codec == codec).min_by_key(|e| e.api.rank())
 }
 
+/// A sound device an audio track can record.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+    /// Outputs record everything that plays on them, inputs what comes in.
+    pub output: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GsrInfo {
     pub installed: bool,
@@ -407,14 +416,27 @@ pub struct GsrInfo {
     pub version: String,
     pub video_codecs: Vec<String>,
     pub capture_options: Vec<(String, String)>,
-    pub audio_devices: Vec<(String, String)>,
+    pub audio_devices: Vec<AudioDevice>,
     #[cfg(unix)]
     pub gpu: Option<crate::gpu::Gpu>,
 }
 
 #[cfg(windows)]
 pub fn gsr_info() -> GsrInfo {
-    GsrInfo { audio_devices: crate::audio::microphones(), ..Default::default() }
+    GsrInfo { audio_devices: crate::audio::devices(), ..Default::default() }
+}
+
+/// gpu-screen-recorder lists devices as `name|description`. Outputs are the
+/// monitors of PulseAudio/PipeWire sinks.
+#[cfg_attr(windows, allow(dead_code))]
+fn gsr_devices(list: Vec<(String, String)>) -> Vec<AudioDevice> {
+    list.into_iter()
+        .map(|(id, name)| AudioDevice {
+            output: id == "default_output" || id.ends_with(".monitor"),
+            name: if name.is_empty() { id.clone() } else { name },
+            id,
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -460,7 +482,7 @@ pub fn gsr_info() -> GsrInfo {
         })
     };
     info.capture_options = pairs("--list-capture-options");
-    info.audio_devices = pairs("--list-audio-devices");
+    info.audio_devices = gsr_devices(pairs("--list-audio-devices"));
     info
 }
 
@@ -507,5 +529,23 @@ mod windows_tests {
                 assert_eq!(best_for(&list, codec).is_some(), supported.contains(&codec));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    #[test]
+    fn gsr_devices_mark_monitors_as_outputs() {
+        let list = gsr_devices(vec![
+            ("default_output".into(), "Default output".into()),
+            ("default_input".into(), "Default input".into()),
+            ("alsa_output.usb-headset.analog-stereo.monitor".into(), "Monitor of USB Headset".into()),
+            ("alsa_input.usb-fifine.mono-fallback".into(), String::new()),
+        ]);
+        let outputs: Vec<_> = list.iter().filter(|d| d.output).map(|d| d.id.as_str()).collect();
+        assert_eq!(outputs, ["default_output", "alsa_output.usb-headset.analog-stereo.monitor"]);
+        assert_eq!(list[3].name, "alsa_input.usb-fifine.mono-fallback", "a device without a description shows its id");
     }
 }

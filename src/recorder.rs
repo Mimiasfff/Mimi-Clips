@@ -316,17 +316,9 @@ impl Recorder {
         let mut audio_inputs = vec![];
         let mut tracks = vec![];
         for t in cfg.audio_tracks.iter().filter(|t| t.enabled) {
-            match t.kind {
-                TrackKind::Game => {
-                    audio_inputs.push("@DEFAULT_MONITOR@".to_string());
-                    tracks.push(TrackKind::Game);
-                }
-                TrackKind::Mic => {
-                    let d = if t.device.is_empty() || t.device == "default_input" { "default".to_string() } else { t.device.clone() };
-                    audio_inputs.push(d);
-                    tracks.push(TrackKind::Mic);
-                }
-                _ => {}
+            if let Some(source) = pulse_source(t) {
+                audio_inputs.push(source);
+                tracks.push(t.kind);
             }
         }
         for a in &audio_inputs {
@@ -442,11 +434,17 @@ pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
 
 pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     let enabled: Vec<_> = cfg.audio_tracks.iter().filter(|t| t.enabled).collect();
-    let claimed: Vec<String> =
-        enabled.iter().filter(|t| matches!(t.kind, TrackKind::Chat | TrackKind::Music)).flat_map(|t| t.apps.iter().cloned()).collect();
+    // Chat and Music keep their apps out of Game, unless they record a device.
+    let claimed: Vec<String> = enabled
+        .iter()
+        .filter(|t| matches!(t.kind, TrackKind::Chat | TrackKind::Music) && t.records_apps())
+        .flat_map(|t| t.apps.iter().cloned())
+        .collect();
     let mut parts = vec![];
     for t in &enabled {
         let spec = match t.kind {
+            TrackKind::Mic => device_source(&t.device),
+            _ if !t.records_apps() => device_source(&t.device),
             TrackKind::Game => {
                 if claimed.is_empty() {
                     "default_output".to_string()
@@ -454,7 +452,6 @@ pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
                     claimed.iter().map(|a| format!("app-inverse:{a}")).collect::<Vec<_>>().join("|")
                 }
             }
-            TrackKind::Mic => mic_source(&t.device),
             TrackKind::Chat | TrackKind::Music => {
                 if t.apps.is_empty() {
                     continue;
@@ -471,12 +468,27 @@ pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     }
 }
 
-fn mic_source(device: &str) -> String {
+/// A device as gpu-screen-recorder's `-a` takes it.
+fn device_source(device: &str) -> String {
     match device {
         "" | "default_input" => "default_input".into(),
         d if d.contains(':') || d.starts_with("default_") => d.to_string(),
         d => format!("device:{d}"),
     }
+}
+
+/// What FFmpeg's PulseAudio input records for a track, if it can: Chat and
+/// Music apps need gpu-screen-recorder, devices don't.
+pub fn pulse_source(t: &crate::config::AudioTrack) -> Option<String> {
+    let device = t.device.strip_prefix("device:").unwrap_or(&t.device);
+    Some(match device {
+        "" if t.kind == TrackKind::Game => "@DEFAULT_MONITOR@".into(),
+        "" if t.kind == TrackKind::Mic => "default".into(),
+        "" => return None,
+        "default_output" => "@DEFAULT_MONITOR@".into(),
+        "default_input" => "default".into(),
+        d => d.to_string(),
+    })
 }
 
 pub fn pick_encoder(list: &[Encoder], key: &str, codec: crate::encoders::Codec) -> Option<Encoder> {

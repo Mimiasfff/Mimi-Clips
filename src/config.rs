@@ -1,3 +1,4 @@
+use crate::controller::Button;
 use crate::encoders::Codec;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -132,14 +133,25 @@ pub struct AudioTrack {
     pub kind: TrackKind,
     pub enabled: bool,
     pub apps: Vec<String>,
+    /// The device this track records. Empty means apps: the ones listed for
+    /// Chat and Music, every other app for Game. Mic uses `default_input` for
+    /// the default microphone.
     pub device: String,
+    /// The device's name when it was picked, shown while it's unplugged.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
 }
 
 impl AudioTrack {
+    /// Game, Chat and Music record apps unless a device is picked for them.
+    pub fn records_apps(&self) -> bool {
+        self.kind != TrackKind::Mic && self.device.is_empty()
+    }
+
     pub fn defaults() -> Vec<AudioTrack> {
         let v = |xs: &[&str]| xs.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
         vec![
-            AudioTrack { kind: TrackKind::Game, enabled: true, apps: vec![], device: String::new() },
+            AudioTrack { kind: TrackKind::Game, enabled: true, apps: vec![], device: String::new(), device_name: String::new() },
             AudioTrack {
                 kind: TrackKind::Chat,
                 enabled: true,
@@ -157,8 +169,9 @@ impl AudioTrack {
                     "zoom",
                 ]),
                 device: String::new(),
+                device_name: String::new(),
             },
-            AudioTrack { kind: TrackKind::Mic, enabled: true, apps: vec![], device: "default_input".into() },
+            AudioTrack { kind: TrackKind::Mic, enabled: true, apps: vec![], device: "default_input".into(), device_name: String::new() },
             AudioTrack {
                 kind: TrackKind::Music,
                 enabled: true,
@@ -176,6 +189,7 @@ impl AudioTrack {
                     "spot",
                 ]),
                 device: String::new(),
+                device_name: String::new(),
             },
         ]
     }
@@ -187,6 +201,17 @@ pub struct Config {
     pub clips_dir: PathBuf,
     pub backend: Backend,
     pub autostart_buffer: bool,
+    pub record_when: RecordWhen,
+    /// Games only: seconds to keep recording after the game closes.
+    pub game_stop_delay: u32,
+    /// Games only: say when recording starts and stops.
+    pub game_record_notify: bool,
+    pub controller: ControllerSettings,
+    pub import: ImportSettings,
+    pub phone: PhoneSettings,
+    pub post: PostSettings,
+    pub mic_cleanup: MicCleanup,
+    pub webcam: WebcamSettings,
     pub replay_seconds: u32,
     pub short_save_seconds: u32,
     pub fps: u32,
@@ -266,6 +291,246 @@ pub struct Config {
     pub debug_log: bool,
 }
 
+/// Controller shortcuts. Off until the user turns them on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControllerSettings {
+    pub enabled: bool,
+    pub save: Vec<Button>,
+    pub save_short: Vec<Button>,
+    pub mark: Vec<Button>,
+    pub screenshot: Vec<Button>,
+    pub toggle: Vec<Button>,
+    /// How long the buttons have to be held, in milliseconds.
+    pub hold_ms: u32,
+    /// Rumble when a clip, mark or screenshot is taken (Windows).
+    pub rumble: bool,
+}
+
+impl Default for ControllerSettings {
+    fn default() -> Self {
+        ControllerSettings {
+            enabled: false,
+            save: vec![Button::Back, Button::RB],
+            save_short: vec![],
+            mark: vec![],
+            screenshot: vec![],
+            toggle: vec![],
+            hold_ms: 300,
+            rumble: true,
+        }
+    }
+}
+
+/// Which corner the webcam goes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// The webcam in one clip: where it goes and whether it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebcamLayer {
+    pub show: bool,
+    pub corner: Corner,
+    /// Width, as a share of the video's.
+    pub size: f32,
+    /// The camera's width over its height.
+    pub aspect: f32,
+}
+
+impl Default for WebcamLayer {
+    fn default() -> Self {
+        WebcamLayer { show: true, corner: Corner::BottomRight, size: 0.25, aspect: 16.0 / 9.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebcamSettings {
+    /// Record the camera while the replay buffer runs.
+    pub enabled: bool,
+    /// The camera: its name on Windows, its /dev/video path on Linux.
+    pub device: String,
+    /// Recorded this many pixels tall.
+    pub height: u32,
+    /// Where new clips put it.
+    pub layer: WebcamLayer,
+    /// Moves the camera later (or earlier, below zero) to match the game.
+    pub offset_ms: i32,
+}
+
+impl Default for WebcamSettings {
+    fn default() -> Self {
+        WebcamSettings { enabled: false, device: String::new(), height: 480, layer: WebcamLayer::default(), offset_ms: 0 }
+    }
+}
+
+/// How hard Mic noise removal works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NoiseLevel {
+    Light,
+    #[default]
+    Medium,
+    Strong,
+}
+
+impl NoiseLevel {
+    pub const ALL: [NoiseLevel; 3] = [NoiseLevel::Light, NoiseLevel::Medium, NoiseLevel::Strong];
+    pub fn label(self) -> &'static str {
+        match self {
+            NoiseLevel::Light => "Light: hum, rumble and hiss",
+            NoiseLevel::Medium => "Medium: also quiets the room between words",
+            NoiseLevel::Strong => "Strong: the most, but can soften very quiet speech",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MicCleanup {
+    /// Take background noise out of the mic track in exports and shares.
+    pub enabled: bool,
+    pub level: NoiseLevel,
+}
+
+/// A Discord channel to post clips in, through a webhook made in Discord.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordChannel {
+    /// What MimiClip calls it.
+    pub name: String,
+    /// The webhook link. Anyone with it can post in the channel.
+    pub url: String,
+    /// The most Discord takes there per file, in MiB.
+    pub limit_mb: u32,
+    /// What the post says, with {game}, {title}, {date} and {duration} filled in.
+    pub message: String,
+    /// Post under this name instead of the webhook's own.
+    pub username: String,
+    /// Post every new clip here.
+    pub auto_post: bool,
+    /// Where it posts, for links to a post.
+    pub guild_id: String,
+    pub channel_id: String,
+}
+
+impl Default for DiscordChannel {
+    fn default() -> Self {
+        DiscordChannel {
+            name: String::new(),
+            url: String::new(),
+            limit_mb: 20,
+            message: "{title}".into(),
+            username: String::new(),
+            auto_post: false,
+            guild_id: String::new(),
+            channel_id: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostSettings {
+    /// Offer Post to Discord on clips.
+    pub enabled: bool,
+    pub channels: Vec<DiscordChannel>,
+    /// The webhook last posted to, by its id.
+    pub last: String,
+    /// Send H.264, which plays everywhere, when a clip is in something else.
+    pub compatible: bool,
+}
+
+impl Default for PostSettings {
+    fn default() -> Self {
+        PostSettings { enabled: true, channels: Vec::new(), last: String::new(), compatible: true }
+    }
+}
+
+/// What Send to phone sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PhoneSend {
+    /// The clip itself when a phone plays it well, or else a copy that it does.
+    #[default]
+    Auto,
+    Original,
+    /// H.264, all audio mixed into one track, 1080p at most.
+    Friendly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneSettings {
+    /// Offer Send to phone on clips.
+    pub enabled: bool,
+    pub send: PhoneSend,
+    /// The link stops working after this many minutes.
+    pub minutes: u32,
+    /// 0 picks any free port.
+    pub port: u16,
+}
+
+impl Default for PhoneSettings {
+    fn default() -> Self {
+        PhoneSettings { enabled: true, send: PhoneSend::Auto, minutes: 15, port: 0 }
+    }
+}
+
+/// Copy imported clips, or move them out of the other app's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ImportMode {
+    #[default]
+    Copy,
+    Move,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportSettings {
+    /// Point out clips from other apps in the library.
+    pub suggest: bool,
+    pub mode: ImportMode,
+    /// Put imported clips in a folder named after the app they came from.
+    pub tag_folder: bool,
+    /// Auto-cleanup leaves imported clips alone.
+    pub keep_from_cleanup: bool,
+}
+
+impl Default for ImportSettings {
+    fn default() -> Self {
+        ImportSettings { suggest: true, mode: ImportMode::Copy, tag_folder: true, keep_from_cleanup: true }
+    }
+}
+
+/// When the replay buffer records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RecordWhen {
+    /// The whole desktop, whenever the replay buffer is on.
+    #[default]
+    Always,
+    /// Only while a game runs: the buffer starts when MimiClip detects a game
+    /// and stops a while after the game closes.
+    GamesOnly,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CardSize {
     Small,
@@ -300,6 +565,15 @@ impl Default for Config {
             clips_dir: videos.join("MimiClip"),
             backend: if cfg!(windows) { Backend::Ffmpeg } else { Backend::Gsr },
             autostart_buffer: true,
+            record_when: RecordWhen::Always,
+            game_stop_delay: 120,
+            game_record_notify: true,
+            controller: ControllerSettings::default(),
+            import: ImportSettings::default(),
+            phone: PhoneSettings::default(),
+            post: PostSettings::default(),
+            mic_cleanup: MicCleanup::default(),
+            webcam: WebcamSettings::default(),
             replay_seconds: 60,
             short_save_seconds: 15,
             fps: 60,

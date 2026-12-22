@@ -76,15 +76,58 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
         (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
     }
 }
-pub fn foreground() -> Option<PathBuf> {
-    let mut pid = 0;
+/// The program of a process that is still running.
+pub fn running_path(pid: u32) -> Option<PathBuf> {
     unsafe {
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut code = 0;
+        let alive = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        CloseHandle(process);
+        if alive { process_path(pid) } else { None }
     }
-    if pid == std::process::id() {
+}
+
+pub struct Front {
+    pub pid: u32,
+    pub path: PathBuf,
+    /// A borderless or fullscreen window that covers its whole monitor, as
+    /// games do. Maximized windows don't count.
+    pub fills_screen: bool,
+}
+
+/// The app in front, unless it's MimiClip.
+pub fn front() -> Option<Front> {
+    let mut pid = 0;
+    let window = unsafe { GetForegroundWindow() };
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+    }
+    if window.is_null() || pid == std::process::id() {
         return None;
     }
-    process_path(pid)
+    Some(Front { pid, path: process_path(pid)?, fills_screen: fills_screen(window) })
+}
+
+fn fills_screen(window: HWND) -> bool {
+    unsafe {
+        if window == GetShellWindow() || window == GetDesktopWindow() || IsZoomed(window) != 0 {
+            return false;
+        }
+        if (GetWindowLongW(window, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION {
+            return false;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
+        if GetWindowRect(window, &mut r) == 0 || monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return false;
+        }
+        let m = info.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
 }
 
 pub fn open(target: impl AsRef<std::ffi::OsStr>) {

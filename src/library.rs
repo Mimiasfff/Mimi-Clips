@@ -34,6 +34,12 @@ pub struct ClipMeta {
     pub probe_key: Option<(u64, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_since: Option<i64>,
+    /// The app it was imported from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<String>,
+    /// The webcam saved with it, in the `.webcam` file beside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webcam: Option<crate::config::WebcamLayer>,
 }
 
 const FORGET_MISSING_AFTER: i64 = 90 * 86400;
@@ -76,6 +82,21 @@ impl Clip {
         self.size.hash(&mut h);
         crate::config::cache_dir().join("thumbs").join(format!("{:016x}.jpg", h.finish()))
     }
+    /// The audio tracks that are a microphone, by what MimiClip saved or by
+    /// the track's name in the file.
+    pub fn mic_tracks(&self) -> Vec<usize> {
+        let n = self.meta.probe.as_ref().map_or(self.meta.tracks.len(), |p| p.audio_streams);
+        (0..n)
+            .filter(|&i| match self.meta.tracks.get(i) {
+                Some(k) => *k == TrackKind::Mic,
+                None => self.meta.probe.as_ref().and_then(|p| p.audio_titles.get(i)).is_some_and(|t| {
+                    let t = t.trim().to_ascii_lowercase();
+                    t == "mic" || t == "microphone"
+                }),
+            })
+            .collect()
+    }
+
     pub fn track_label(&self, i: usize) -> String {
         if let Some(k) = self.meta.tracks.get(i) {
             return k.label().to_string();
@@ -241,10 +262,21 @@ impl Library {
         self.rescan();
     }
 
+    /// Adds many clips at once, with one scan.
+    pub fn add_many(&mut self, clips: Vec<(PathBuf, ClipMeta)>) {
+        for (path, meta) in clips {
+            self.db.insert(key_of(&path), meta);
+        }
+        self.save_db();
+        self.rescan();
+    }
+
     pub fn rename(&mut self, path: &Path, new_title: &str) -> Option<PathBuf> {
         let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
         let new = unique_path(path.parent()?, &crate::game::sanitize(new_title), &ext);
         std::fs::rename(path, &new).ok()?;
+        // The webcam file goes with it.
+        let _ = std::fs::rename(crate::webcam::sidecar(path), crate::webcam::sidecar(&new));
         let old_key = key_of(path);
         let mut meta = self.db.remove(&old_key).unwrap_or_default();
         meta.title.clear();
@@ -256,6 +288,10 @@ impl Library {
 
     pub fn trash(&mut self, path: &Path) -> Result<(), String> {
         trash::delete(path).map_err(|e| e.to_string())?;
+        let cam = crate::webcam::sidecar(path);
+        if cam.is_file() {
+            let _ = trash::delete(&cam);
+        }
         self.db.remove(&key_of(path));
         self.save_db();
         self.clips.retain(|c| c.path != path);
@@ -393,8 +429,18 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 
 const CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3600);
 
-pub fn cleanup_candidates(clips: &[Clip], max_bytes: u64, max_age: Option<std::time::Duration>, now: SystemTime) -> Vec<PathBuf> {
-    let mut eligible: Vec<&Clip> = clips.iter().filter(|c| !c.meta.favorite && !c.is_export && !c.is_shot).collect();
+/// The clips auto-cleanup would remove, oldest first. Favourites, exports,
+/// screenshots and, with `keep_imported`, clips imported from other apps are
+/// never removed and don't count towards the size limit.
+pub fn cleanup_candidates(
+    clips: &[Clip],
+    max_bytes: u64,
+    max_age: Option<std::time::Duration>,
+    keep_imported: bool,
+    now: SystemTime,
+) -> Vec<PathBuf> {
+    let mut eligible: Vec<&Clip> =
+        clips.iter().filter(|c| !c.meta.favorite && !c.is_export && !c.is_shot && !(keep_imported && c.meta.imported.is_some())).collect();
     eligible.sort_by_key(|c| c.modified);
     let mut total: u64 = eligible.iter().map(|c| c.size).sum();
     eligible.retain(|c| now.duration_since(c.modified).is_ok_and(|age| age > CLEANUP_GRACE));
@@ -438,10 +484,10 @@ mod cleanup_tests {
             clip("oldest", 10, 40, false, false),
             clip("middle", 10, 20, false, false),
         ];
-        assert_eq!(cleanup_candidates(&clips, 15, None, now), vec![PathBuf::from("oldest"), PathBuf::from("middle")]);
-        assert!(cleanup_candidates(&clips, 30, None, now).is_empty());
-        assert_eq!(cleanup_candidates(&clips, 0, Some(Duration::from_secs(30 * 86400)), now), vec![PathBuf::from("oldest")]);
-        assert!(cleanup_candidates(&clips, 0, None, now).is_empty());
+        assert_eq!(cleanup_candidates(&clips, 15, None, true, now), vec![PathBuf::from("oldest"), PathBuf::from("middle")]);
+        assert!(cleanup_candidates(&clips, 30, None, true, now).is_empty());
+        assert_eq!(cleanup_candidates(&clips, 0, Some(Duration::from_secs(30 * 86400)), true, now), vec![PathBuf::from("oldest")]);
+        assert!(cleanup_candidates(&clips, 0, None, true, now).is_empty());
     }
 
     #[test]
@@ -450,7 +496,7 @@ mod cleanup_tests {
         let mut fresh = clip("just-saved", 100, 0, false, false);
         fresh.modified = now - Duration::from_secs(5);
         let clips = vec![fresh, clip("fav", 1000, 9, true, false)];
-        assert!(cleanup_candidates(&clips, 50, None, now).is_empty());
+        assert!(cleanup_candidates(&clips, 50, None, true, now).is_empty());
     }
 
     #[test]
@@ -467,5 +513,31 @@ mod cleanup_tests {
         forget_missing(&mut db, 3_000, on_drive);
         forget_missing(&mut db, 3_000 + FORGET_MISSING_AFTER, on_drive);
         assert_eq!(db.keys().collect::<Vec<_>>(), vec!["/here/b.mp4"]);
+    }
+}
+
+#[cfg(test)]
+mod import_cleanup_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn imported_clips_are_kept_unless_the_user_says_otherwise() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86400);
+        let old = |name: &str, imported: Option<&str>| Clip {
+            path: PathBuf::from(name),
+            size: 10,
+            modified: now - Duration::from_secs(60 * 86400),
+            is_export: false,
+            is_shot: false,
+            dims: None,
+            meta: ClipMeta { imported: imported.map(Into::into), ..Default::default() },
+        };
+        let clips = vec![old("mine", None), old("from-medal", Some("Medal"))];
+        let month = Some(Duration::from_secs(30 * 86400));
+        assert_eq!(cleanup_candidates(&clips, 0, month, true, now), vec![PathBuf::from("mine")]);
+        assert_eq!(cleanup_candidates(&clips, 0, month, false, now).len(), 2);
+        // Kept clips don't count towards the size limit either.
+        assert!(cleanup_candidates(&clips, 15, None, true, now).is_empty());
     }
 }

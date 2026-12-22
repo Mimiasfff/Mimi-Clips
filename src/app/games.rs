@@ -28,7 +28,9 @@ impl App {
     }
 
     pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
-        let Some(game) = self.games.current() else { return };
+        // Games only recording shows only what counts as a game.
+        let game = if self.games_only() { self.games.game_now() } else { self.games.current() };
+        let Some(game) = game else { return };
         let icon = self.game_icon(ui.ctx(), &game);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -381,7 +383,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Right now").color(DIM()));
-                match (self.rec.is_running(), self.games.current()) {
+                match (self.rec.is_running() || self.games_only(), self.games.current()) {
                     (false, _) => {
                         ui.label(RichText::new("Start the replay buffer to detect games").color(FAINT()));
                     }
@@ -396,6 +398,15 @@ impl App {
                     }
                 }
             });
+            if self.games_only()
+                && let Some(g) = self.games.current()
+                && self.games.game_now().is_none()
+            {
+                settings::hint(
+                    ui,
+                    &format!("Games only recording doesn't count {g} as a game. If it is one, add it under Your games below."),
+                );
+            }
         });
         ui.add_space(12.0);
 

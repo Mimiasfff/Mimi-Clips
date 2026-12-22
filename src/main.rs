@@ -4,10 +4,12 @@ mod app;
 #[path = "windows/audio.rs"]
 mod audio;
 mod config;
+mod controller;
 #[cfg(windows)]
 #[path = "windows/desktop.rs"]
 mod desktop;
 mod diagnostics;
+mod discord_post;
 #[cfg_attr(windows, path = "windows/dnd.rs")]
 mod dnd;
 mod editor;
@@ -21,9 +23,11 @@ mod gpu;
 mod hotkeys;
 mod icons;
 mod image_overlay;
+mod importer;
 mod library;
 mod media;
 mod overlay;
+mod phone;
 mod presence;
 mod process;
 #[cfg_attr(windows, path = "windows/recorder.rs")]
@@ -33,6 +37,7 @@ mod themes;
 mod uninstall;
 mod updater;
 mod updates;
+mod webcam;
 
 use eframe::egui;
 

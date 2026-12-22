@@ -16,6 +16,11 @@
 | Save a short replay or mark a moment without leaving the game. | Find a marked moment on the timeline, trim the ends and slow a section to ½× or ¼×. |
 | Record game audio, chat, microphone and music on separate tracks with WASAPI on Windows or GPU Screen Recorder on Linux. | Mute a conversation or lower the music before export. Check the waveform and red frame-drop markers. |
 | Take a screenshot with <kbd>F7</kbd>. | Draw in your theme colours, crop the picture and save a separate PNG. |
+| Record the whole desktop, or only while a game is running. | Scan a QR code to watch or save a clip on your phone, or post it to a Discord channel. |
+| Save, mark or take a screenshot with a controller button combo, like View + RB. | Bring in clips from Medal, SteelSeries Moments, Discord, NVIDIA, AMD, the Xbox Game Bar, OBS Studio and Outplayed on Windows, or GPU Screen Recorder and OBS Studio on Linux. |
+| Add your webcam as a layer in a corner of your clips. | Move, resize or hide the webcam, and clean up background noise on your mic when you export. |
+
+Each of these can be turned off or changed in **Settings**. Games-only recording, controller shortcuts, the webcam layer and mic noise removal are off until you turn them on.
 
 ## Install
 
@@ -65,6 +70,12 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 > [!TIP]
 > Right-click a clip and choose **Make a Discord copy** to create a size-limited file in **Exports**. Set your limit in **Settings → Export**. For a private mix, mute unwanted tracks in the editor and export from there. The quick copy uses all tracks.
 
+To get a clip onto your phone, right-click it and choose **Send to phone**, then scan the QR code with a phone on the same network. The link works for that clip only and stops after 15 minutes or when you close the window.
+
+To post clips straight to a Discord channel, create a webhook in Discord under **Server Settings → Integrations → Webhooks**, paste its link in **Settings → Sharing**, then right-click a clip and choose **Post to Discord…**. MimiClip makes a smaller copy if the clip is over the channel's upload limit. You can also have every new clip posted to a channel automatically.
+
+Clips from another app can come along too. Open **Settings → Import** to see what MimiClip found. It copies clips by default, so the other app keeps its own.
+
 <details>
 <summary><strong>Browse the library</strong> · Click to see the full view</summary>
 
@@ -87,6 +98,8 @@ Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, fr
 | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Start or stop the buffer | `mimiclip toggle` |
 
 By default, closing the window keeps an active recording running in the background. Use `mimiclip show` to bring it back. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer.
+
+To use a controller, turn on **Use controller buttons as shortcuts** in **Settings → Hotkeys** and choose a button combo for each action. On Windows, MimiClip reads Xbox controllers and controllers that act like one (XInput), and can rumble when it saves. PlayStation and other controllers need a tool that presents them as an Xbox controller. On Linux, it reads any gamepad. Your account needs access to `/dev/input`, usually through the `input` group.
 
 ## Troubleshooting
 
@@ -120,6 +133,20 @@ Size presets aim for 10, 50 or 500 MB, or a custom limit. If retries cannot fit 
 </details>
 
 <details>
+<summary><strong>My phone can't open the Send to phone link</strong></summary>
+
+Put the phone on the same network as your computer. Guest networks and some routers keep devices apart, so try your main network. If the window shows **Phone can't connect? Try**, pick another address there. On Windows, allow MimiClip on private networks when Windows Firewall asks. The link stops working after the time set in **Settings → Sharing**, 15 minutes by default.
+
+</details>
+
+<details>
+<summary><strong>The webcam is missing from a clip</strong></summary>
+
+The webcam is only recorded while the replay buffer runs, so clips saved before you turned it on have none. Check that a camera is picked in **Settings → Recording → Webcam layer**, and click **Refresh** if yours isn't listed. If another app is using the camera, close it. MimiClip tries again within a minute. If you react late or early on camera, move **Timing**.
+
+</details>
+
+<details>
 <summary><strong>Storage, privacy and updates</strong></summary>
 
 On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings and library metadata live in `%APPDATA%\mimiclip` and the cache in `%LOCALAPPDATA%\mimiclip`. Both platforms keep screenshots and exports under the clips folder.
@@ -128,12 +155,13 @@ On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings 
 | --- | --- |
 | Clips | `~/Videos/MimiClip/<Game>/` |
 | Screenshots and exported copies | `Screenshots/` and `Exports/` under the clips folder |
+| Webcam recordings | A `.webcam` file next to each clip saved with the webcam layer on |
 | Temporary drag renders | `.share/` under the clips folder, cleaned on startup after a day |
 | Settings | `~/.config/mimiclip/config.toml` |
 | Library metadata | `~/.local/share/mimiclip/library.json` |
 | Thumbnails and cache | `~/.cache/mimiclip/` |
 
-MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
+MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. **Send to phone** only works on your own network, and **Post to Discord** only uploads to channels you add. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
 

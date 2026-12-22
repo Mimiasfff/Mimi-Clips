@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, Corner, WebcamLayer};
 use crate::dnd::DragOut;
 use crate::encoders::{self, Api, Codec, Encoder};
 use crate::export::{self, ExportSettings, Fps, Job, Plan, Preset, Res};
@@ -41,10 +41,20 @@ pub struct EditorOut {
     pub favorite: Option<bool>,
     pub exported: bool,
     pub exported_path: Option<PathBuf>,
+    /// The clip's webcam was moved, resized, shown or hidden.
+    pub webcam: Option<WebcamLayer>,
 }
 
 pub struct Editor {
     pub clip: Clip,
+    /// The webcam saved with this clip, shown or not.
+    cam: Option<export::CamLayer>,
+    cam_still: Arc<Mutex<Option<RgbaFrame>>>,
+    cam_tex: Option<TextureHandle>,
+    /// Dragging the webcam: where it was grabbed, from its top left.
+    cam_drag: Option<Vec2>,
+    /// How hard noise comes out of a mic track that's cleaned.
+    noise_level: crate::config::NoiseLevel,
     analysis: Arc<Mutex<Option<Arc<media::Analysis>>>>,
     probe: Probe,
     segments: Vec<(f64, f64, crate::media::Speed)>,
@@ -164,6 +174,8 @@ fn presets(custom: f64) -> Vec<(&'static str, Preset, &'static str)> {
 impl Editor {
     pub fn new(clip: Clip, probe: Probe, cfg: &Config, ctx: &egui::Context) -> Self {
         let n = probe.audio_streams;
+        let mic = &cfg.mic_cleanup;
+        let denoise = if mic.enabled { export::Denoise::new(mic.level, clip.mic_tracks()) } else { None };
         let worker = FrameWorker::new(ctx.clone());
         worker.request(&clip.path, 0.0, PREVIEW_W, probe.width, probe.height);
 
@@ -188,6 +200,25 @@ impl Editor {
                 c.request_repaint();
             });
         }
+        let cam = clip
+            .meta
+            .webcam
+            .clone()
+            .map(|layer| export::CamLayer { file: crate::webcam::sidecar(&clip.path), layer })
+            .filter(|c| c.file.is_file());
+        let cam_still: Arc<Mutex<Option<RgbaFrame>>> = Arc::default();
+        if let Some(c) = &cam {
+            // One picture of the camera, to show where it goes.
+            let (slot, file, c) = (cam_still.clone(), c.file.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Some(p) = media::probe(&file)
+                    && let Some(f) = media::frame_at(&file, (p.duration / 2.0).min(1.0), 320, p.width, p.height)
+                {
+                    *slot.lock().unwrap() = Some(f);
+                    c.request_repaint();
+                }
+            });
+        }
         let title = clip.title();
         let favorite = clip.meta.favorite;
         let codec = cfg.export_codec;
@@ -200,6 +231,7 @@ impl Editor {
             .replace("{date}", &jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string());
         let name = if name.trim().is_empty() { format!("{title} (edit)") } else { name };
         Editor {
+            noise_level: cfg.mic_cleanup.level,
             segments: vec![(0.0, probe.duration, crate::media::Speed::Normal)],
             selected: Some(0),
             playhead: 0.0,
@@ -218,6 +250,8 @@ impl Editor {
             title,
             favorite,
             settings: ExportSettings {
+                denoise,
+                webcam: cam.clone().filter(|c| c.layer.show),
                 preset: preset_list[preset_ix].1,
                 res: Res::Source,
                 crop: None,
@@ -245,8 +279,82 @@ impl Editor {
             overlay_drag: None,
             preset_name: String::new(),
             preview_frame: Rect::NOTHING,
+            cam,
+            cam_still,
+            cam_tex: None,
+            cam_drag: None,
             clip,
             probe,
+        }
+    }
+
+    /// Changes the clip's webcam; `keep` also saves it with the clip.
+    fn set_cam(&mut self, layer: WebcamLayer, keep: bool, out: &mut EditorOut) {
+        let Some(c) = &mut self.cam else { return };
+        c.layer = layer.clone();
+        self.settings.webcam = Some(c.clone()).filter(|c| c.layer.show);
+        if keep {
+            out.webcam = Some(layer);
+        }
+    }
+
+    /// The webcam's place in the exported frame, when it shows.
+    fn cam_rect(&self, frame: Rect) -> Option<Rect> {
+        let c = self.settings.webcam.as_ref()?;
+        let (x, y, w, h) = export::CamLayer::placement(&c.layer, frame.width(), frame.height());
+        Some(Rect::from_min_size(frame.min + Vec2::new(x, y), Vec2::new(w, h)))
+    }
+
+    fn paint_cam(&mut self, ui: &egui::Ui, frame: Rect, rect: Rect) {
+        if self.cam_tex.is_none()
+            && let Some(f) = self.cam_still.lock().unwrap().take()
+        {
+            let ci = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.data);
+            self.cam_tex = Some(ui.ctx().load_texture("webcam", ci, egui::TextureOptions::LINEAR));
+        }
+        let painter = ui.painter().with_clip_rect(frame);
+        match &self.cam_tex {
+            Some(t) => {
+                painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                painter.rect_filled(rect, 0.0, BG2());
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Webcam", font_semi(12.0), DIM());
+            }
+        }
+        if self.cam_drag.is_some() {
+            theme::stroke_rect(&painter, rect, 0, Stroke::new(1.5, PINK()));
+        }
+    }
+
+    fn webcam_panel(&mut self, ui: &mut egui::Ui, out: &mut EditorOut) {
+        let Some(mut layer) = self.cam.as_ref().map(|c| c.layer.clone()) else { return };
+        let before = layer.clone();
+        let mut keep = false;
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Webcam");
+            keep |= ui.checkbox(&mut layer.show, "Show my webcam").changed();
+            ui.add_enabled_ui(layer.show, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Corner");
+                    egui::ComboBox::from_id_salt("cam-corner").width(130.0).selected_text(layer.corner.label()).show_ui(ui, |ui| {
+                        for c in Corner::ALL {
+                            keep |= ui.selectable_value(&mut layer.corner, c, c.label()).changed();
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Size");
+                    let r =
+                        ui.add(egui::Slider::new(&mut layer.size, 0.1..=0.5).custom_formatter(|v, _| format!("{:.0}% wide", v * 100.0)));
+                    keep |= r.drag_stopped() || (r.changed() && !r.dragged());
+                });
+                ui.label(RichText::new("Drag it in the preview to another corner.").font(font(12.0)).color(DIM()));
+            });
+        });
+        if layer != before || keep {
+            self.set_cam(layer, keep, out);
         }
     }
 
@@ -502,6 +610,10 @@ impl Editor {
                     ui.add_space(12.0);
                     self.images_panel(ui, cfg, &mut out);
                     ui.add_space(12.0);
+                    if self.cam.is_some() {
+                        self.webcam_panel(ui, &mut out);
+                        ui.add_space(12.0);
+                    }
                     self.export_panel(ui, encoders, cfg, &mut out);
                 });
             });
@@ -530,6 +642,7 @@ impl Editor {
                 })
                 .collect();
             let picture_at = |p: Pos2| picture_rects.iter().rposition(|r| r.contains(p));
+            let cam_rect = self.cam_rect(frame);
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = ui.input(|i| i.pointer.press_origin())
             {
@@ -537,8 +650,28 @@ impl Editor {
                 self.overlay_drag = corner.map(OverlayDrag::Resize).or_else(|| picture_at(p).map(OverlayDrag::Move));
                 if let Some(OverlayDrag::Move(i) | OverlayDrag::Resize(i)) = self.overlay_drag {
                     self.select_picture(Some(i));
+                } else if let Some(r) = cam_rect.filter(|r| r.contains(p)) {
+                    self.cam_drag = Some(p - r.min);
                 } else if self.settings.crop.is_none() {
                     self.share_pending_drag = true;
+                }
+            }
+            if let Some(grab) = self.cam_drag {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if resp.drag_stopped() || !resp.dragged() {
+                    self.cam_drag = None;
+                    // It goes to the corner nearest where it was let go.
+                    if let (Some(p), Some(r), Some(c)) = (ui.input(|i| i.pointer.latest_pos()), cam_rect, &self.cam) {
+                        let middle = p - grab + r.size() / 2.0;
+                        let corner = match (middle.y < frame.center().y, middle.x < frame.center().x) {
+                            (true, true) => Corner::TopLeft,
+                            (true, false) => Corner::TopRight,
+                            (false, true) => Corner::BottomLeft,
+                            (false, false) => Corner::BottomRight,
+                        };
+                        let layer = WebcamLayer { corner, ..c.layer.clone() };
+                        self.set_cam(layer, true, &mut out);
+                    }
                 }
             }
             if let Some(drag) = self.overlay_drag {
@@ -572,7 +705,7 @@ impl Editor {
             if let Some(x) = &mut self.settings.crop {
                 let width = vh * 9. / 16.;
                 let travel = (vw - width).max(0.);
-                if resp.dragged() && travel > 0. && self.overlay_drag.is_none() {
+                if resp.dragged() && travel > 0. && self.overlay_drag.is_none() && self.cam_drag.is_none() {
                     *x = (*x + resp.drag_delta().x / travel).clamp(0., 1.);
                 }
                 resp.clone().on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -594,15 +727,25 @@ impl Editor {
                 ui.painter().galley(pr.min + Vec2::new(26.0, 5.0), g, WHITE());
             }
             self.preview_frame = frame;
+            // The webcam sits under the pictures, as in the export; while it's
+            // dragged it follows the pointer.
+            if let Some(r) = self.cam_rect(frame) {
+                let r = match (self.cam_drag, ui.input(|i| i.pointer.latest_pos())) {
+                    (Some(grab), Some(p)) => Rect::from_min_size(p - grab, r.size()),
+                    _ => r,
+                };
+                self.paint_cam(ui, frame, r);
+            }
             self.paint_pictures(ui, frame, &picture_rects);
             let hover = resp.hover_pos();
             if self.overlay_drag.is_none()
+                && self.cam_drag.is_none()
                 && let Some(p) = hover
             {
                 let on_corner = self.overlay_sel.and_then(|s| picture_rects.get(s)).is_some_and(|r| resize_handle(*r).contains(p));
                 if on_corner {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-                } else if picture_at(p).is_some() {
+                } else if picture_at(p).is_some() || cam_rect.is_some_and(|r| r.contains(p)) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
             }
@@ -1006,6 +1149,21 @@ impl Editor {
                 let r = ui.add_enabled(!self.muted[i], egui::Slider::new(&mut self.volumes[i], 0.0..=2.0).show_value(false));
                 if r.double_clicked() {
                     self.volumes[i] = 1.0;
+                }
+                if self.clip.mic_tracks().contains(&i) {
+                    let mut on = self.settings.denoise.as_ref().is_some_and(|d| d.tracks.contains(&i));
+                    let r = ui
+                        .add_enabled(!self.muted[i], egui::Checkbox::new(&mut on, "Clean up background noise"))
+                        .on_hover_text("Takes fan, hum and hiss out of this track when you export or share. How strongly is set in Settings \u{203a} Audio.");
+                    if r.changed() {
+                        let mut tracks = self.settings.denoise.take().map(|d| d.tracks).unwrap_or_default();
+                        tracks.retain(|t| *t != i);
+                        if on {
+                            tracks.push(i);
+                            tracks.sort_unstable();
+                        }
+                        self.settings.denoise = export::Denoise::new(self.noise_level, tracks);
+                    }
                 }
                 ui.add_space(2.0);
             }

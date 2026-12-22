@@ -1,5 +1,11 @@
+mod auto_record;
+mod cam;
 mod games;
 pub(crate) mod health;
+mod importing;
+mod pad;
+mod phone_ui;
+mod posting;
 mod screenshot;
 mod settings;
 mod share;
@@ -56,7 +62,9 @@ enum SettingsPage {
     Audio,
     Hotkeys,
     Storage,
+    Import,
     Export,
+    Sharing,
     Encoders,
     Updates,
     Advanced,
@@ -84,6 +92,12 @@ pub struct App {
     enc_rx: Option<Receiver<Vec<Encoder>>>,
     gsr: GsrInfo,
     gsr_rx: Option<Receiver<GsrInfo>>,
+    /// The latest audio problem the recorder reported, for Settings › Audio.
+    audio_notice: Option<(String, String)>,
+    /// Audio problems already announced this run, so a restart of the replay
+    /// buffer doesn't announce them again.
+    #[cfg(windows)]
+    audio_announced: HashSet<String>,
     rec: Recorder,
     lib: Library,
     view: View,
@@ -140,6 +154,14 @@ pub struct App {
     edit: Option<games::Edit>,
     welcome: Option<welcome::Welcome>,
     presence: crate::presence::Presence,
+    auto: auto_record::AutoRecord,
+    controller: crate::controller::Controller,
+    /// The controller combo being set in Settings › Hotkeys.
+    pad_capture: Option<crate::controller::Action>,
+    imports: importing::ImportState,
+    phone: Option<phone_ui::PhoneDialog>,
+    posts: posting::PostState,
+    cam: cam::CamState,
 }
 
 pub static START_IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -224,6 +246,7 @@ impl App {
 
         let (ctx_tx, cmd_rx) = channel();
         hotkeys::listen(ctx_tx.clone(), ctx.clone());
+        let controller = crate::controller::Controller::start(&cfg.controller, ctx_tx.clone(), ctx.clone());
         let portal = hotkeys::register_portal(ctx_tx, ctx.clone());
 
         let icon_path = config::cache_dir().join("mimiclip.png");
@@ -233,6 +256,8 @@ impl App {
         }
 
         crate::editor::clean_temp_files(&cfg.clips_dir);
+        phone_ui::clear_copies();
+        posting::clear_copies();
         let lib = Library::new(cfg.clips_dir.clone(), ctx.clone());
         App {
             terminal: Default::default(),
@@ -241,6 +266,9 @@ impl App {
             enc_rx: Some(erx),
             gsr: GsrInfo::default(),
             gsr_rx: Some(grx),
+            audio_notice: None,
+            #[cfg(windows)]
+            audio_announced: HashSet::new(),
             rec: Recorder::new(ctx.clone()),
             lib,
             view: View::Library,
@@ -301,6 +329,13 @@ impl App {
             edit: None,
             welcome: show_welcome.then(|| welcome::Welcome::new(0.0)),
             presence: crate::presence::Presence::new(),
+            auto: Default::default(),
+            controller,
+            pad_capture: None,
+            imports: Default::default(),
+            phone: None,
+            posts: Default::default(),
+            cam: Default::default(),
             pending_open: None,
             startup_jobs_done: false,
             created: Instant::now(),
@@ -354,6 +389,7 @@ impl App {
             return;
         }
         self.marks.clear();
+        self.audio_notice = None;
         #[cfg(unix)]
         self.rec.start(&self.cfg, &self.encoders, &self.gsr);
         #[cfg(windows)]
@@ -372,8 +408,10 @@ impl App {
         if self.rec.is_running() {
             self.rec.stop();
             self.toast("Replay buffer stopped", DIM());
+            self.buffer_toggled_by_hand(false);
         } else {
             self.start_buffer();
+            self.buffer_toggled_by_hand(true);
         }
     }
 
@@ -396,6 +434,7 @@ impl App {
             tracks: self.rec.tracks.clone(),
             seconds: len,
             marks: self.clip_marks(Instant::now(), len),
+            started: None,
         });
         if accepted {
             log::info("Clip", format!("Replay save queued | {len} s"));
@@ -423,7 +462,7 @@ impl App {
         self.marks.iter().filter_map(|m| asked.checked_duration_since(*m)).map(|d| d.as_secs_f64()).filter(|d| *d <= len as f64).collect()
     }
 
-    fn on_saved(&mut self, path: PathBuf, game: String, tracks: Vec<TrackKind>, len: u32, marks: Vec<f64>) {
+    fn on_saved(&mut self, path: PathBuf, game: String, tracks: Vec<TrackKind>, len: u32, marks: Vec<f64>, at: cam::CamTime) {
         if !path.exists() {
             return;
         }
@@ -440,6 +479,8 @@ impl App {
         let size = std::fs::metadata(&final_path).map_or(0, |m| m.len());
         log::info("Clip", format!("Clip saved | {} | {} tracks | organized={moved}", human_size(size), tracks.len()));
         self.lib.add_new(&final_path, ClipMeta { game: game.clone(), tracks, marks, ..Default::default() });
+        self.auto_post(&final_path);
+        self.cut_cam_for(&final_path, at);
         self.toast(format!("Clip saved · {game} · {}", human_size(size)), GREEN());
         self.announce("Clip saved", &format!("{game} · last {len} s · {}", human_size(size)), false);
         if self.cfg.save_sound {
@@ -466,12 +507,12 @@ impl App {
         while let Ok(r) = self.shot_rx.try_recv() {
             self.screenshot_done(r);
         }
-        self.games.set_active(self.rec.is_running());
+        self.games.set_active(self.rec.is_running() || self.games_only());
         self.games.set_custom(&self.cfg.custom_games);
         let activity = if self.view == View::Editor && self.editor.is_some() {
             crate::presence::Activity::Editing
         } else if self.rec.is_running() {
-            crate::presence::Activity::Recording
+            crate::presence::Activity::Recording(self.games.clipping())
         } else {
             crate::presence::Activity::Browsing
         };
@@ -519,7 +560,7 @@ impl App {
         };
         if !self.buffer_autostarted && engine_known {
             self.buffer_autostarted = true;
-            if self.cfg.autostart_buffer && self.engine_ready() {
+            if self.cfg.autostart_buffer && !self.games_only() && self.engine_ready() {
                 self.start_buffer();
             }
         }
@@ -550,6 +591,11 @@ impl App {
             self.recorder_crashed(ctx, e.lines().last().unwrap_or(""));
         }
         self.poll_restart(ctx);
+        self.auto_record(ctx);
+        self.poll_pad_capture(ctx);
+        self.poll_import(ctx);
+        self.poll_posts();
+        self.sync_cam();
         self.poll_discord();
         self.refresh_disk(false);
         self.finish_saves();
@@ -564,10 +610,23 @@ impl App {
                 #[cfg(unix)]
                 RecEvent::Saved(p) => {
                     let (asked, len) = self.save_req.take().unwrap_or((Instant::now(), self.cfg.replay_seconds));
-                    self.on_saved(p, self.games.for_clip(), self.rec.tracks.clone(), len, self.clip_marks(asked, len));
+                    let at = cam::CamTime::Asked(crate::webcam::now() - asked.elapsed().as_secs_f64());
+                    self.on_saved(p, self.games.for_clip(), self.rec.tracks.clone(), len, self.clip_marks(asked, len), at);
                 }
                 #[cfg(windows)]
-                RecEvent::Saved(p, req) => self.on_saved(p, req.game, req.tracks, req.seconds, req.marks),
+                RecEvent::Saved(p, req) => {
+                    let at = req.started.map_or_else(|| cam::CamTime::Asked(crate::webcam::now()), cam::CamTime::Started);
+                    self.on_saved(p, req.game, req.tracks, req.seconds, req.marks, at);
+                }
+                #[cfg(windows)]
+                RecEvent::Notice { title, body } => {
+                    log::warn("Audio", "A source can't be recorded on its own track, so a notice was shown");
+                    self.toast(format!("{title} · see Settings › Audio"), PINK());
+                    if self.audio_announced.insert(title.clone()) {
+                        self.announce(&title, &body, false);
+                    }
+                    self.audio_notice = Some((title, body));
+                }
                 RecEvent::Error(e) => {
                     log::error("Clip", log::failure(&e));
                     if crate::recorder::debug() {
@@ -745,6 +804,10 @@ impl App {
                         let p = ed.clip.path.clone();
                         self.lib.update_meta(&p, |m| m.favorite = fav);
                     }
+                    if let Some(layer) = out.webcam {
+                        let p = ed.clip.path.clone();
+                        self.lib.update_meta(&p, |m| m.webcam = Some(layer));
+                    }
                     if out.exported {
                         self.lib.rescan();
                         if let (true, Some(p)) = (self.cfg.reveal_after_export, &out.exported_path) {
@@ -779,6 +842,8 @@ impl App {
 
         self.viewer_overlay(ctx);
         self.dialogs(ctx);
+        self.phone_dialog(ctx);
+        self.post_dialog(ctx);
         self.games_dialogs(ctx);
         self.welcome_overlay(ctx);
         self.draw_toasts(ctx);
@@ -851,13 +916,32 @@ impl App {
                             Some("encoders") => SettingsPage::Encoders,
                             Some("about") => SettingsPage::About,
                             Some("storage") => SettingsPage::Storage,
+                            Some("import") => SettingsPage::Import,
                             Some("export") => SettingsPage::Export,
+                            Some("sharing") => SettingsPage::Sharing,
                             Some("updates") => SettingsPage::Updates,
                             Some("advanced") => SettingsPage::Advanced,
                             Some("uninstall") => SettingsPage::Uninstall,
                             _ => SettingsPage::Recording,
                         };
+                        self.settings_ui.dev_scroll = parts.next().and_then(|y| y.parse().ok());
                         self.dev_view = None;
+                    }
+                    // Debug builds only: Send to phone for the first clip, listening on
+                    // this computer only.
+                    #[cfg(debug_assertions)]
+                    Some("post") => {
+                        if let Some(c) = self.lib.clips.iter().find(|c| c.meta.probe.is_some()).cloned() {
+                            self.open_post(&c);
+                            self.dev_view = None;
+                        }
+                    }
+                    #[cfg(debug_assertions)]
+                    Some("phone") => {
+                        if let Some(c) = self.lib.clips.iter().find(|c| c.meta.probe.is_some()).cloned() {
+                            self.share_to_phone(&c, std::net::Ipv4Addr::LOCALHOST);
+                            self.dev_view = None;
+                        }
                     }
                     // Debug builds only, for testing in a MIMICLIP_PROFILE:
                     // what "Yes, uninstall" does. `uninstall-now:clips` also
@@ -1012,6 +1096,7 @@ impl App {
                         }
                         let label = match &self.rec.state {
                             RecState::Running { .. } => "Replay buffer on",
+                            RecState::Idle if self.games_only() && self.engine_ready() => "Waiting for a game",
                             RecState::Idle => "Replay buffer off",
                             RecState::Failed(_) => "Recorder stopped",
                         };
@@ -1029,6 +1114,10 @@ impl App {
                             "Checking your system…".into()
                         }
                         RecState::Idle if !self.engine_ready() => "Check Settings › Recording".into(),
+                        RecState::Idle if self.games_only() => match &self.auto.held {
+                            Some(g) => format!("Paused until {g} closes"),
+                            None => "Records while a game runs".into(),
+                        },
                         RecState::Idle => format!("Keeps the last {} seconds", self.cfg.replay_seconds),
                     };
                     ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
@@ -1145,7 +1234,9 @@ impl App {
         self.hero(ui);
         ui.add_space(16.0);
         self.low_space_banner(ui);
+        self.import_banner(ui);
         self.discord_progress(ui);
+        self.post_progress(ui);
 
         let shots = self.view == View::Screenshots;
         let mut select_all = false;
@@ -1256,6 +1347,8 @@ impl App {
         let ctrl_c = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         let mut copy: Option<Vec<PathBuf>> = None;
         let mut discord: Option<Clip> = None;
+        let mut to_phone: Option<Clip> = None;
+        let mut to_post: Option<Clip> = None;
         if !typing && self.confirm_trash.is_none() && self.edit.is_none() && self.viewer.is_none() {
             if ctrl_a {
                 select_all = true;
@@ -1306,7 +1399,15 @@ impl App {
                         let icon = if clip.is_export { None } else { self.game_icon(&ctx, clip.game()) };
                         let sel = (selecting || modifiers.command || modifiers.shift).then(|| self.selected.contains(&clip.path));
                         let preview = self.hover.as_ref().filter(|h| h.path == clip.path).and_then(|h| h.texture.as_ref());
-                        let action = clip_card(ui, clip, (tex.as_ref(), preview), icon.as_ref(), &self.cfg.folders, sel, w);
+                        let action = clip_card(
+                            ui,
+                            clip,
+                            (tex.as_ref(), preview),
+                            icon.as_ref(),
+                            &CardMenu { folders: &self.cfg.folders, phone: self.cfg.phone.enabled, post: self.cfg.post.enabled },
+                            sel,
+                            w,
+                        );
                         match action {
                             CardAction::Hover if self.window_focused && self.viewer.is_none() => {
                                 HoverPreview::update(&mut self.hover, &ctx, clip)
@@ -1337,6 +1438,8 @@ impl App {
                             CardAction::DragOut => drag = Some(clip.clone()),
                             CardAction::Copy => copy = Some(vec![clip.path.clone()]),
                             CardAction::Discord => discord = Some(clip.clone()),
+                            CardAction::Phone => to_phone = Some(clip.clone()),
+                            CardAction::Post => to_post = Some(clip.clone()),
                             CardAction::ToggleFolder(f) => self.toggle_folder(&clip.path, &f),
                             CardAction::NewFolder => self.edit = Some(games::Edit::Folder(None, String::new())),
                             CardAction::ChangeGame => self.edit = Some(games::Edit::Game(vec![clip.path.clone()], clip.meta.game.clone())),
@@ -1354,6 +1457,12 @@ impl App {
         }
         if let Some(c) = discord {
             self.start_discord_copy(&c);
+        }
+        if let Some(c) = to_phone {
+            self.send_to_phone(&c);
+        }
+        if let Some(c) = to_post {
+            self.open_post(&c);
         }
         if let Some((i, range)) = pick {
             let path = clips[i].path.clone();
@@ -1558,9 +1667,18 @@ enum CardAction {
     DragOut,
     Copy,
     Discord,
+    Phone,
+    Post,
     ToggleFolder(String),
     NewFolder,
     ChangeGame,
+}
+
+/// What the clip menu offers besides the basics.
+struct CardMenu<'a> {
+    folders: &'a [String],
+    phone: bool,
+    post: bool,
 }
 
 fn clip_card(
@@ -1568,7 +1686,7 @@ fn clip_card(
     clip: &Clip,
     (tex, preview): (Option<&TextureHandle>, Option<&TextureHandle>),
     icon: Option<&TextureHandle>,
-    folders: &[String],
+    menu: &CardMenu,
     selected: Option<bool>,
     w: f32,
 ) -> CardAction {
@@ -1656,13 +1774,13 @@ fn clip_card(
     }
 
     let mut fx = trect.left() + 12.0;
-    for f in clip.meta.folders.iter().filter(|f| folders.contains(f)).take(4) {
+    for f in clip.meta.folders.iter().filter(|f| menu.folders.contains(f)).take(4) {
         let g = ui.painter().layout_no_wrap(f.clone(), font_semi(10.5), BG0());
         let fr = Rect::from_min_size(Pos2::new(fx, trect.bottom() - g.size().y - 14.0), g.size() + Vec2::new(12.0, 4.0));
         if fr.right() > trect.right() - 70.0 {
             break;
         }
-        p.rect_filled(fr, CornerRadius::same(255), crate::app::games::folder_color(folders, f));
+        p.rect_filled(fr, CornerRadius::same(255), crate::app::games::folder_color(menu.folders, f));
         p.galley(fr.min + Vec2::new(6.0, 2.0), g, BG0());
         fx = fr.right() + 5.0;
     }
@@ -1736,15 +1854,26 @@ fn clip_card(
             action = CardAction::Discord;
             ui.close();
         }
+        if menu.phone
+            && ui.button("Send to phone").on_hover_text("Shows a QR code: scan it with your phone to watch and save it there").clicked()
+        {
+            action = CardAction::Phone;
+            ui.close();
+        }
+        if menu.post && ui.button("Post to Discord…").on_hover_text("Sends it to a Discord channel you set up, with a message").clicked()
+        {
+            action = CardAction::Post;
+            ui.close();
+        }
         if !clip.is_export {
             ui.menu_button("Folders", |ui| {
-                for f in folders {
+                for f in menu.folders {
                     let mut on = clip.meta.folders.contains(f);
                     if ui.checkbox(&mut on, f).clicked() {
                         action = CardAction::ToggleFolder(f.clone());
                     }
                 }
-                if !folders.is_empty() {
+                if !menu.folders.is_empty() {
                     ui.separator();
                 }
                 if ui.button("New folder…").clicked() {
@@ -2153,6 +2282,11 @@ impl App {
             }
         });
 
+        ui.add_space(12.0);
+        self.when_to_record_card(ui);
+        ui.add_space(12.0);
+        self.webcam_card(ui);
+
         #[cfg(unix)]
         if self.cfg.backend == Backend::Gsr {
             ui.add_space(12.0);
@@ -2287,10 +2421,24 @@ impl App {
             #[cfg(unix)]
             let gsr = self.cfg.backend == Backend::Gsr;
             #[cfg(windows)]
-            ui.label(RichText::new("Use app executable names without .exe for Chat and Music. Game captures other apps. Disable both extra channels for full desktop audio.").color(DIM()));
-            let n = self.cfg.audio_tracks.len();
-            for i in 0..n {
-                let kind = self.cfg.audio_tracks[i].kind;
+            ui.label(RichText::new("Chat and Music record the apps you list, by executable name without .exe, and Game records every other app. Pick a device instead to record everything that plays on it. Disable Chat and Music for full desktop audio.").color(DIM()));
+            ui.add_space(6.0);
+            if let Some((title, body)) = &self.audio_notice {
+                egui::Frame::new()
+                    .fill(BG2())
+                    .stroke(Stroke::new(1.0, PINK()))
+                    .corner_radius(CornerRadius::same(R_MD))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(title).font(font_semi(14.0)).color(PINK()));
+                        ui.label(RichText::new(body).color(DIM()));
+                    });
+                ui.add_space(6.0);
+            }
+            let devices = self.gsr.audio_devices.clone();
+            for (i, t) in self.cfg.audio_tracks.iter_mut().enumerate() {
+                let kind = t.kind;
                 egui::Frame::new().fill(BG2()).corner_radius(CornerRadius::same(R_MD)).inner_margin(egui::Margin::same(12)).show(
                     ui,
                     |ui| {
@@ -2298,7 +2446,6 @@ impl App {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 22.0), Sense::hover());
                             ui.painter().rect_filled(r, CornerRadius::same(2), theme::track_color(kind));
-                            let t = &mut self.cfg.audio_tracks[i];
                             ui.checkbox(&mut t.enabled, RichText::new(kind.label()).font(font_semi(14.0)));
                             let desc = match kind {
                                 TrackKind::Game => "Everything not routed to Chat or Music",
@@ -2308,54 +2455,41 @@ impl App {
                             };
                             ui.label(RichText::new(desc).color(DIM()).font(font(12.5)));
                         });
-                        let t = &mut self.cfg.audio_tracks[i];
-                        match kind {
-                            TrackKind::Chat | TrackKind::Music if t.enabled => {
-                                #[cfg(unix)]
-                                if !gsr {
-                                    ui.label(RichText::new("Per-app capture needs GPU Screen Recorder.").color(PINK()).font(font(12.0)));
-                                }
-                                let mut s = t.apps.join(", ");
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut s)
-                                            .desired_width(f32::INFINITY)
-                                            .hint_text("app names, comma separated"),
-                                    )
-                                    .changed()
-                                {
-                                    t.apps = s.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
-                                }
-                            }
-                            TrackKind::Mic if t.enabled => {
-                                let devices: Vec<(String, String)> = self
-                                    .gsr
-                                    .audio_devices
-                                    .iter()
-                                    .filter(|(k, _)| !k.ends_with(".monitor") && k != "default_output")
-                                    .cloned()
-                                    .collect();
-                                let cur = devices.iter().find(|(k, _)| *k == t.device).map_or_else(
-                                    || if t.device == "default_input" { "Default microphone".into() } else { t.device.clone() },
-                                    |d| if d.1.is_empty() { d.0.clone() } else { d.1.clone() },
+                        if t.enabled {
+                            settings::track_source(ui, i, t, &devices);
+                        }
+                        if t.enabled && t.records_apps() && matches!(kind, TrackKind::Chat | TrackKind::Music) {
+                            #[cfg(unix)]
+                            if !gsr {
+                                ui.label(
+                                    RichText::new("Per-app capture needs GPU Screen Recorder. Pick a device to record instead.")
+                                        .color(PINK())
+                                        .font(font(12.0)),
                                 );
-                                egui::ComboBox::from_id_salt(("mic", i)).width(360.0).selected_text(cur).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut t.device, "default_input".to_string(), "Default microphone");
-                                    for (k, v) in &devices {
-                                        if k == "default_input" {
-                                            continue;
-                                        }
-                                        ui.selectable_value(&mut t.device, k.clone(), if v.is_empty() { k } else { v });
-                                    }
-                                });
                             }
-                            _ => {}
+                            let mut s = t.apps.join(", ");
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut s).desired_width(f32::INFINITY).hint_text("app names, comma separated"))
+                                .changed()
+                            {
+                                t.apps = s.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
+                            }
                         }
                     },
                 );
                 ui.add_space(6.0);
             }
             ui.checkbox(&mut self.cfg.merge_audio, "Merge everything into one track (smaller files, no per-channel volume)");
+            ui.add_space(4.0);
+            if theme::ghost_button(ui, "Refresh devices").on_hover_text("Look again for headsets, speakers and microphones").clicked() {
+                let (gtx, grx) = channel();
+                let c = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = gtx.send(encoders::gsr_info());
+                    c.request_repaint();
+                });
+                self.gsr_rx = Some(grx);
+            }
         });
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
@@ -2400,6 +2534,23 @@ impl App {
                 });
             }
         });
+        ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_title(ui, "Mic noise removal");
+            ui.checkbox(&mut self.cfg.mic_cleanup.enabled, "Clean up background noise on the mic track when I export or share");
+            ui.add_enabled_ui(self.cfg.mic_cleanup.enabled, |ui| {
+                ui.add_space(4.0);
+                for level in crate::config::NoiseLevel::ALL {
+                    ui.radio_value(&mut self.cfg.mic_cleanup.level, level, level.label());
+                }
+            });
+            ui.add_space(4.0);
+            settings::hint(
+                ui,
+                "Takes out steady noise like fans, hum and hiss. Your clips keep their original sound: the cleaning happens in exports, Discord copies and posts, and phone copies, and you can switch it on or off for each clip in the editor's Audio mix. It needs the mic on its own track. Noise as loud as your voice can't be fully removed.",
+            );
+        });
         if self.rec.is_running() {
             ui.add_space(8.0);
             ui.label(RichText::new("Changes apply the next time the replay buffer starts.").color(FAINT()));
@@ -2438,6 +2589,8 @@ impl App {
                 .color(DIM()),
             );
         });
+        ui.add_space(12.0);
+        self.controller_card(ui);
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());

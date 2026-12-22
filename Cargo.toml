@@ -13,6 +13,7 @@ edition = "2024"
 dirs = "7.0.0"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+qrcodegen = "1.8"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 raw-window-handle = "0.6"
 rfd = "0.18.0"
@@ -38,11 +39,14 @@ clipboard-win = "5.5"
 wasapi = "0.28"
 drag = "2.2"
 windows-registry = "0.6"
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.62", features = [
+    "Data_Xml_Dom", "UI_Notifications", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug",
     "Win32_System_SystemInformation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_Security_Cryptography", "Win32_UI_Input_XboxController", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 tempfile = "3"
 
