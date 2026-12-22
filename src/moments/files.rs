@@ -24,7 +24,7 @@ pub struct Outcome {
 
 pub fn sync(s: &MomentSettings) -> Outcome {
     let mut out = Outcome::default();
-    let wanted = |g: Game| s.enabled && g.rules(s).on;
+    let wanted = |g: Game| g.watched(s);
     for game in [Game::Cs2, Game::Dota2] {
         if !wanted(game) {
             continue;

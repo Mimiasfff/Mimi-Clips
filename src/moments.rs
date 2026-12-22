@@ -29,7 +29,6 @@ pub enum Game {
     Cs2,
     Dota2,
     RocketLeague,
-    #[cfg_attr(unix, allow(dead_code))]
     League,
 }
 
@@ -103,10 +102,15 @@ const LEAGUE: &[Kind] = &[
 ];
 
 impl Game {
-    #[cfg(windows)]
-    pub const ALL: &[Game] = &[Game::Cs2, Game::Dota2, Game::RocketLeague, Game::League];
-    #[cfg(unix)]
-    pub const ALL: &[Game] = &[Game::Cs2, Game::Dota2, Game::RocketLeague];
+    pub const ALL: &[Game] = if cfg!(all(windows, feature = "league")) {
+        &[Game::Cs2, Game::Dota2, Game::RocketLeague, Game::League]
+    } else {
+        &[Game::Cs2, Game::Dota2, Game::RocketLeague]
+    };
+
+    pub fn watched(self, s: &MomentSettings) -> bool {
+        s.enabled && Self::ALL.contains(&self) && self.rules(s).on
+    }
 
     pub fn name(self) -> &'static str {
         match self {

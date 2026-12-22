@@ -28,7 +28,7 @@ Use a clean checkout of the proposed release commit. Record the distribution, co
 - [ ] Turn on the button overlay in a game. Check timing, then type in chat and confirm nothing typed shows on the clip.
 - [ ] Blur and zoom a moving scene, undo and redo, and export it as a video and a GIF. Export several clips at once.
 - [ ] Set a different replay length for one game and confirm it applies when the game opens and ends when it closes.
-- [ ] Turn on automatic clips and play a match of Counter-Strike 2, Dota 2, Rocket League and League of Legends. Compare each clip and marker with what happened. Turn it off and confirm the games' settings are back as they were.
+- [ ] Turn on automatic clips and play a match of Counter-Strike 2, Dota 2 and Rocket League. Compare each clip and marker with what happened. Turn it off and confirm the games' settings are back as they were.
 - [ ] Save a setup, open it on another profile, and confirm webhook links, folders and devices aren't in it.
 - [ ] Update from the previous release and confirm every setting is kept and a copy of the old settings is in the backups folder.
 - [ ] If accounts are open: sign up, turn on two-step sign-in with a real authenticator app, and clip together on two computers.
@@ -38,6 +38,6 @@ Use a clean checkout of the proposed release commit. Record the distribution, co
 
 ## Publication
 
-- [ ] Confirm MimiClip is registered on the [Riot Developer Portal](https://developer.riotgames.com/) before releasing a version with League of Legends in it. Riot requires this for every product that uses its data.
+- [ ] League of Legends is only in builds made with `--features league`. Confirm MimiClip is registered on the [Riot Developer Portal](https://developer.riotgames.com/) before releasing one, and add the game and Riot's notice back to the README and privacy policy. Riot requires this for every product that uses its data.
 - [ ] Verify the README, screenshots and issue forms on GitHub. Confirm the intended repository visibility and release contents with the maintainer.
 - [ ] After publication, test anonymous cloning and the opt-in update check against the public release.

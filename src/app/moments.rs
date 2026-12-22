@@ -138,7 +138,7 @@ impl App {
             return;
         }
         let (s, live) = (&self.cfg.moments, self.rec.is_running());
-        let on = |g: Game| s.enabled && g.rules(s).on;
+        let on = |g: Game| g.watched(s);
         let tx = self.moments.news.get_or_insert_with(channel).0.clone();
         let tell = || {
             let (tx, ctx) = (tx.clone(), ctx.clone());

@@ -23,7 +23,7 @@
 | Keep different settings for each game, like 30 seconds for one and 2 minutes for another. | Lower the game and music when someone talks. |
 | Save the keys or controller buttons you press, to show on the clip. It's never what you type in chat. | Export a GIF, or export and post several clips at once. |
 | Record an HDR monitor without washed-out colours, or keep the HDR. | Save your setup to a file and share it with friends. |
-| Get a clip by itself when you score, win or get an ace, in Counter-Strike 2, Dota 2, Rocket League and, on Windows, League of Legends. | Find the clip already named after what happened, with a marker at each moment. |
+| Get a clip by itself when you score, win or get an ace, in Counter-Strike 2, Dota 2 and Rocket League. | Find the clip already named after what happened, with a marker at each moment. |
 
 Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, the webcam layer, the button overlay, automatic clips, mic noise removal and lowering sound under voices are off until you turn them on.
 
@@ -193,5 +193,3 @@ See the [development and testing guide](CONTRIBUTING.md). When [reporting an iss
 ## This project uses the SignPath Foundation for code signing.
 
 MimiClip is written in Rust with [egui](https://github.com/emilk/egui). The code uses [GPL-3.0-or-later](LICENSE). [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound. The artwork in `assets/brand/` belongs to Mimi and is excluded from the code licence. Please replace it in forks.
-
-MimiClip isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

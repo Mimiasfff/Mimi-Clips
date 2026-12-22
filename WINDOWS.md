@@ -41,7 +41,7 @@ The normal log records local times, capture resolution, settings, encoder probes
 - **Per-game settings** in **Settings > Games** change the replay length, short clip length, quality, frame rate, codec, resolution, mouse cursor or session recording for one game. A change to the picture, such as the frame rate, restarts the buffer when the game opens.
 - **HDR monitor** in **Settings > Recording** has three choices. **Make it look normal** converts to standard colours while recording. **Keep HDR** records HDR10 and needs HEVC or AV1. **Off** records as earlier versions did. It only does anything while Windows has HDR switched on for the recorded monitor. Conversion uses Vulkan through libplacebo. If that fails at startup, the recorder falls back to the normal path and tells you.
 - The **Button overlay** in **Settings > Recording** saves the keys and controller buttons you choose. It's off by default, only works while a game is in front, and stops after a chat key until you press Enter or Escape. Turn it off before typing a password inside a game.
-- **Settings > Automatic clips** saves a clip or adds a marker when something happens in Counter-Strike 2, Dota 2, Rocket League or League of Legends. It's off by default. Every event can save a clip, add a marker or do nothing. Restart a game once after turning it on. Dota 2 also needs the `-gamestateintegration` launch option in Steam. If a game isn't found, choose the folder it's installed in. It uses only the data these games officially share on this computer, and nothing is saved while the replay buffer is off.
+- **Settings > Automatic clips** saves a clip or adds a marker when something happens in Counter-Strike 2, Dota 2 or Rocket League. It's off by default. Every event can save a clip, add a marker or do nothing. Restart a game once after turning it on. Dota 2 also needs the `-gamestateintegration` launch option in Steam. If a game isn't found, choose the folder it's installed in. It uses only the data these games officially share on this computer, and nothing is saved while the replay buffer is off.
 - Controller shortcuts in **Settings > Hotkeys** read XInput controllers, such as Xbox controllers. Other controllers need a tool that presents them as an Xbox controller.
 - **Settings > Sharing > Your setup** saves your theme, shortcuts and other choices to a `.mimiclip` file, and opens one after showing what it changes.
 - **Send to phone** listens on your local network. Windows Firewall may ask about MimiClip the first time. Allow private networks so your phone can connect.
@@ -77,7 +77,7 @@ For each machine record the model, driver, encoder, display, preset and active f
 | Button overlay | Simulated key and controller input. Not yet tried in a game |
 | Webcam layer | Generated video. Not yet tried with a physical camera in this version |
 | Clip Together and accounts | A local test server. Not yet run on Cloudflare |
-| Automatic clips | Stand-ins that send what each of the four games documents, with the app saving real clips. Not yet tried with any of the real games |
+| Automatic clips | Stand-ins that send what each game documents, with the app saving real clips. Not yet tried with any of the real games |
 
 ## Files and commands
 

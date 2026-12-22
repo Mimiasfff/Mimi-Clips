@@ -4,6 +4,23 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.5",
+        &[
+            "Automatic clips in Counter-Strike 2, Dota 2 and Rocket League, from Settings › Automatic clips",
+            "Record a whole session while the replay buffer keeps running",
+            "Zoom in, hide names with a blur, and undo or redo any edit",
+            "Export GIFs, or several clips at once",
+            "Give each game its own replay length, quality and more",
+            "Record HDR monitors without washed-out colours, or keep the HDR",
+            "Show the keys or controller buttons you pressed on your clips",
+            "Lower the game and music when someone talks",
+            "Save your setup to a file and share it with friends",
+            "Change the keyboard shortcuts in the app on Windows",
+            "A tidier layout, a search box in Settings and a new welcome tour",
+            "Uses far less memory with a big clip library",
+        ],
+    ),
+    (
         "0.1.4",
         &[
             "Record only while a game is running, or the whole desktop as before, from Settings › Recording",
