@@ -4,6 +4,21 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.6",
+        &[
+            "Recording on Windows uses much less of your graphics card, without the spikes after a still screen",
+            "On Windows, screens bigger than 1080p are now recorded in 1080p to keep that low. Settings › Recording has Same as screen for every pixel",
+            "Choose between games only and your full desktop right on the Clips page",
+            "Record full session is on the Clips page too, with a switch for every game",
+            "Picture size, a limit for graphics card use, encoder effort and frame timing, all in Settings › Recording on Windows",
+            "Copies for automatic Discord posts are made slowly while a game is open, so your game stays smooth",
+            "Sound and picture line up better in clips recorded on Windows",
+            "The replay buffer shows how many seconds it holds",
+            "Animations rest when you're not using the window",
+            "With games only, the replay buffer stops again after a session you started without a game",
+        ],
+    ),
+    (
         "0.1.5",
         &[
             "Automatic clips in Counter-Strike 2, Dota 2 and Rocket League, from Settings › Automatic clips",

@@ -94,7 +94,7 @@ Clips from another app can come along too. Open **Settings → Import** to see w
 <details>
 <summary><strong>Browse the library</strong> · Click to see the full view</summary>
 
-![MimiClip library with eight VALORANT clips, favourites and folders](docs/library.png)
+![MimiClip library with the choices for what to record, eight VALORANT clips, favourites and folders](docs/library.png)
 
 Use Ctrl+click to pick individual clips or Shift+click for a range. On Windows or Wayland, drag a clip into another app or use **Copy**. On X11, use **Show in folder** to share a file.
 
