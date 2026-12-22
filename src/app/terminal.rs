@@ -218,7 +218,6 @@ impl Terminal {
                                 Level::Info => GREEN(),
                                 Level::Detail => DIM(),
                             };
-                            // Date is included in the export. Align time, severity and source here.
                             let mut job = egui::text::LayoutJob::default();
                             let mut span = |text: &str, color: Color32| {
                                 job.append(text, 0., egui::TextFormat { font_id: mono(12.5), color, ..Default::default() });

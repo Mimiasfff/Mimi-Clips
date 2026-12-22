@@ -1,41 +1,18 @@
-//! Removes MimiClip from this computer from inside the app.
-//!
-//! MimiClip writes its settings and log as it closes, so nothing is deleted
-//! while it runs. `start` writes a list of what to remove and a small helper
-//! script to a temporary folder. The helper waits for MimiClip to exit,
-//! removes everything on the list and then deletes itself.
-//!
-//! Only things MimiClip made are listed: its own settings, data and cache
-//! folders, its launch-at-login entry, its program files and, if asked, the
-//! clips, screenshots and exports in the library. Other files in the clips
-//! folder, or in the folder a portable copy runs from, are left alone.
-
 use std::path::{Path, PathBuf};
 
-/// One thing for the helper to remove.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// Delete this file.
     File(PathBuf),
-    /// Delete this folder and everything in it. Only MimiClip's own folders.
     Tree(PathBuf),
-    /// Delete this folder if it's empty by then.
     EmptyDir(PathBuf),
-    /// Windows: run Setup's uninstaller silently.
     Uninstaller(PathBuf),
-    /// Windows: delete this key under HKEY_CURRENT_USER.
     RegistryKey(String),
 }
 
-/// How the program itself is removed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Program {
-    /// Setup's uninstaller removes it, with its shortcuts and its entry in
-    /// Installed apps.
     Uninstaller(PathBuf),
-    /// Delete these files, then these folders if they're empty.
     Files { files: Vec<PathBuf>, dirs: Vec<PathBuf> },
-    /// This copy can't be removed from here. The reason, for the user.
     Keep(String),
 }
 
@@ -49,7 +26,6 @@ impl Program {
     }
 }
 
-/// The files a portable Windows copy ships with (the same list Setup removes).
 #[cfg_attr(unix, allow(dead_code))]
 const WINDOWS_FILES: &[&str] = &[
     "MimiClip.exe",
@@ -68,9 +44,6 @@ const WINDOWS_FILES: &[&str] = &[
     r"Licenses\MimiClip-Source.zip",
 ];
 
-/// Windows: an installed copy uses Setup's uninstaller. A portable copy (a
-/// folder laid out like the release ZIP) deletes its own files. Anything else,
-/// such as a development build, stays.
 #[cfg_attr(unix, allow(dead_code))]
 pub fn windows_program(exe: &Path, installed: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Program {
     let Some(dir) = exe.parent() else { return Program::Keep(keep_text()) };
@@ -89,8 +62,6 @@ pub fn windows_program(exe: &Path, installed: Option<&Path>, exists: impl Fn(&Pa
     Program::Keep(keep_text())
 }
 
-/// Linux: a copy installed with `./install.sh` removes the program, its
-/// launcher and its icon, as `./install.sh uninstall` does.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn linux_program(exe: &Path, flatpak: bool, exists: impl Fn(&Path) -> bool) -> Program {
     if flatpak {
@@ -111,7 +82,6 @@ fn keep_text() -> String {
     "This copy wasn't installed with Setup or install.sh, so its program files stay. Delete them yourself.".into()
 }
 
-/// How this copy would be removed.
 pub fn this_program() -> Program {
     let Ok(exe) = std::env::current_exe() else { return Program::Keep(keep_text()) };
     #[cfg(windows)]
@@ -127,8 +97,6 @@ pub fn this_program() -> Program {
     }
 }
 
-/// MimiClip's own folders: settings, library data and saved pictures, and
-/// the cache (thumbnails, logs, replay buffer).
 pub fn own_folders() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
     for dir in [crate::config::config_dir(), crate::config::data_dir(), crate::config::cache_dir()] {
@@ -139,8 +107,6 @@ pub fn own_folders() -> Vec<PathBuf> {
     v
 }
 
-/// Only an absolute folder named for MimiClip, or one inside a test profile,
-/// is ever removed whole.
 fn is_own_folder(dir: &Path) -> bool {
     if !dir.is_absolute() {
         return false;
@@ -155,17 +121,14 @@ fn is_own_folder(dir: &Path) -> bool {
     dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mimiclip"))
 }
 
-/// The library's files that are inside `root`, the clips folder, and the
-/// webcam file saved next to any of them.
 pub fn clip_files(clips: &[PathBuf], root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> =
         clips.iter().filter(|c| root.is_absolute() && c.starts_with(root) && c.as_path() != root).cloned().collect();
-    let cams: Vec<PathBuf> = files.iter().map(|c| crate::webcam::sidecar(c)).filter(|c| c.is_file()).collect();
-    files.extend(cams);
+    let beside: Vec<PathBuf> = files.iter().flat_map(|c| crate::library::SIDECARS.map(|of| of(c))).filter(|c| c.is_file()).collect();
+    files.extend(beside);
     files
 }
 
-/// Everything to remove, in order.
 pub fn steps(program: &Program, folders: &[PathBuf], clips: &[PathBuf], clips_root: Option<&Path>, registry: &[String]) -> Vec<Step> {
     let mut v = Vec::new();
     match program {
@@ -181,8 +144,6 @@ pub fn steps(program: &Program, folders: &[PathBuf], clips: &[PathBuf], clips_ro
     if let Some(root) = clips_root {
         v.extend(clips.iter().cloned().map(Step::File));
         v.push(Step::Tree(root.join(crate::editor::SHARE_DIR)));
-        // The folders those clips were in (game folders and so on), deepest
-        // first, then the clips folder itself: each only if it's now empty.
         let mut dirs: Vec<PathBuf> = Vec::new();
         for clip in clips {
             let mut d = clip.parent();
@@ -202,8 +163,6 @@ pub fn steps(program: &Program, folders: &[PathBuf], clips: &[PathBuf], clips_ro
     v
 }
 
-/// The list the helper reads: one `kind<TAB>target` line per step. A path
-/// with a tab or line break in it is left out rather than misread.
 pub fn manifest(steps: &[Step]) -> String {
     let mut out = String::new();
     for step in steps {
@@ -225,11 +184,20 @@ pub fn manifest(steps: &[Step]) -> String {
     out
 }
 
-/// Writes the list and the helper, and starts the helper. The caller quits
-/// right after; the helper waits for that.
+fn private_folder(parent: &Path) -> std::io::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    let unguessable = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let work = parent.join(format!("mimiclip-uninstall-{}-{unguessable:016x}", std::process::id()));
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut maker = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    maker.create(&work)?;
+    Ok(work)
+}
+
 pub fn start(steps: &[Step]) -> Result<(), String> {
-    let work = std::env::temp_dir().join(format!("mimiclip-uninstall-{}", std::process::id()));
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let work = private_folder(&std::env::temp_dir()).map_err(|e| e.to_string())?;
     let list = work.join("remove.txt");
     std::fs::write(&list, manifest(steps)).map_err(|e| e.to_string())?;
     let pid = std::process::id().to_string();
@@ -262,8 +230,6 @@ pub fn start(steps: &[Step]) -> Result<(), String> {
     }
 }
 
-/// Runs after MimiClip has quit. Retries for a while, since closing
-/// recorders can hold files for a moment.
 #[cfg_attr(unix, allow(dead_code))]
 pub const WINDOWS_HELPER: &str = r#"param([int]$WaitPid, [string]$List)
 Wait-Process -Id $WaitPid -Timeout 120 -ErrorAction SilentlyContinue
@@ -339,7 +305,6 @@ mod tests {
         assert_eq!(files.len(), 3, "only files that are there");
         assert_eq!(dirs, [PathBuf::from(r"D:\Tools\MimiClip\Licenses"), PathBuf::from(r"D:\Tools\MimiClip")]);
 
-        // A development build has no package layout around it.
         let exe = Path::new(r"D:\build\target\debug\mimiclip.exe");
         assert!(matches!(windows_program(exe, None, exists_in(&[r"D:\build\target\debug\mimiclip.exe"])), Program::Keep(_)));
     }
@@ -354,6 +319,19 @@ mod tests {
         assert!(matches!(linux_program(exe, true, exists_in(&[])), Program::Keep(_)));
         let dev = Path::new("/home/a/src/target/release/mimiclip");
         assert!(matches!(linux_program(dev, false, exists_in(&["/home/a/src/target/release/mimiclip"])), Program::Keep(_)));
+    }
+
+    #[test]
+    fn the_helper_gets_a_folder_of_its_own() {
+        let parent = std::env::temp_dir();
+        let (a, b) = (private_folder(&parent).unwrap(), private_folder(&parent).unwrap());
+        assert!(a != b && a.is_dir() && b.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700, "nobody else can look in or write");
+        }
+        let _ = (std::fs::remove_dir(a), std::fs::remove_dir(b));
     }
 
     #[test]
@@ -376,7 +354,6 @@ mod tests {
                 Step::EmptyDir(root.clone()),
             ]
         );
-        // Without the option, clips aren't touched at all.
         assert!(super::steps(&Program::Keep(String::new()), &[], &chosen, None, &[]).is_empty());
     }
 
@@ -394,7 +371,6 @@ mod tests {
         assert!(is_own_folder(&std::env::temp_dir().join("mimiclip")));
     }
 
-    /// Runs the real helper on a scratch folder and checks what's left.
     #[test]
     fn helper_removes_only_what_is_listed() {
         let base = std::env::temp_dir().join(format!("mimiclip-uninstall-test-{}", std::process::id()));
@@ -413,7 +389,6 @@ mod tests {
         std::fs::write(&list, manifest(&steps(&Program::Keep(String::new()), std::slice::from_ref(&own), &chosen, Some(&clips), &[])))
             .unwrap();
 
-        // A process id that has already exited, so the helper doesn't wait.
         let done = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
             .args(if cfg!(windows) { &["/c", "exit"][..] } else { &[][..] })
             .spawn()

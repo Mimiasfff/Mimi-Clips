@@ -19,8 +19,15 @@
 | Record the whole desktop, or only while a game is running. | Scan a QR code to watch or save a clip on your phone, or post it to a Discord channel. |
 | Save, mark or take a screenshot with a controller button combo, like View + RB. | Bring in clips from Medal, SteelSeries Moments, Discord, NVIDIA, AMD, the Xbox Game Bar, OBS Studio and Outplayed on Windows, or GPU Screen Recorder and OBS Studio on Linux. |
 | Add your webcam as a layer in a corner of your clips. | Move, resize or hide the webcam, and clean up background noise on your mic when you export. |
+| Record a full session next to the replay buffer, by hand or with every game. | Zoom in on a kill, blur a name or a chat box, and undo or redo any edit. |
+| Keep different settings for each game, like 30 seconds for one and 2 minutes for another. | Lower the game and music when someone talks. |
+| Save the keys or controller buttons you press, to show on the clip. It's never what you type in chat. | Export a GIF, or export and post several clips at once. |
+| Record an HDR monitor without washed-out colours, or keep the HDR. | Save your setup to a file and share it with friends. |
+| Get a clip by itself when you score, win or get an ace, in Counter-Strike 2, Dota 2, Rocket League and, on Windows, League of Legends. | Find the clip already named after what happened, with a marker at each moment. |
 
-Each of these can be turned off or changed in **Settings**. Games-only recording, controller shortcuts, the webcam layer and mic noise removal are off until you turn them on.
+Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, the webcam layer, the button overlay, automatic clips, mic noise removal and lowering sound under voices are off until you turn them on.
+
+**Clip Together** saves a clip for everyone in your group when one of you saves one. It's finished in the app but needs an account server, which isn't open yet. Everything else works without an account.
 
 ## Install
 
@@ -30,8 +37,8 @@ Choose one download from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Cli
 
 | Download | How to start |
 | --- | --- |
-| **MimiClip-0.1.0-Windows-x64-Setup.exe** | Run the per-user installer and open **MimiClip** from the Start menu. |
-| **MimiClip-0.1.0-Windows-x64-Portable.zip** | Extract the entire ZIP into a writable folder. Keep the helper programs beside **MimiClip.exe** and launch it there. |
+| **MimiClip-…-Windows-x64-Setup.exe** | Run the per-user installer and open **MimiClip** from the Start menu. |
+| **MimiClip-…-Windows-x64-Portable.zip** | Extract the entire ZIP into a writable folder. Keep the helper programs beside **MimiClip.exe** and launch it there. |
 
 > [!IMPORTANT]
 > On a fresh Windows profile, the replay buffer starts after the encoder check. It captures the main display, application audio and default microphone. Close private windows before launch. You can disable the mic in **Settings → Audio** and automatic recording in **Settings → General**.
@@ -62,13 +69,19 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 ## First clip
 
 1. Open **Settings → Recording** and choose a capture source. On Windows, start with **Auto** and **H.264**. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
-2. Look for the running replay buffer in the sidebar. Click **Start buffer** if it is off.
+2. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
 3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
 4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it.
-5. Pick an export preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
+5. Open the **Export** tab and pick a preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
 
 > [!TIP]
 > Right-click a clip and choose **Make a Discord copy** to create a size-limited file in **Exports**. Set your limit in **Settings → Export**. For a private mix, mute unwanted tracks in the editor and export from there. The quick copy uses all tracks.
+
+To hide a name or zoom in, pause where it should start and use **Blur an area** or **Zoom in here** on the **Edit** tab beside the preview. Drag it into place on the picture, and drag its bar under the timeline to change when it shows. <kbd>Ctrl</kbd> + <kbd>Z</kbd> takes a change back and <kbd>Ctrl</kbd> + <kbd>Y</kbd> puts it back. The original clip is never changed.
+
+To record a whole match, click **Record a session** in the sidebar. The replay buffer keeps working while it runs. Set a length limit, a new file every so often, or automatic recording for every game in **Settings → Recording**.
+
+To export several clips at once, point at a clip and click its circle to select it, pick the others the same way, and choose **Export**. Pick a video preset or GIF, and optionally a Discord channel to post them to.
 
 To get a clip onto your phone, right-click it and choose **Send to phone**, then scan the QR code with a phone on the same network. The link works for that clip only and stops after 15 minutes or when you close the window.
 
@@ -87,7 +100,7 @@ Use Ctrl+click to pick individual clips or Shift+click for a range. On Windows o
 
 ## Shortcuts
 
-Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, free any conflicts in other apps and restart MimiClip. On Linux, if the GlobalShortcuts portal is unavailable, bind the commands in your desktop settings. The commands require a running instance. In Windows PowerShell, run them from the application folder using `.\MimiClip.exe save`.
+Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, click **Change** to pick other keys, or **Off** to free one. On Linux, if the GlobalShortcuts portal is unavailable, bind the commands in your desktop settings. The commands require a running instance. In Windows PowerShell, run them from the application folder using `.\MimiClip.exe save`.
 
 | Keys | Action | Command |
 | --- | --- | --- |
@@ -96,6 +109,7 @@ Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, fr
 | <kbd>Alt</kbd> + <kbd>F8</kbd> | Mark a moment | `mimiclip mark` |
 | <kbd>F7</kbd> | Take a screenshot | `mimiclip screenshot` |
 | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Start or stop the buffer | `mimiclip toggle` |
+| <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Start or stop recording a session | `mimiclip session` |
 
 By default, closing the window keeps an active recording running in the background. Use `mimiclip show` to bring it back. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer.
 
@@ -106,7 +120,7 @@ To use a controller, turn on **Use controller buttons as shortcuts** in **Settin
 <details>
 <summary><strong>Recording won't start</strong></summary>
 
-**Windows** · Check **Settings → Encoders**, then try **Settings → Recording → Compatibility mode (GDI)** and restart the buffer. For missing audio, click **Refresh** while the app is playing sound. See [Windows troubleshooting](WINDOWS.md#recording-and-sound).
+**Windows** · Check **Settings → Encoders**, then try **Settings → Recording → More video options → Compatibility mode (GDI)** and restart the buffer. For missing audio, click **Refresh** while the app is playing sound. See [Windows troubleshooting](WINDOWS.md#recording-and-sound).
 
 **Linux** · Run `gpu-screen-recorder --version`, `ffmpeg -version` and `ffprobe -version` in a terminal. On Wayland, check that PipeWire and a desktop portal for your compositor are running. The alternative FFmpeg ring buffer uses X11 capture and supports desktop and microphone audio only.
 
@@ -156,14 +170,15 @@ On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings 
 | Clips | `~/Videos/MimiClip/<Game>/` |
 | Screenshots and exported copies | `Screenshots/` and `Exports/` under the clips folder |
 | Webcam recordings | A `.webcam` file next to each clip saved with the webcam layer on |
+| Button presses | A `.buttons` file next to each clip saved with the button overlay on |
 | Temporary drag renders | `.share/` under the clips folder, cleaned on startup after a day |
-| Settings | `~/.config/mimiclip/config.toml` |
+| Settings | `~/.config/mimiclip/config.toml`, with copies from before the last few updates in `backups/` |
 | Library metadata | `~/.local/share/mimiclip/library.json` |
 | Thumbnails and cache | `~/.cache/mimiclip/` |
 
 MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. **Send to phone** only works on your own network, and **Post to Discord** only uploads to channels you add. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
 
-Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots and exports are excluded.
+Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots, exports and session recordings are excluded. You can include session recordings.
 
 **Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
 
@@ -178,3 +193,5 @@ See the [development and testing guide](CONTRIBUTING.md). When [reporting an iss
 ## This project uses the SignPath Foundation for code signing.
 
 MimiClip is written in Rust with [egui](https://github.com/emilk/egui). The code uses [GPL-3.0-or-later](LICENSE). [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound. The artwork in `assets/brand/` belongs to Mimi and is excluded from the code licence. Please replace it in forks.
+
+MimiClip isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

@@ -1,6 +1,3 @@
-//! Brings clips from other apps, or any folder, into the MimiClip library:
-//! Medal, SteelSeries Moments, Discord, NVIDIA, AMD, the Xbox Game Bar, OBS
-//! and Outplayed. Copies by default, so the other app keeps its clips.
 use crate::config::ImportMode;
 use crate::game::{DESKTOP, sanitize};
 use crate::library::{is_video, unique_path};
@@ -11,21 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
-/// How a source names its clips, which says what game each one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Naming {
-    /// A folder per game: Medal, AMD, Outplayed, NVIDIA.
     GameFolders,
-    /// SteelSeries Moments: `Rust__2026-12-20__01-02-49.mp4`.
     #[cfg_attr(unix, allow(dead_code))]
     SteelSeries,
-    /// Discord: `Counter-Strike_2_2ba9d6a5-1be4-4589-bb93-372b1da3b7bb.mp4`.
     #[cfg_attr(unix, allow(dead_code))]
     Discord,
-    /// Xbox Game Bar: `Halo Infinite 2026-12-20 01-02-49.mp4`.
     #[cfg_attr(unix, allow(dead_code))]
     GameBar,
-    /// No game in the name.
     Plain,
 }
 
@@ -33,10 +24,8 @@ enum Naming {
 pub struct Source {
     pub name: String,
     pub root: PathBuf,
-    /// How many folders down to look.
     depth: usize,
     naming: Naming,
-    /// Only files ending like this, such as NVIDIA's `.DVR.mp4`.
     suffix: Option<&'static str>,
 }
 
@@ -45,7 +34,6 @@ impl Source {
         Source { name: name.into(), root, depth, naming, suffix: None }
     }
 
-    /// Any folder the user picks: a folder per game, or clips loose in it.
     pub fn folder(root: PathBuf) -> Self {
         let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
         Source::new(&name, root, 4, Naming::GameFolders)
@@ -58,9 +46,7 @@ pub struct Item {
     pub game: String,
     pub size: u64,
     pub modified: SystemTime,
-    /// Where it goes in the clips folder.
     pub dest: PathBuf,
-    /// It's already there.
     pub done: bool,
 }
 
@@ -83,7 +69,6 @@ impl Found {
         self.new_items().map(|i| i.size).sum()
     }
 
-    /// The games it has clips of, most clips first.
     pub fn games(&self) -> Vec<String> {
         let mut counts: Vec<(String, usize)> = vec![];
         for i in self.new_items() {
@@ -97,7 +82,6 @@ impl Found {
     }
 }
 
-/// Where other apps keep their clips on this computer.
 pub fn known_sources() -> Vec<Source> {
     let mut out = vec![];
     let videos = dirs::video_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Videos"));
@@ -107,8 +91,6 @@ pub fn known_sources() -> Vec<Source> {
         out.push(Source::new("SteelSeries Moments", videos.join("SteelSeries Moments"), 0, Naming::SteelSeries));
         out.push(Source::new("Discord", videos.join("Discord Clips"), 0, Naming::Discord));
         out.push(Source::new("NVIDIA", videos.join("NVIDIA"), 2, Naming::GameFolders));
-        // GeForce Experience saves instant replays in a folder per game, right
-        // in Videos.
         out.push(Source { suffix: Some(".DVR.mp4"), ..Source::new("NVIDIA ShadowPlay", videos.clone(), 1, Naming::GameFolders) });
         out.push(Source::new("AMD", videos.join("Radeon ReLive"), 2, Naming::GameFolders));
         out.push(Source::new("Xbox Game Bar", videos.join("Captures"), 0, Naming::GameBar));
@@ -128,7 +110,6 @@ pub fn known_sources() -> Vec<Source> {
     out
 }
 
-/// The recording folders set in OBS Studio's profiles.
 fn obs_folders() -> Vec<PathBuf> {
     let Some(config) = dirs::config_dir() else { return vec![] };
     let Ok(profiles) = std::fs::read_dir(config.join("obs-studio").join("basic").join("profiles")) else { return vec![] };
@@ -147,9 +128,8 @@ fn obs_folders() -> Vec<PathBuf> {
     out
 }
 
-/// What game a clip is of, going by how the source names it.
 fn game_of(naming: Naming, root: &Path, path: &Path) -> String {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = path.file_stem().map_or_default(|s| s.to_string_lossy().into_owned());
     let game = match naming {
         Naming::GameFolders => {
             let rel = path.strip_prefix(root).unwrap_or(path);
@@ -164,27 +144,24 @@ fn game_of(naming: Naming, root: &Path, path: &Path) -> String {
             if g.eq_ignore_ascii_case("DESKTOPCAPTURE") {
                 String::new()
             } else if !g.contains(' ') && g.matches('-').count() >= 2 {
-                // Spaces written as dashes: Grand-Theft-Auto-V-Enhanced.
                 g.replace('-', " ")
             } else {
                 g
             }
         }
         Naming::Discord => {
-            // Ends with _ and a 36 character id.
             let cut = stem.len().checked_sub(37).filter(|&i| {
                 stem.is_char_boundary(i) && stem[i..].starts_with('_') && stem[i + 1..].chars().filter(|c| *c == '-').count() == 4
             });
-            cut.map(|i| stem[..i].replace('_', " ")).unwrap_or_default()
+            cut.map_or_default(|i| stem[..i].replace('_', " "))
         }
         Naming::GameBar => {
-            // Ends with a date and time: 2026-12-20 01-02-49.
             let cut = stem.len().checked_sub(20).filter(|&i| {
                 stem.is_char_boundary(i)
                     && stem[i..].starts_with(' ')
                     && stem[i + 1..].chars().all(|c| c.is_ascii_digit() || c == '-' || c == ' ')
             });
-            cut.map(|i| stem[..i].to_string()).unwrap_or_default()
+            cut.map_or_default(|i| stem[..i].to_string())
         }
         Naming::Plain => String::new(),
     };
@@ -192,18 +169,16 @@ fn game_of(naming: Naming, root: &Path, path: &Path) -> String {
     if game.is_empty() { DESKTOP.to_string() } else { game.to_string() }
 }
 
-/// The name MimiClip gives a clip of `game` made at `when`.
 fn dest_for(clips: &Path, by_game: bool, game: &str, when: SystemTime, ext: &str) -> PathBuf {
     let clean = sanitize(game);
     let dir = if by_game { clips.join(&clean) } else { clips.to_path_buf() };
-    let stamp = jiff::Timestamp::try_from(when)
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H-%M-%S").to_string())
-        .unwrap_or_else(|_| "imported".into());
+    let stamp = jiff::Timestamp::try_from(when).map_or_else(
+        |_| "imported".into(),
+        |t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H-%M-%S").to_string(),
+    );
     dir.join(format!("{clean} {stamp}.{ext}"))
 }
 
-/// A clip of this size is already at `dest`, or at `dest (2)` and so on when
-/// two clips were made the same second.
 fn already_there(dest: &Path, size: u64) -> bool {
     let same = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == size);
     if same(dest) {
@@ -226,8 +201,6 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The clips in a source, leaving out MimiClip's own folder and files still
-/// being written. `place` says where they go.
 fn scan(source: &Source, clips: &Path) -> Vec<Item> {
     let mut files = vec![];
     collect(&source.root, source.depth, &mut files);
@@ -249,14 +222,10 @@ fn scan(source: &Source, clips: &Path) -> Vec<Item> {
     out
 }
 
-/// A game's name without case, spaces or punctuation.
 fn norm(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// One spelling per game, as apps write names differently ("VALORANT" and
-/// "Valorant", "Counter-Strike-2" and "Counter-Strike 2"): the library's if
-/// it has the game, or else the nicest one an app used.
 fn spellings(found: &[Found], known: &[String]) -> HashMap<String, String> {
     let score = |n: &str| (n.contains(' '), n.chars().any(char::is_lowercase));
     let mut best: HashMap<String, String> = HashMap::new();
@@ -272,7 +241,6 @@ fn spellings(found: &[Found], known: &[String]) -> HashMap<String, String> {
     best
 }
 
-/// Gives each clip its game's spelling and its place in the clips folder.
 fn place(found: &mut [Found], known: &[String], clips: &Path, by_game: bool) {
     let names = spellings(found, known);
     for i in found.iter_mut().flat_map(|f| &mut f.items) {
@@ -286,8 +254,6 @@ fn place(found: &mut [Found], known: &[String], clips: &Path, by_game: bool) {
     }
 }
 
-/// The clips in these sources, ready to import. `known` are the games the
-/// library already has, whose spelling wins.
 pub fn find(sources: Vec<Source>, clips: &Path, by_game: bool, known: &[String]) -> Vec<Found> {
     let mut found: Vec<Found> = sources
         .into_iter()
@@ -300,16 +266,10 @@ pub fn find(sources: Vec<Source>, clips: &Path, by_game: bool, known: &[String])
 }
 
 pub enum Event {
-    /// One clip handled: where it went, or None when it was already there.
-    Clip {
-        item: Item,
-        source: String,
-        result: Result<Option<PathBuf>, String>,
-    },
+    Clip { item: Item, source: String, result: Result<Option<PathBuf>, String> },
     Finished,
 }
 
-/// An import running in the background, one clip at a time.
 pub struct Job {
     rx: Receiver<Event>,
     cancel: Arc<AtomicBool>,
@@ -368,8 +328,6 @@ impl Job {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// What happened since the last call: the clips now in the clips
-    /// folder, with the app each came from.
     pub fn poll(&mut self) -> Vec<(PathBuf, Item, String)> {
         let mut out = vec![];
         while let Ok(e) = self.rx.try_recv() {
@@ -396,7 +354,6 @@ impl Job {
     }
 }
 
-/// Copies or moves one clip into the clips folder, keeping its date.
 fn bring(item: &Item, mode: ImportMode) -> Result<Option<PathBuf>, String> {
     let Some(dir) = item.dest.parent() else { return Err("no folder".into()) };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -412,7 +369,6 @@ fn bring(item: &Item, mode: ImportMode) -> Result<Option<PathBuf>, String> {
     if mode == ImportMode::Move && std::fs::rename(&item.path, &dest).is_ok() {
         return Ok(Some(dest));
     }
-    // Copy under a name the library skips, then put it in place.
     let part = dest.with_extension("part");
     let copied = std::fs::copy(&item.path, &part).map_err(|e| e.to_string()).and_then(|n| {
         if n != item.size {
@@ -465,7 +421,6 @@ mod tests {
         std::fs::write(&clip, b"not really a video").unwrap();
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         std::fs::OpenOptions::new().write(true).open(&clip).unwrap().set_modified(when).unwrap();
-        // Something the library already has is left out.
         std::fs::create_dir_all(&clips).unwrap();
 
         let source = Source::new("Medal", dir.join("Medal"), 2, Naming::GameFolders);
@@ -485,7 +440,6 @@ mod tests {
         assert!(again[0].done);
         assert_eq!(bring(&again[0], ImportMode::Copy).unwrap(), None);
 
-        // Moving takes it out of the other app's folder.
         let moved = bring(&Item { dest: clips.join("Valorant").join("moved.mp4"), ..again[0].clone() }, ImportMode::Move).unwrap().unwrap();
         assert!(moved.exists() && !clip.exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -536,7 +490,6 @@ mod spelling_tests {
         assert_eq!(names[&norm("VALORANT")], "Valorant");
         assert_eq!(names[&norm("Counter-Strike-2")], "Counter-Strike 2");
         assert_eq!(names[&norm("rust")], "Rust");
-        // What the library already calls it wins.
         let names = spellings(&all, &["VALORANT".to_string()]);
         assert_eq!(names[&norm("Valorant")], "VALORANT");
     }

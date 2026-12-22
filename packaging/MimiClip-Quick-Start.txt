@@ -13,6 +13,10 @@ Alt+F9          Save a short replay (15 seconds by default)
 Alt+F8          Mark a moment for the next save
 F7              Save a screenshot and copy it to the clipboard by default
 Alt+Shift+F10   Stop or start recording. Stopping clears the unsaved buffer.
+Alt+Shift+F9    Start or stop recording a full session.
+
+Change any of these in Settings > Hotkeys. To record a whole match, click
+Record a session in the sidebar.
 
 Choose Quit in the sidebar to exit. Closing the window while recording
 can leave the replay buffer active. Both editions share your settings

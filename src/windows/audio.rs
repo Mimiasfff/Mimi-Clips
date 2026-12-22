@@ -1,12 +1,3 @@
-//! WASAPI sources are mixed into one interleaved pipe. Each enabled track owns
-//! one stereo pair. Silence keeps the timeline running between sessions.
-//!
-//! A track records apps, each app's own sound through process loopback, or a
-//! device picked in Settings: everything that plays on an output, or an input.
-//! Audio apps such as SteelSeries Sonar can take an app's sound before Windows
-//! hands it to other recorders. The app then reads as loud on Windows' meter
-//! while its recording stays silent. When that lasts, Game records everything
-//! from the output where the sound is heard instead, and the user is told why.
 use crate::config::{AudioTrack, TrackKind};
 use crate::diagnostics as diag;
 use crate::encoders::AudioDevice;
@@ -31,18 +22,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const FRAMES: usize = 480;
 const BLOCK: Duration = Duration::from_millis(10);
 const REFRESH: Duration = Duration::from_millis(750);
-/// Meters are read every few blocks, so short sounds count too.
 const METER_BLOCKS: u32 = 5;
-/// The audio engine. Its sessions carry what audio apps such as SteelSeries
-/// Sonar mix, which process loopback can't record.
 const ENGINE: &str = "audiodg";
-/// Windows' meter below this (about −34 dB) gives nothing to compare.
 const LOUD: f32 = 0.02;
-/// A recording this much quieter than the meter (30 dB) is missing the sound.
 const MISSING: f32 = 0.03;
-/// Checks in a row, about 3 s, before acting on missing sound.
 const STRIKES: u8 = 4;
-/// An output quieter than this (−50 dB) isn't where the sound is heard.
 const QUIET: f32 = 0.003;
 
 fn format() -> WaveFormat {
@@ -52,7 +36,6 @@ fn mode() -> StreamMode {
     StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 600_000 }
 }
 
-/// Every output, then every input.
 pub fn devices() -> Vec<AudioDevice> {
     if initialize_mta().is_err() {
         return vec![];
@@ -70,37 +53,28 @@ pub fn devices() -> Vec<AudioDevice> {
     all
 }
 
-/// An app playing sound on an output.
 struct Session {
     pid: u32,
-    /// The executable's name without `.exe`, lowercased.
     name: String,
     meter: Option<IAudioMeterInformation>,
     volume: Option<ISimpleAudioVolume>,
-    /// The loudest level since the last check.
     level: f32,
 }
 
 impl Session {
-    /// How loud the app plays now. Windows' meter reads before the app's own
-    /// volume and mute, and its recording comes after them.
     fn heard(&self) -> Option<f32> {
         let peak = unsafe { self.meter.as_ref()?.GetPeakValue() }.ok()?;
         let Some(volume) = &self.volume else { return Some(peak) };
         if unsafe { volume.GetMute() }.is_ok_and(|m| m.as_bool()) {
             return Some(0.0);
         }
-        // Windows tapers the volume: half on the slider is about −12 dB.
         Some(peak * unsafe { volume.GetMasterVolume() }.map_or(1.0, |v| v * v))
     }
 }
 
-/// An output, its own meter and the apps playing on it.
 struct Output {
     id: String,
     name: String,
-    /// The sound card. Virtual outputs from one audio app share it, such as
-    /// "SteelSeries Sonar Virtual Audio Device".
     card: String,
     meter: Option<AudioMeterInformation>,
     level: f32,
@@ -108,15 +82,12 @@ struct Output {
 }
 
 impl Output {
-    /// Some outputs give every app the output's own meter reading, so a
-    /// silent app reads as loud as the one making the sound.
     fn shared_meter(&self) -> bool {
         let loud: Vec<f32> = self.apps.iter().map(|s| s.level).filter(|l| *l >= LOUD).collect();
         loud.len() >= 2 && loud.iter().all(|l| (l - loud[0]).abs() <= loud[0] * 0.001)
     }
 }
 
-/// The apps playing on an output.
 fn playing(device: &Device) -> Vec<Session> {
     let list = (|| -> windows::core::Result<Vec<Session>> {
         let manager: IAudioSessionManager2 = unsafe { device.as_immdevice().Activate(CLSCTX_ALL, None)? };
@@ -172,7 +143,6 @@ struct Source {
     input: AudioCaptureClient,
     pair: usize,
     samples: VecDeque<u8>,
-    /// The loudest sample since the last check.
     peak: f32,
 }
 impl Source {
@@ -186,7 +156,6 @@ impl Source {
         while self.input.get_next_packet_size()?.unwrap_or(0) > 0 {
             self.input.read_from_device_to_deque(&mut self.samples)?;
         }
-        // Bound latency even after a slow device refresh or an encoder stall.
         let excess = self.samples.len().saturating_sub(6 * FRAMES * 8);
         self.samples.drain(..excess);
         let n = (self.samples.len() / 8).min(FRAMES);
@@ -202,8 +171,6 @@ impl Source {
     }
 }
 
-/// The track an app's sound goes to: the first Chat or Music track that lists
-/// it, else Game. A track recording a picked device takes no apps.
 fn route(tracks: &[AudioTrack], name: &str) -> Option<usize> {
     tracks
         .iter()
@@ -224,8 +191,6 @@ fn microphone(devs: &DeviceEnumerator, t: &AudioTrack, pair: usize) -> Result<So
     Source::new(device.get_iaudioclient()?, pair)
 }
 
-/// Notices sound that reads as loud on Windows' meter while its recording
-/// stays silent.
 #[derive(Default)]
 struct Watch {
     checked: bool,
@@ -233,10 +198,7 @@ struct Watch {
 }
 
 impl Watch {
-    /// One check per refresh, with the loudest meter reading and recorded
-    /// sample since the last. True once the sound has been missing long enough.
     fn missing(&mut self, meter: f32, recorded: f32) -> bool {
-        // The first period partly comes before the recording started.
         if !self.checked {
             self.checked = true;
             return false;
@@ -248,9 +210,6 @@ impl Watch {
     }
 }
 
-/// Where sound that went missing on one output is heard: the loudest output
-/// lately on another sound card. Every virtual output of the audio app that
-/// took the sound shares its card, so they're skipped too.
 fn heard_on<'a>(outputs: impl IntoIterator<Item = (&'a str, &'a str, f32)>, on: &str, card: &str) -> Option<&'a str> {
     outputs
         .into_iter()
@@ -259,23 +218,15 @@ fn heard_on<'a>(outputs: impl IntoIterator<Item = (&'a str, &'a str, f32)>, on: 
         .map(|(id, _, _)| id)
 }
 
-/// Sound that went missing, for telling the user.
 struct Lost<'a> {
-    /// The app, when it's one app's sound.
     app: Option<&'a str>,
-    /// The output it plays on.
     on: &'a str,
-    /// The track that should have it.
     track: &'a str,
-    /// The output where sound is heard, if one was found.
     heard: Option<&'a str>,
-    /// Game now records everything from `heard`.
     fell_back: bool,
-    /// Tracks that recorded apps and now stay empty.
     emptied: &'a [&'a str],
 }
 
-/// A notice's title and text.
 fn message(l: &Lost) -> (String, String) {
     let taken = "an audio app such as SteelSeries Sonar takes it before MimiClip can record it";
     let emptied = if l.emptied.is_empty() { String::new() } else { format!(", so {} stay empty", l.emptied.join(" and ")) };
@@ -312,18 +263,15 @@ fn message(l: &Lost) -> (String, String) {
     }
 }
 
-/// "spotify" reads as "Spotify".
 fn app_label(name: &str) -> String {
     let mut chars = name.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    chars.next().map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Key {
     Mic,
-    /// The device picked for this track.
     Device(usize),
-    /// Everything on one output, for Game.
     Desktop,
     App(u32),
 }
@@ -335,27 +283,19 @@ struct Capture<'a> {
     notice: &'a dyn Fn(String, String),
     sources: BTreeMap<Key, Source>,
     watches: HashMap<Key, Watch>,
-    /// Sources whose missing sound was already handled.
     reported: HashSet<Key>,
-    /// Apps and outputs the user was already told about.
     told: HashSet<String>,
     unavailable: HashSet<Key>,
-    /// Record apps one by one, so Chat and Music stay apart from Game.
     split: bool,
-    /// Game, when it records apps.
     game: Option<usize>,
-    /// The output Game records everything from when apps aren't split: the
-    /// default one, or where sound is heard after it went missing.
     desktop: Option<String>,
     desktop_id: Option<String>,
     fell_back: bool,
     outputs: Vec<Output>,
-    /// How loud each output sounded lately, by its own meter.
     loudness: HashMap<String, f32>,
 }
 
 impl Capture<'_> {
-    /// Reads every meter. Runs every few blocks.
     fn sample(&mut self) {
         for o in &mut self.outputs {
             if let Some(m) = &o.meter
@@ -380,15 +320,12 @@ impl Capture<'_> {
         self.open();
     }
 
-    /// Compares what each source recorded with Windows' meters since the last check.
     fn check(&mut self) {
         for o in &self.outputs {
             let l = self.loudness.entry(o.id.clone()).or_default();
             *l = o.level.max(*l * 0.5);
         }
         let recorded = |k: &Key| self.sources.get(k).map_or(0.0, |s| s.peak);
-        // The loudest recording of anything playing on each output. On an
-        // output with a shared meter, it explains every app's reading there.
         let made: HashMap<&str, f32> = self
             .outputs
             .iter()
@@ -429,8 +366,6 @@ impl Capture<'_> {
             .collect();
         let mut missing: Vec<(Key, f32, f32)> =
             checks.into_iter().filter(|(key, meter, heard)| self.watches.entry(*key).or_default().missing(*meter, *heard)).collect();
-        // The loudest first: handling it can end the others, as when Game
-        // starts recording everything.
         missing.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (key, meter, heard) in missing {
             if self.sources.contains_key(&key) {
@@ -448,8 +383,6 @@ impl Capture<'_> {
         }
     }
 
-    /// Tells the user, and when Game records apps, records everything from
-    /// where the sound is heard instead.
     fn missing(&mut self, key: Key, meter: f32, recorded: f32) {
         self.reported.insert(key);
         let name = |id: &str| self.outputs.iter().find(|o| o.id == id).map_or_else(|| "an output".to_string(), |o| o.name.clone());
@@ -464,7 +397,6 @@ impl Capture<'_> {
                 else {
                     return;
                 };
-                // With a shared meter, which app makes the sound is unknown.
                 let app = (!o.shared_meter()).then(|| s.name.clone());
                 (app, o.id.clone(), route(self.tracks, &s.name))
             }
@@ -475,15 +407,13 @@ impl Capture<'_> {
         let card = self.outputs.iter().find(|o| o.id == on).map_or("", |o| o.card.as_str());
         let lately = |o: &Output| self.loudness.get(&o.id).copied().unwrap_or(0.0);
         let heard = heard_on(self.outputs.iter().map(|o| (o.id.as_str(), o.card.as_str(), lately(o))), &on, card).map(str::to_string);
-        // A track the user pointed at the output where the sound is heard,
-        // such as Music on their headphones, records it already.
         let kept = match key {
             Key::Device(_) => None,
             _ => heard.as_ref().and_then(|h| self.tracks.iter().position(|t| !t.records_apps() && t.device == *h)),
         };
         let fall_back = !matches!(key, Key::Device(_)) && self.game.is_some() && !self.fell_back && heard.is_some() && kept.is_none();
         let db = |v: f32| if v > 0.0 { format!("{:.0} dB", 20.0 * v.log10()) } else { "silence".into() };
-        let heard_name = heard.as_deref().map(name).unwrap_or_default();
+        let heard_name = heard.as_deref().map_or_default(name);
         (self.log)(format!(
             "Sound missing: {} on {} reads {} but records {}{}",
             app.as_deref().unwrap_or("sound"),
@@ -531,7 +461,6 @@ impl Capture<'_> {
         }
     }
 
-    /// Starts every source that should run and isn't running.
     fn open(&mut self) {
         let tracks = self.tracks;
         if let Some(i) = tracks.iter().position(|t| t.kind == TrackKind::Mic)
@@ -574,8 +503,6 @@ impl Capture<'_> {
         }
     }
 
-    /// Records each app on its own, except apps on a picked output, which is
-    /// recorded already.
     fn open_apps(&mut self) {
         let picked: HashSet<&str> =
             self.tracks.iter().filter(|t| t.kind != TrackKind::Mic && !t.records_apps()).map(|t| t.device.as_str()).collect();
@@ -619,7 +546,6 @@ impl Capture<'_> {
                 self.watches.remove(&key);
                 self.unavailable.remove(&key);
             }
-            // Say so once, not on every retry.
             Err(e) => {
                 if self.unavailable.insert(key) {
                     (self.log)(format!("{failed}: {e}"));
@@ -643,13 +569,11 @@ impl Capture<'_> {
     }
 }
 
-/// Records the tracks into `pipe` until it closes. `log` gets technical
-/// lines, `notice` a title and text for the user.
-pub fn capture(mut pipe: impl Write, tracks: Vec<AudioTrack>, log: impl Fn(String), notice: impl Fn(String, String)) -> Result<()> {
+pub fn capture(mut pipe: impl Write, tracks: &[AudioTrack], log: impl Fn(String), notice: impl Fn(String, String)) -> Result<()> {
     initialize_mta().ok()?;
     let mut cap = Capture {
         devs: DeviceEnumerator::new()?,
-        tracks: &tracks,
+        tracks,
         log: &log,
         notice: &notice,
         sources: BTreeMap::new(),
@@ -719,7 +643,6 @@ pub fn play(mut pcm: impl Read) {
     if let Err(e) = render(&mut pcm) {
         diag::warn("Audio", "Editor preview unavailable");
         eprintln!("Audio preview unavailable: {e}");
-        // Keep draining so a missing speaker cannot block video decoding.
         let _ = std::io::copy(&mut pcm, &mut std::io::sink());
     }
 }
@@ -749,14 +672,11 @@ mod tests {
 
     #[test]
     fn missing_sound_needs_seconds_of_loud_meter_and_a_silent_recording() {
-        // What Spotify read through SteelSeries Sonar: −1 dB on the meter, −58 dB recorded.
         let mut w = Watch::default();
         let taken: Vec<_> = (0..6).map(|_| w.missing(0.89, 0.0013)).collect();
         assert_eq!(taken, [false, false, false, false, true, true]);
-        // A normal app records about what the meter reads.
         let mut w = Watch::default();
         assert!((0..20).all(|_| !w.missing(0.5, 0.45)));
-        // Quiet stretches neither count nor reset, a good check resets.
         let mut w = Watch::default();
         w.missing(0.0, 0.0);
         for _ in 0..3 {
@@ -765,7 +685,6 @@ mod tests {
         assert!(!w.missing(0.001, 0.0));
         assert!(!w.missing(0.5, 0.4));
         assert!(!w.missing(0.5, 0.001));
-        // Too quiet to judge: an app at −40 dB.
         let mut w = Watch::default();
         assert!((0..20).all(|_| !w.missing(0.01, 0.0)));
     }
@@ -773,7 +692,6 @@ mod tests {
     #[test]
     fn sound_is_heard_on_the_loudest_output_of_another_card() {
         let sonar = "SteelSeries Sonar Virtual Audio Device";
-        // Measured while VALORANT played through Sonar's Gaming output.
         let outputs = [
             ("sonar-media", sonar, 0.006),
             ("sonar-gaming", sonar, 0.43),
@@ -797,10 +715,7 @@ mod tests {
             level: 0.0,
             apps: levels.iter().map(|l| app(*l)).collect(),
         };
-        // Sonar's Gaming output while VALORANT played: Discord, MimiClip,
-        // VALORANT and SteelSeries' capture service all at −7.2 dB.
         assert!(output(&[0.437, 0.437, 0.437, 0.437]).shared_meter());
-        // Sonar's Media output: Spotify at −1 dB, MimiClip at −50 dB.
         assert!(!output(&[0.89, 0.003]).shared_meter());
         assert!(!output(&[0.89]).shared_meter(), "one app can't tell");
         assert!(!output(&[0.0, 0.0]).shared_meter(), "silence can't tell");
@@ -836,11 +751,6 @@ mod tests {
         assert_eq!(app_label(""), "");
     }
 
-    /// Records the default tracks for a while, printing each track's level
-    /// every second and any notice.
-    /// `cargo test --bin mimiclip live_levels -- --ignored --nocapture`
-    /// `MIMICLIP_PROBE_DEVICE=Music=MOMENTUM` records the first device whose
-    /// name has "MOMENTUM" in it for Music. `MIMICLIP_PROBE_SECS` sets how long.
     #[test]
     #[ignore = "diagnostic: needs apps playing audio"]
     fn live_levels() {
@@ -874,8 +784,7 @@ mod tests {
         let mut sink = Sink { pcm: vec![], blocks: secs * 100 };
         let start = Instant::now();
         let stamp = move || format!("{:>5.1}s", start.elapsed().as_secs_f32());
-        capture(&mut sink, tracks.clone(), |s| println!("{} log: {s}", stamp()), |t, b| println!("{} NOTICE: {t}\n        {b}", stamp()))
-            .unwrap();
+        capture(&mut sink, &tracks, |s| println!("{} log: {s}", stamp()), |t, b| println!("{} NOTICE: {t}\n        {b}", stamp())).unwrap();
         let stride = tracks.len() * 2;
         let db = |v: f32| if v > 0.0 { 20.0 * v.log10() } else { -999.0 };
         println!("  sec {}", tracks.iter().map(|t| format!("{:>10}", t.kind.label())).collect::<String>());
@@ -887,9 +796,6 @@ mod tests {
         }
     }
 
-    /// Windows' meter reads an app before its own mute and volume, and its
-    /// recording comes after them. `Session::heard` must follow the recording.
-    /// Plays a −66 dB tone muted, then at half volume.
     #[test]
     #[ignore = "requires Windows audio service"]
     fn muted_apps_read_as_silent() {
@@ -934,8 +840,6 @@ mod tests {
         initialize_mta().ok().unwrap();
         let client = AudioClient::new_application_loopback_client(std::process::id(), true).unwrap();
         let mut src = Source::new(client, 0).unwrap();
-        // Render a near-silent test signal into our own session and verify
-        // we receive actual samples through the per-process capture client.
         let tone: Vec<_> = (0..48000).flat_map(|i| ((i as f32 * 0.06).sin() * 0.00001).to_le_bytes()).collect();
         let playback = thread::spawn(move || render(&mut tone.as_slice()).unwrap());
         let mut heard = false;

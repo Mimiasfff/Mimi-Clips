@@ -1,15 +1,7 @@
-//! Starting helper programs (ffmpeg, ffprobe, gpu-screen-recorder …).
-
 use std::process::Command;
 #[cfg(unix)]
 use std::process::Stdio;
 
-/// A command for a helper MimiClip waits on. If MimiClip quits or crashes,
-/// the helper gets SIGINT, so no encoder keeps running in the background
-/// (ffmpeg and gpu-screen-recorder stop cleanly on SIGINT).
-///
-/// The signal fires when the *thread* that started the helper ends, so start
-/// these from the thread that also waits for them (every caller does).
 #[cfg(unix)]
 pub fn command(program: &str) -> Command {
     use std::os::unix::process::CommandExt;
@@ -35,8 +27,6 @@ pub fn command(program: &str) -> Command {
     cmd
 }
 
-/// Run a desktop helper (file manager, notification, sound) in the
-/// background and reap it when it exits. These are meant to outlive us.
 #[cfg(unix)]
 pub fn spawn_detached(cmd: &mut Command) -> bool {
     match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
@@ -48,8 +38,6 @@ pub fn spawn_detached(cmd: &mut Command) -> bool {
     }
 }
 
-// Never search PATH for the optional NVENC helper. Probe and record with
-// the same file, including when the app is launched from another folder.
 #[cfg(windows)]
 pub fn compat_path() -> std::path::PathBuf {
     std::env::current_exe().expect("running Windows executable").with_file_name("ffmpeg-nvenc.exe")

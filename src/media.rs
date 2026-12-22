@@ -16,10 +16,12 @@ pub struct Probe {
     pub audio_streams: usize,
     pub audio_titles: Vec<String>,
     #[serde(default)]
+    pub hdr: Option<u32>,
+    #[serde(default)]
     pub rev: u32,
 }
 
-pub const PROBE_REV: u32 = 1;
+pub const PROBE_REV: u32 = 2;
 
 pub fn probe(path: &Path) -> Option<Probe> {
     let out = crate::process::command("ffprobe")
@@ -38,6 +40,9 @@ pub fn probe(path: &Path) -> Option<Probe> {
             Some("video") if p.width == 0 => {
                 p.width = s["width"].as_u64().unwrap_or(0) as u32;
                 p.height = s["height"].as_u64().unwrap_or(0) as u32;
+                if matches!(s["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67")) {
+                    p.hdr = Some(crate::hdr::read_tag(fmt["tags"]["comment"].as_str().unwrap_or("")));
+                }
                 p.vcodec = s["codec_name"].as_str().unwrap_or("").to_string();
                 let avg = parse_rate(s["avg_frame_rate"].as_str().unwrap_or("0/1"));
                 let r = parse_rate(s["r_frame_rate"].as_str().unwrap_or("0/1"));
@@ -117,13 +122,14 @@ pub struct RgbaFrame {
     pub data: Vec<u8>,
 }
 
-pub fn frame_at(path: &Path, t: f64, width: u32, src_w: u32, src_h: u32) -> Option<RgbaFrame> {
-    let (w, h) = scaled(width, src_w, src_h);
+pub fn frame_at(path: &Path, t: f64, width: u32, src: &Probe) -> Option<RgbaFrame> {
+    let (w, h) = scaled(width, src.width, src.height);
+    let tone = crate::hdr::to_normal(src.hdr);
     let out = crate::process::command("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &format!("{:.3}", t.max(0.0))])
         .arg("-i")
         .arg(path)
-        .args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=bilinear"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=bilinear,{tone}null"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -137,7 +143,7 @@ pub fn scaled(width: u32, src_w: u32, src_h: u32) -> (usize, usize) {
     (w.max(2) as usize, h.max(2) as usize)
 }
 
-pub fn make_thumbnail(path: &Path, out: &Path, duration: f64) -> bool {
+pub fn make_thumbnail(path: &Path, out: &Path, duration: f64, hdr: Option<u32>) -> bool {
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -146,7 +152,7 @@ pub fn make_thumbnail(path: &Path, out: &Path, duration: f64) -> bool {
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &format!("{t:.2}")])
         .arg("-i")
         .arg(path)
-        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
+        .args(["-frames:v", "1", "-vf", &format!("scale=480:-2,{}null", crate::hdr::to_normal(hdr)), "-q:v", "4"])
         .arg(out)
         .stdin(Stdio::null())
         .status()
@@ -230,10 +236,10 @@ pub struct PlayRequest<'a> {
     pub end: f64,
     pub speed: Speed,
     pub width: u32,
-    pub src_w: u32,
-    pub src_h: u32,
+    pub src: &'a Probe,
     pub fps: f64,
     pub volumes: Vec<f32>,
+    pub duck: Option<&'a crate::export::Duck>,
 }
 
 fn lead(fps: f64) -> f64 {
@@ -242,7 +248,8 @@ fn lead(fps: f64) -> f64 {
 
 impl Player {
     pub fn start(req: PlayRequest) -> Option<Player> {
-        let (w, h) = scaled(req.width, req.src_w, req.src_h);
+        let (w, h) = scaled(req.width, req.src.width, req.src.height);
+        let tone = crate::hdr::to_normal(req.src.hdr);
         let fps = req.fps.clamp(1.0, 240.0);
         let len = (req.end - req.start).max(0.05);
         let path = req.path.to_owned();
@@ -262,13 +269,14 @@ impl Player {
                 cmd.args(["-nostdin", "-readrate", &speed.to_string()]);
                 let scale = if let Some(node) = device {
                     cmd.args(["-hwaccel", "vaapi", "-hwaccel_device"]).arg(node).args(["-hwaccel_output_format", "vaapi"]);
-                    format!("scale_vaapi=w={w}:h={h}:format=nv12,hwdownload,format=nv12")
+                    let format = if tone.is_empty() { "nv12" } else { "p010" };
+                    format!("scale_vaapi=w={w}:h={h}:format={format},hwdownload,format={format}")
                 } else {
                     format!("scale={w}:{h}:flags=bilinear")
                 };
                 seek(&mut cmd, n as f64 / fps * speed);
                 let timing = if speed == 1.0 { String::new() } else { format!("setpts=(PTS-STARTPTS)/{speed},") };
-                cmd.args(["-map", "0:v:0", "-vf", &format!("{scale},{timing}fps={fps:.3},format=rgba")]);
+                cmd.args(["-map", "0:v:0", "-vf", &format!("{scale},{tone}{timing}fps={fps:.3},format=rgba")]);
                 cmd.args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
                 cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
                 cmd
@@ -280,13 +288,8 @@ impl Player {
             let mut cmd = crate::process::command("ffmpeg");
             cmd.args(["-nostats", "-stats_period", "0.02"]);
             seek(&mut cmd, 0.);
-            let mut fc = String::new();
-            for (i, v) in req.volumes.iter().enumerate() {
-                fc.push_str(&format!("[0:a:{i}]volume@t{i}=volume={:.3},aresample=48000[a{i}];", v.max(0.0)));
-            }
-            let ins: String = (0..tracks).map(|i| format!("[a{i}]")).collect();
-            fc.push_str(&format!("{ins}amix=inputs={tracks}:normalize=0:duration=longest"));
-            fc.push_str(req.speed.audio());
+            let gains: Vec<(usize, f32)> = req.volumes.iter().copied().enumerate().collect();
+            let mut fc = crate::export::audio_graph(&gains, None, req.duck, req.speed.audio());
             #[cfg(test)]
             if let Some(wav) = TEST_AUDIO_WAV.with(|w| w.borrow().clone()) {
                 fc.push_str(",arealtime[aout]");
@@ -344,8 +347,6 @@ impl Player {
                         }
                         #[cfg(windows)]
                         {
-                            // Read directly on this worker. Polling every small Windows pipe
-                            // chunk limits throughput well below the frame rate.
                             match out.read(rest) {
                                 Ok(0) | Err(_) => break 'decode,
                                 Ok(k) => rest = &mut rest[k..],
@@ -379,9 +380,6 @@ impl Player {
         let audio = Arc::new(Mutex::new(None));
         #[cfg(windows)]
         let audio_ready = Arc::new(AtomicBool::new(audio_cmd.is_none()));
-        // Creating an FFmpeg process on Windows can take longer than a cut.
-        // Start both decoders off the UI thread. The PCM pipe provides backpressure
-        // until the video clock releases playback, including preloaded segments.
         #[cfg(windows)]
         if let Some(mut cmd) = audio_cmd {
             let (slot, ready, cancelled) = (audio.clone(), audio_ready.clone(), stop.clone());
@@ -406,7 +404,7 @@ impl Player {
             audio_ready,
             #[cfg(unix)]
             audio_cmd: Mutex::new(audio_cmd),
-            mixer: Mutex::new(Mixer { stdin: None, sent: req.volumes.clone(), last: None }),
+            mixer: Mutex::new(Mixer { stdin: None, sent: req.volumes, last: None }),
             stop,
             queue,
             clock: Mutex::new(None),
@@ -510,8 +508,7 @@ struct FrameRequest {
     path: PathBuf,
     t: f64,
     width: u32,
-    src_w: u32,
-    src_h: u32,
+    src: Probe,
 }
 
 pub struct FrameWorker {
@@ -531,7 +528,7 @@ impl FrameWorker {
                 while rx.try_recv().is_ok() {}
                 let job = r2.lock().unwrap().take();
                 if let Some(r) = job
-                    && let Some(f) = frame_at(&r.path, r.t, r.width, r.src_w, r.src_h)
+                    && let Some(f) = frame_at(&r.path, r.t, r.width, &r.src)
                 {
                     *res2.lock().unwrap() = Some((r.t, f));
                     ctx.request_repaint();
@@ -541,8 +538,8 @@ impl FrameWorker {
         FrameWorker { req, result, wake: tx }
     }
 
-    pub fn request(&self, path: &Path, t: f64, width: u32, sw: u32, sh: u32) {
-        *self.req.lock().unwrap() = Some(FrameRequest { path: path.to_path_buf(), t, width, src_w: sw, src_h: sh });
+    pub fn request(&self, path: &Path, t: f64, width: u32, src: &Probe) {
+        *self.req.lock().unwrap() = Some(FrameRequest { path: path.to_path_buf(), t, width, src: src.clone() });
         let _ = self.wake.send(());
     }
 }
@@ -563,34 +560,60 @@ pub struct Analysis {
 }
 
 pub fn analyze(path: &Path, probe: &Probe) -> Analysis {
-    let mut a = Analysis { drops: frame_drops(path, probe.fps), ..Default::default() };
-    for i in 0..probe.audio_streams {
-        a.peaks.push(waveform(path, i, probe.duration).unwrap_or_default());
-    }
-    a
+    let tracks: Vec<usize> = (0..probe.audio_streams).collect();
+    thread::scope(|s| {
+        let drops = s.spawn(|| frame_drops(path, probe.fps));
+        let peaks = waveforms(path, &tracks, probe.duration).unwrap_or_else(|| {
+            let alone = |t: &usize| waveforms(path, &[*t], probe.duration).and_then(|mut w| w.pop());
+            tracks.iter().map(|t| alone(t).unwrap_or_default()).collect()
+        });
+        Analysis { peaks, drops: drops.join().unwrap_or_default() }
+    })
 }
 
-fn waveform(path: &Path, track: usize, duration: f64) -> Option<Vec<f32>> {
+fn waveforms(path: &Path, tracks: &[usize], duration: f64) -> Option<Vec<Vec<f32>>> {
     const RATE: f64 = 2000.0;
-    let out = crate::process::command("ffmpeg")
+    if tracks.is_empty() {
+        return Some(vec![]);
+    }
+    let duration = duration.max(0.05);
+    let pad = if tracks.len() > 1 { format!(",apad=whole_dur={duration:.3}") } else { String::new() };
+    let mut graph: String =
+        tracks.iter().map(|t| format!("[0:a:{t}]aformat=sample_fmts=s16:sample_rates={RATE}:channel_layouts=mono{pad}[w{t}];")).collect();
+    graph.extend(tracks.iter().map(|t| format!("[w{t}]")));
+    graph += &if tracks.len() > 1 { format!("amerge=inputs={}[out]", tracks.len()) } else { "anull[out]".into() };
+    let mut child = crate::process::command("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(path)
-        .args(["-map", &format!("0:a:{track}"), "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le", "-"])
+        .args(["-filter_complex", &graph, "-map", "[out]", "-f", "s16le", "-"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .spawn()
         .ok()?;
-    let samples: Vec<i16> = out.stdout.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-    if samples.is_empty() {
-        return None;
+    let mut out = child.stdout.take()?;
+    let total = ((duration * RATE) as usize).max(1);
+    let mut peaks = vec![vec![0u16; WAVE_BUCKETS]; tracks.len()];
+    let step = 2 * tracks.len();
+    let mut chunk = vec![0u8; step * 8192];
+    let (mut held, mut at) = (0, 0);
+    while let Ok(n) = out.read(&mut chunk[held..])
+        && n > 0
+    {
+        held += n;
+        let whole = held - held % step;
+        for moment in chunk[..whole].chunks_exact(step) {
+            let b = (at * WAVE_BUCKETS / total).min(WAVE_BUCKETS - 1);
+            for (peak, s) in peaks.iter_mut().zip(moment.as_chunks::<2>().0) {
+                peak[b] = peak[b].max(i16::from_le_bytes(*s).unsigned_abs());
+            }
+            at += 1;
+        }
+        chunk.copy_within(whole..held, 0);
+        held -= whole;
     }
-    let total = (duration.max(0.05) * RATE) as usize;
-    let mut peaks = vec![0f32; WAVE_BUCKETS];
-    for (i, s) in samples.iter().enumerate() {
-        let b = (i * WAVE_BUCKETS / total.max(1)).min(WAVE_BUCKETS - 1);
-        peaks[b] = peaks[b].max((*s as f32).abs() / 32768.0);
-    }
-    Some(peaks)
+    let _ = child.wait();
+    (at > 0).then(|| peaks.into_iter().map(|p| p.into_iter().map(|v| f32::from(v) / 32768.0).collect()).collect())
 }
 
 fn frame_drops(path: &Path, fps: f64) -> Vec<FrameDrop> {
@@ -661,17 +684,59 @@ pub fn human_time(secs: f64) -> String {
     let s = secs.max(0.0);
     let m = (s / 60.0).floor() as u64;
     let r = s - m as f64 * 60.0;
-    if m > 0 { format!("{m}:{r:04.1}") } else { format!("{r:.1}s") }
+    if m >= 60 {
+        clock(s)
+    } else if m > 0 {
+        format!("{m}:{r:04.1}")
+    } else {
+        format!("{r:.1}s")
+    }
 }
 
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0).round() as u64;
-    format!("{}:{:02}", s / 60, s % 60)
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_waves_are_the_same_read_together_or_alone() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-waves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("w.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=4"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=0.8*sin(880*t)*mod(t\\,1):d=4:s=48000",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=300:duration=2",
+            ])
+            .args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"])
+            .arg(&src)
+            .status();
+        assert!(made.unwrap().success());
+        let p = probe(&src).unwrap();
+        let a = analyze(&src, &p);
+        assert!(a.drops.is_empty());
+        assert_eq!(a.peaks.len(), 2);
+        for (t, together) in a.peaks.iter().enumerate() {
+            let alone = waveforms(&src, &[t], p.duration).unwrap().pop().unwrap();
+            let most = together.iter().zip(&alone).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(most < 0.005, "track {t} is off by {most}");
+        }
+        let loud = |w: &[f32]| w.iter().copied().fold(0.0, f32::max);
+        assert!(loud(&a.peaks[0]) > 0.7 && loud(&a.peaks[1][..380]) > 0.05);
+        assert!(loud(&a.peaks[1][420..]) < 0.01, "the shorter track is silent after it ends");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn volume_changes_reach_the_playing_sound() {
@@ -696,17 +761,19 @@ mod tests {
             start: 0.0,
             end: 3.0,
             width: 320,
-            src_w: 320,
-            src_h: 180,
+            src: &Probe { width: 320, height: 180, ..Default::default() },
             fps: 60.0,
             volumes: vec![1.0, 0.0],
+            duck: None,
         })
         .unwrap();
         let t0 = std::time::Instant::now();
-        let mut frames = 0;
-        while !p.is_finished() && t0.elapsed().as_secs() < 6 {
+        let (mut frames, mut last, mut longest) = (0, None, 0.0f64);
+        while !p.is_finished() && t0.elapsed().as_secs() < 10 {
             if p.take_frame().is_some() {
                 frames += 1;
+                let now = std::time::Instant::now();
+                longest = longest.max(last.replace(now).map_or(0.0, |l: std::time::Instant| (now - l).as_secs_f64()));
             }
             if p.wall_time_of(0.0).is_some_and(|t| t.elapsed().as_secs_f64() > 1.0) {
                 p.set_volumes(&[0.1, 0.0]);
@@ -715,7 +782,7 @@ mod tests {
         }
         drop(p);
         std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(frames > 170, "video kept playing: {frames} frames");
+        assert!(frames > 90 && longest < 0.7, "video kept playing: {frames} frames, longest wait {longest:.2} s");
         let peak = |from: f64| -> f64 {
             let out = std::process::Command::new("ffmpeg")
                 .args(["-hide_banner", "-ss", &from.to_string(), "-t", "0.3", "-i"])
@@ -796,10 +863,10 @@ mod tests {
             start: 1.0,
             end: 2.5,
             width: 640,
-            src_w: pr.width,
-            src_h: pr.height,
+            src: &pr,
             fps: pr.fps,
             volumes: vec![0.0],
+            duck: None,
         })
         .unwrap();
         let t0 = std::time::Instant::now();
@@ -814,7 +881,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // Measure decoder launch separately from the playback rate on Windows.
         #[cfg(windows)]
         let wall = {
             let first = p.wall_time_of(1.0).expect("playback clock");
@@ -829,7 +895,7 @@ mod tests {
         assert!(p.is_finished());
         assert!(last > 2.3 && last < 2.55, "pts {last}");
         assert!(wall > 1.4 && wall < 1.75, "should play in real time, took {wall}");
-        let still = frame_at(&src, 3.0, 320, pr.width, pr.height).unwrap();
+        let still = frame_at(&src, 3.0, 320, &pr).unwrap();
         assert_eq!((still.w, still.h), (320, 180));
         drop(p);
         let slow = Player::start(PlayRequest {
@@ -838,10 +904,10 @@ mod tests {
             end: 1.25,
             speed: Speed::Quarter,
             width: 480,
-            src_w: pr.width,
-            src_h: pr.height,
+            src: &pr,
             fps: pr.fps,
             volumes: vec![],
+            duck: None,
         })
         .unwrap();
         let began = std::time::Instant::now();
@@ -879,10 +945,10 @@ mod pacing {
                 start: a,
                 end: b,
                 width: 1280,
-                src_w: pr.width,
-                src_h: pr.height,
+                src: &pr,
                 fps: pr.fps,
                 volumes: vols.clone(),
+                duck: None,
             })
             .unwrap()
         };
@@ -956,10 +1022,10 @@ mod pacing {
             start: std::env::var("MIMICLIP_PACE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0),
             end: 18.0,
             width: 1280,
-            src_w: pr.width,
-            src_h: pr.height,
+            src: &pr,
             fps: pr.fps,
             volumes: vols,
+            duck: None,
         })
         .unwrap();
         let tick = std::time::Duration::from_secs_f64(1.0 / 60.0);

@@ -13,6 +13,7 @@ pub enum Command {
     Toggle,
     Show(Option<String>),
     Screenshot,
+    Session,
     Quit,
 }
 
@@ -26,6 +27,7 @@ impl Command {
             "toggle" | "toggle-replay" => Some(Command::Toggle),
             "show" => Some(Command::Show(words.next().map(str::to_string))),
             "screenshot" => Some(Command::Screenshot),
+            "session" => Some(Command::Session),
             "quit" => Some(Command::Quit),
             _ => None,
         }
@@ -88,9 +90,10 @@ pub struct PortalState {
     pub ok: bool,
 }
 
-pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<Mutex<PortalState>> {
+pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &crate::config::Hotkeys) -> Arc<Mutex<PortalState>> {
     let state = Arc::new(Mutex::new(PortalState { status: "Connecting to desktop…".into(), ..Default::default() }));
     let st = state.clone();
+    let keys = keys.clone();
     thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(rt) => rt,
@@ -100,7 +103,7 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<M
             }
         };
         rt.block_on(async move {
-            if let Err(e) = portal_loop(&tx, &st, &ctx).await {
+            if let Err(e) = portal_loop(&tx, &st, &ctx, &keys).await {
                 let mut s = st.lock().unwrap();
                 s.ok = false;
                 s.status =
@@ -115,7 +118,19 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<M
     state
 }
 
-async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &eframe::egui::Context) -> Result<(), ashpd::Error> {
+fn trigger(keys: &str) -> String {
+    match keys.rsplit_once('+') {
+        Some((mods, key)) => format!("{}+{key}", mods.to_uppercase()),
+        None => keys.to_string(),
+    }
+}
+
+async fn portal_loop(
+    tx: &Sender<Command>,
+    st: &Arc<Mutex<PortalState>>,
+    ctx: &eframe::egui::Context,
+    keys: &crate::config::Hotkeys,
+) -> Result<(), ashpd::Error> {
     use ashpd::desktop::CreateSessionOptions;
     use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
@@ -129,11 +144,12 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
     let gs = GlobalShortcuts::new().await?;
     let session = gs.create_session(CreateSessionOptions::default()).await?;
     let shortcuts = [
-        NewShortcut::new("save-clip", "Save clip (last N seconds)").preferred_trigger("ALT+F10"),
-        NewShortcut::new("save-short", "Save a short clip").preferred_trigger("ALT+F9"),
-        NewShortcut::new("mark", "Mark this moment").preferred_trigger("ALT+F8"),
-        NewShortcut::new("toggle-replay", "Start / stop the replay buffer").preferred_trigger("ALT+SHIFT+F10"),
-        NewShortcut::new("screenshot", "Take a screenshot").preferred_trigger("F7"),
+        NewShortcut::new("save-clip", "Save clip (last N seconds)").preferred_trigger(trigger(&keys.save).as_str()),
+        NewShortcut::new("save-short", "Save a short clip").preferred_trigger(trigger(&keys.save_short).as_str()),
+        NewShortcut::new("mark", "Mark this moment").preferred_trigger(trigger(&keys.mark).as_str()),
+        NewShortcut::new("toggle-replay", "Start / stop the replay buffer").preferred_trigger(trigger(&keys.toggle).as_str()),
+        NewShortcut::new("screenshot", "Take a screenshot").preferred_trigger(trigger(&keys.screenshot).as_str()),
+        NewShortcut::new("session", "Start / stop recording a session").preferred_trigger(trigger(&keys.session).as_str()),
     ];
     let req = gs.bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default()).await?;
     let resp = req.response()?;
@@ -155,6 +171,7 @@ async fn portal_loop(tx: &Sender<Command>, st: &Arc<Mutex<PortalState>>, ctx: &e
             "mark" => Command::Mark,
             "toggle-replay" => Command::Toggle,
             "screenshot" => Command::Screenshot,
+            "session" => Command::Session,
             _ => continue,
         };
         if crate::recorder::debug() {
@@ -173,7 +190,7 @@ pub fn notify_brief(title: &str, body: &str, icon: Option<&std::path::Path>) {
     if let Some(i) = icon {
         cmd.arg("-i").arg(i);
     }
-    crate::process::spawn_detached(cmd.arg(title).arg(body));
+    crate::process::spawn_detached(cmd.arg("--").arg(title).arg(body));
 }
 
 pub fn notify(title: &str, body: &str, icon: Option<&std::path::Path>) {
@@ -182,5 +199,5 @@ pub fn notify(title: &str, body: &str, icon: Option<&std::path::Path>) {
     if let Some(i) = icon {
         cmd.arg("-i").arg(i);
     }
-    crate::process::spawn_detached(cmd.arg(title).arg(body));
+    crate::process::spawn_detached(cmd.arg("--").arg(title).arg(body));
 }

@@ -1,45 +1,87 @@
 use super::*;
-use crate::config::{CardSize, UpdateChannel};
+use crate::config::{CardSize, HeaderSize, UpdateChannel};
 use crate::themes::{self, THEMES, Theme};
 use crate::updater::{Finish, Plan, Stage};
 use crate::updates::{self, Release};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub struct SettingsUi {
     confirm_reset: bool,
     confirm_uninstall: bool,
     uninstall_clips: bool,
-    /// How this copy would be removed, worked out once.
     uninstall_program: Option<crate::uninstall::Program>,
     update_rx: Option<Receiver<Result<Option<Release>, String>>>,
     update_result: Option<Result<Option<Release>, String>>,
     update_auto: bool,
-    /// How this copy would install the release found, if one was.
     update_plan: Option<crate::updater::Plan>,
     update_job: Option<crate::updater::Job>,
     autostart_err: Option<String>,
     pending_scale: Option<f32>,
-    /// For screenshots: scroll the page this far down once.
+    pub find: String,
     pub dev_scroll: Option<f32>,
 }
 
-const PAGES: &[(SettingsPage, &str, &str)] = &[
-    (SettingsPage::General, "General", "Startup, closing, notifications"),
-    (SettingsPage::Appearance, "Appearance", "Themes, decorations, pictures"),
-    (SettingsPage::Recording, "Recording", "Engine, quality, buffer"),
-    (SettingsPage::Games, "Games", "Detection, your own games"),
-    (SettingsPage::Audio, "Audio", "Game, chat, mic and music tracks"),
-    (SettingsPage::Hotkeys, "Hotkeys", "Save and replay shortcuts"),
-    (SettingsPage::Storage, "Clips & storage", "Folder, auto-cleanup"),
-    (SettingsPage::Import, "Import", "Clips from other apps"),
-    (SettingsPage::Export, "Export", "Default export settings"),
-    (SettingsPage::Sharing, "Sharing", "Discord and your phone"),
-    (SettingsPage::Encoders, "Encoders", "GPU and CPU encoders found"),
-    (SettingsPage::Updates, "Updates", "Version and what's new"),
-    (SettingsPage::Advanced, "Advanced", "Logs, caches, reset"),
-    (SettingsPage::Uninstall, "Uninstall", "Remove MimiClip and its data"),
-    (SettingsPage::About, "About", "MimiClip and credits"),
+type Pages = &'static [(SettingsPage, &'static str, &'static str)];
+
+const GROUPS: &[(&str, Pages)] = &[
+    (
+        "App",
+        &[
+            (SettingsPage::General, "General", "Starting, closing and what happens when a clip is saved"),
+            (SettingsPage::Appearance, "Appearance", "Themes, colours, pictures and sizes"),
+            (SettingsPage::Hotkeys, "Hotkeys", "Keyboard and controller shortcuts, and screenshots"),
+        ],
+    ),
+    (
+        "Recording",
+        &[
+            (SettingsPage::Recording, "Recording", "Picture, length, webcam and full sessions"),
+            (SettingsPage::Audio, "Audio", "Game, chat, mic and music tracks"),
+            (SettingsPage::Games, "Games", "Game detection and settings for each game"),
+            (SettingsPage::Moments, "Automatic clips", "Clips that save themselves on kills, goals and wins"),
+        ],
+    ),
+    (
+        "Clips",
+        &[
+            (SettingsPage::Storage, "Clips & storage", "Where clips are kept and how much space they use"),
+            (SettingsPage::Import, "Import", "Bring in clips from other apps"),
+            (SettingsPage::Export, "Export", "What new edits, GIFs and exports start with"),
+            (SettingsPage::Sharing, "Sharing", "Discord, your phone and your setup"),
+        ],
+    ),
+    (
+        "Friends",
+        &[
+            (SettingsPage::Together, "Clip Together", "Save the same moment as your friends"),
+            (SettingsPage::Account, "Account", "Optional, only for Clip Together"),
+        ],
+    ),
+    (
+        "More",
+        &[
+            (SettingsPage::Updates, "Updates", "Your version and what's new"),
+            (SettingsPage::Encoders, "Encoders", "What your graphics card and processor can do"),
+            (SettingsPage::Advanced, "Advanced", "Logs, caches and resetting"),
+            (SettingsPage::Uninstall, "Uninstall", "Remove MimiClip and its data"),
+            (SettingsPage::About, "About", "Credits and the welcome tour"),
+        ],
+    ),
 ];
+
+fn page_texts(page: SettingsPage) -> (&'static str, &'static str) {
+    GROUPS.iter().flat_map(|(_, pages)| *pages).find(|(p, ..)| *p == page).map_or(("", ""), |(_, name, about)| (name, about))
+}
+
+#[cfg(test)]
+pub(super) fn page_names() -> impl Iterator<Item = &'static str> {
+    GROUPS.iter().flat_map(|(_, pages)| pages.iter().map(|(_, name, _)| *name))
+}
+
+pub(super) fn page_name(page: SettingsPage) -> &'static str {
+    page_texts(page).0
+}
 
 #[cfg(windows)]
 pub use crate::desktop::set_launch_at_login;
@@ -48,7 +90,6 @@ fn autostart_file() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("autostart").join(format!("{}.desktop", hotkeys::APP_ID))
 }
 
-/// Create or remove ~/.config/autostart/… so MimiClip starts at login.
 #[cfg(unix)]
 pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
     let path = autostart_file();
@@ -67,12 +108,14 @@ pub fn set_launch_at_login(on: bool, background: bool) -> Result<(), String> {
     std::fs::write(&path, body).map_err(|e| e.to_string())
 }
 
-fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(super) fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let r = theme::card_frame()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, title);
-            ui.add_space(4.0);
+            if !title.is_empty() {
+                theme::card_title(ui, title);
+                ui.add_space(4.0);
+            }
             body(ui)
         })
         .inner;
@@ -80,11 +123,98 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
     r
 }
 
-pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
+static FULL_HINTS: AtomicBool = AtomicBool::new(false);
+
+fn split_hint(text: &str) -> Option<&str> {
+    let end = text.char_indices().find(|(i, _)| *i >= 30 && text[*i..].starts_with(". ")).map(|(i, _)| i + 1)?;
+    (text.len() > 110).then(|| &text[..end])
+}
+
+pub(super) fn note(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(font(12.0)).color(DIM()));
 }
 
-/// Picks what a track records: its apps, or a device. Mic picks a microphone.
+pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
+    let Some(first) = split_hint(text).filter(|_| !FULL_HINTS.load(Ordering::Relaxed)) else { return note(ui, text) };
+    let id = egui::Id::unique(("hint", first));
+    let open = ui.data(|d| d.get_temp(id).unwrap_or(false));
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 2.0);
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(|ui| {
+            note(ui, if open { text } else { first });
+            let link = RichText::new(if open { "Less" } else { "More" }).font(font_semi(12.0)).color(BLUE());
+            if ui.add(egui::Label::new(link).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.data_mut(|d| d.insert_temp(id, !open));
+            }
+        });
+    });
+}
+
+pub(super) fn when(ui: &mut egui::Ui, on: bool, body: impl FnOnce(&mut egui::Ui)) {
+    if on {
+        body(ui);
+    }
+}
+
+pub(super) fn more(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let (lit, fresh) = theme::just_found(ui, title);
+    let text = RichText::new(title).font(font_semi(13.5)).color(if lit { BLUE() } else { TEXT() });
+    let r = egui::CollapsingHeader::new(text).id_salt(title).open(fresh.then_some(true)).show(ui, body);
+    if fresh {
+        ui.scroll_to_rect(r.header_response.rect, Some(Align::TOP));
+    }
+}
+
+pub(super) fn ducking_card(ui: &mut egui::Ui, d: &mut config::Ducking) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::card_title(ui, "Lower sound when someone talks");
+        theme::switch(ui, &mut d.enabled, "Lower the game and music under voices when I export or share");
+        when(ui, d.enabled, |ui| {
+            egui::Grid::new("ducking").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                let pick = |ui: &mut egui::Ui, label: &str, kinds: [TrackKind; 2], list: &mut Vec<TrackKind>| {
+                    ui.label(label);
+                    ui.horizontal(|ui| {
+                        for kind in kinds {
+                            let mut on = list.contains(&kind);
+                            if ui.checkbox(&mut on, kind.label()).changed() {
+                                list.retain(|k| *k != kind);
+                                if on {
+                                    list.push(kind);
+                                }
+                            }
+                        }
+                    });
+                    ui.end_row();
+                };
+                pick(ui, "Listen for", [TrackKind::Mic, TrackKind::Chat], &mut d.voices);
+                pick(ui, "Lower", [TrackKind::Game, TrackKind::Music], &mut d.lowered);
+                ui.label("By");
+                ui.add(egui::Slider::new(&mut d.amount_db, 3..=30).suffix(" dB"));
+                ui.end_row();
+                ui.label("Sensitivity");
+                egui::ComboBox::from_id_salt("duck-sens").width(220.0).selected_text(d.sensitivity.label()).show_ui(ui, |ui| {
+                    for s in config::Sensitivity::ALL {
+                        ui.selectable_value(&mut d.sensitivity, s, s.label());
+                    }
+                });
+                ui.end_row();
+                ui.label("Fade down");
+                ui.add(egui::Slider::new(&mut d.attack_ms, 5..=500).suffix(" ms"));
+                ui.end_row();
+                ui.label("Fade back up");
+                ui.add(egui::Slider::new(&mut d.release_ms, 100..=3000).suffix(" ms"));
+                ui.end_row();
+            });
+        });
+        hint(
+            ui,
+            "Needs separate audio tracks. The recording itself isn't changed, and you can turn this on or off for each clip in the editor.",
+        );
+    });
+}
+
 pub(super) fn track_source(ui: &mut egui::Ui, i: usize, t: &mut config::AudioTrack, devices: &[encoders::AudioDevice]) {
     let mic = t.kind == TrackKind::Mic;
     let (apps_id, apps) = match t.kind {
@@ -103,7 +233,8 @@ pub(super) fn track_source(ui: &mut egui::Ui, i: usize, t: &mut config::AudioTra
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new("Record from").font(font(12.5)).color(DIM()));
-        egui::ComboBox::from_id_salt(("track-source", i)).width(360.0).selected_text(current).show_ui(ui, |ui| {
+        let width = ui.available_width().min(360.0);
+        egui::ComboBox::from_id_salt(("track-source", i)).width(width).truncate().selected_text(current).show_ui(ui, |ui| {
             let mut pick = |ui: &mut egui::Ui, id: &str, name: &str, label: &str| {
                 if ui.selectable_label(t.device == id || (id == apps_id && default), label).clicked() {
                     t.device = id.to_string();
@@ -142,62 +273,101 @@ impl App {
         themes::set(ctx, &self.cfg.theme, self.cfg.accent_override, self.cfg.accent2_override);
     }
 
+    pub(super) fn open_setting(&mut self, ctx: &egui::Context, page: SettingsPage, card: &'static str) {
+        self.view = View::Settings;
+        self.settings_page = page;
+        theme::find_card(ctx, card);
+    }
+
+    fn settings_pages(&mut self, ui: &mut egui::Ui) {
+        for (group, pages) in GROUPS {
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(*group).font(font_semi(11.5)).color(FAINT()));
+            });
+            for (page, name, _) in *pages {
+                let sel = self.settings_page == *page;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 25.0), Sense::click());
+                let p = ui.painter();
+                if sel || resp.hovered() {
+                    p.rect_filled(rect, CornerRadius::same(R_SM), if sel { BG3() } else { BG1() });
+                }
+                if sel {
+                    theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 5.0), Vec2::new(3.0, rect.height() - 10.0)));
+                }
+                let color = if sel { WHITE() } else { TEXT() };
+                p.text(rect.left_center() + Vec2::new(14.0, 0.0), egui::Align2::LEFT_CENTER, *name, font_semi(13.5), color);
+                if resp.clicked() {
+                    self.settings_page = *page;
+                }
+            }
+        }
+    }
+
+    fn settings_results(&mut self, ui: &mut egui::Ui, enter: bool) {
+        let found = find::search(&self.settings_ui.find);
+        if found.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Nothing found. Try another word.").font(font(12.5)).color(DIM()));
+        }
+        for (i, e) in found.into_iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(R_SM), BG2());
+            }
+            let p = ui.painter_at(rect.shrink2(Vec2::new(8.0, 0.0)));
+            p.text(rect.left_top() + Vec2::new(8.0, 5.0), egui::Align2::LEFT_TOP, e.name, font_semi(13.0), TEXT());
+            p.text(rect.left_top() + Vec2::new(8.0, 22.0), egui::Align2::LEFT_TOP, page_name(e.page), font(11.0), DIM());
+            if resp.on_hover_text(e.name).clicked() || (enter && i == 0) {
+                self.open_setting(ui.ctx(), e.page, e.card);
+            }
+        }
+    }
+
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
         let before = self.cfg.clone();
+        FULL_HINTS.store(self.cfg.full_explanations, Ordering::Relaxed);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(200.0);
                 ui.label(RichText::new("Settings").font(font_bold(26.0)));
-                ui.add_space(12.0);
-                for (page, label, sub) in PAGES {
-                    let sel = self.settings_page == *page;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(200.0, 44.0), Sense::click());
-                    let p = ui.painter();
-                    if sel || resp.hovered() {
-                        p.rect_filled(rect, CornerRadius::same(R_MD), if sel { BG2() } else { BG1() });
-                    }
-                    if sel {
-                        theme::flag_bar(
-                            p,
-                            Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, rect.height() - 18.0)),
-                        );
-                    }
-                    p.text(
-                        rect.left_top() + Vec2::new(14.0, 6.0),
-                        egui::Align2::LEFT_TOP,
-                        *label,
-                        font_semi(13.5),
-                        if sel { WHITE() } else { TEXT() },
-                    );
-                    p.text(
-                        rect.left_top() + Vec2::new(14.0, 25.0),
-                        egui::Align2::LEFT_TOP,
-                        *sub,
-                        font(11.0),
-                        if sel { DIM() } else { FAINT() },
-                    );
-                    if resp.clicked() {
-                        self.settings_page = *page;
-                    }
+                ui.add_space(4.0);
+                let field = egui::TextEdit::singleline(&mut self.settings_ui.find).hint_text("Find a setting…").desired_width(200.0);
+                let typed = ui.add(field);
+                let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                if esc && (typed.has_focus() || typed.lost_focus()) {
+                    self.settings_ui.find.clear();
                 }
+                let id = ("settings-pages", self.settings_ui.find.is_empty());
+                egui::ScrollArea::vertical().id_salt(id).auto_shrink([true, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if self.settings_ui.find.trim().is_empty() {
+                        self.settings_pages(ui);
+                    } else {
+                        self.settings_results(ui, enter && typed.lost_focus());
+                    }
+                });
             });
             ui.add_space(18.0);
             ui.vertical(|ui| {
-                let title = PAGES.iter().find(|(p, ..)| *p == self.settings_page).map_or("", |(_, l, _)| *l);
-                ui.add_space(6.0);
+                let (title, about) = page_texts(self.settings_page);
+                ui.add_space(4.0);
                 ui.label(RichText::new(title).font(font_bold(20.0)));
-                ui.add_space(10.0);
+                ui.label(RichText::new(about).font(font(12.5)).color(DIM()));
+                ui.add_space(6.0);
                 let mut area = egui::ScrollArea::vertical().id_salt(("settings", title)).auto_shrink([false, false]);
                 if let Some(y) = self.settings_ui.dev_scroll.take() {
                     area = area.vertical_scroll_offset(y);
                 }
                 area.show(ui, |ui| {
-                    ui.set_max_width(780.0);
+                    ui.set_max_width(ui.available_width().min(780.0));
                     match self.settings_page {
                         SettingsPage::General => self.page_general(ui),
                         SettingsPage::Appearance => self.page_appearance(ui),
                         SettingsPage::Recording => self.page_recording(ui),
                         SettingsPage::Games => self.page_games(ui),
+                        SettingsPage::Moments => self.page_moments(ui),
                         SettingsPage::Audio => self.page_audio(ui),
                         SettingsPage::Hotkeys => self.page_hotkeys(ui),
                         SettingsPage::Storage => {
@@ -207,6 +377,8 @@ impl App {
                         SettingsPage::Import => self.page_import(ui),
                         SettingsPage::Export => self.page_export(ui),
                         SettingsPage::Sharing => self.page_sharing(ui),
+                        SettingsPage::Together => self.page_together(ui),
+                        SettingsPage::Account => self.page_account(ui),
                         SettingsPage::Encoders => self.page_encoders(ui),
                         SettingsPage::Updates => self.page_updates(ui),
                         SettingsPage::Advanced => self.page_advanced(ui),
@@ -226,42 +398,33 @@ impl App {
     }
 
     fn page_general(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Startup", |ui| {
+        card(ui, "Starting and closing", |ui| {
             #[cfg(windows)]
             let mut login = crate::desktop::login_enabled();
             #[cfg(unix)]
             let mut login = autostart_file().exists();
-            if ui.checkbox(&mut login, "Launch MimiClip when I log in").changed() {
+            if theme::switch(ui, &mut login, "Launch MimiClip when I log in").changed() {
                 self.settings_ui.autostart_err = set_launch_at_login(login, self.cfg.start_minimized).err();
             }
             ui.add_enabled_ui(login, |ui| {
-                if ui.checkbox(&mut self.cfg.start_minimized, "Start in the background (minimized) at login").changed() {
+                if theme::switch(ui, &mut self.cfg.start_minimized, "Start in the background (minimized) at login").changed() {
                     self.settings_ui.autostart_err = set_launch_at_login(true, self.cfg.start_minimized).err();
                 }
             });
             let games_only = self.games_only();
-            ui.add_enabled(!games_only, egui::Checkbox::new(&mut self.cfg.autostart_buffer, "Start the replay buffer when MimiClip opens"));
+            ui.add_enabled(!games_only, theme::Switch::new(&mut self.cfg.autostart_buffer, "Start the replay buffer when MimiClip opens"));
             if games_only {
                 hint(ui, "Games only recording is on, so the buffer starts when a game opens. Change it in Settings › Recording.");
             }
             if let Some(e) = &self.settings_ui.autostart_err {
                 ui.label(RichText::new(format!("Couldn't update autostart: {e}")).color(RED()));
             }
-        });
-        card(ui, "Closing the window", |ui| {
-            ui.checkbox(&mut self.cfg.close_to_background, "Keep recording when the window is closed");
-            hint(ui, "Closing then only minimizes MimiClip. Hotkeys keep working. Quit fully from the sidebar or `mimiclip quit`.");
-        });
-        card(ui, "Discord status", |ui| {
-            ui.checkbox(&mut self.cfg.discord_status, "Show \u{201c}Playing MimiClip\u{201d} in my Discord status");
-            hint(
-                ui,
-                "Friends see what you're doing in MimiClip, such as \u{201c}Clipping VALORANT\u{201d} or \u{201c}Clipping Desktop\u{201d} when no game is detected, with buttons to the MimiClip website and GitHub. MimiClip only talks to the Discord app on this computer and never shares your clips.",
-            );
+            theme::switch(ui, &mut self.cfg.close_to_background, "Keep recording when the window is closed")
+                .on_hover_text("Closing then only minimizes MimiClip. Quit in the sidebar closes it fully.");
         });
         card(ui, "When a clip is saved", |ui| {
             ui.horizontal(|ui| {
-                ui.add_enabled(crate::overlay::supported(), egui::Checkbox::new(&mut self.cfg.ingame_popup, "Show a popup over games"));
+                ui.add_enabled(crate::overlay::supported(), theme::Switch::new(&mut self.cfg.ingame_popup, "Show a popup over games"));
                 if crate::overlay::supported() && ui.small_button("Preview").clicked() {
                     crate::overlay::show("Clip saved", &format!("Preview · last {} s", self.cfg.replay_seconds));
                 }
@@ -269,7 +432,8 @@ impl App {
             if !crate::overlay::supported() {
                 hint(ui, "Your desktop can't show popups over other windows, so MimiClip uses notifications instead.");
             }
-            ui.checkbox(
+            theme::switch(
+                ui,
                 &mut self.cfg.notifications,
                 if self.cfg.ingame_popup && crate::overlay::supported() {
                     "Show a desktop notification when the popup can't be shown"
@@ -278,12 +442,12 @@ impl App {
                 },
             );
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.cfg.save_sound, "Play a sound");
+                theme::switch(ui, &mut self.cfg.save_sound, "Play a sound");
                 if ui.small_button("Test").clicked() {
                     play_save_sound(&self.cfg);
                 }
             });
-            ui.add_enabled_ui(self.cfg.save_sound, |ui| {
+            when(ui, self.cfg.save_sound, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(26.0);
                     ui.label(RichText::new("Sound").color(DIM()));
@@ -321,10 +485,17 @@ impl App {
                     hint(ui, "That sound file is missing, so MimiClip's own sound plays instead.");
                 }
             });
-            ui.checkbox(&mut self.cfg.open_editor_after_save, "Open it in the editor");
+            theme::switch(ui, &mut self.cfg.open_editor_after_save, "Open it in the editor");
+        });
+        card(ui, "Discord status", |ui| {
+            theme::switch(ui, &mut self.cfg.discord_status, "Show \u{201c}Playing MimiClip\u{201d} in my Discord status");
+            hint(
+                ui,
+                "Friends see what you're doing, such as \u{201c}Clipping VALORANT\u{201d}, with buttons to the MimiClip website and GitHub. When no game is detected it says \u{201c}Clipping Desktop\u{201d}. MimiClip only talks to the Discord app on this computer and never shares your clips.",
+            );
         });
         card(ui, "Library", |ui| {
-            ui.checkbox(&mut self.cfg.confirm_trash, "Ask before moving clips to the trash");
+            theme::switch(ui, &mut self.cfg.confirm_trash, "Ask before moving clips to the trash");
         });
     }
 
@@ -357,9 +528,41 @@ impl App {
             }
         });
 
+        card(ui, "Size & layout", |ui| {
+            egui::Grid::new("layout").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                ui.label("Interface size");
+                let mut s = self.settings_ui.pending_scale.unwrap_or(self.cfg.ui_scale);
+                let r = ui.add(egui::Slider::new(&mut s, 0.75..=1.6).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                if r.changed() {
+                    self.settings_ui.pending_scale = Some(s);
+                }
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.cfg.ui_scale = s;
+                    self.settings_ui.pending_scale = None;
+                    ctx.set_zoom_factor(s);
+                }
+                ui.end_row();
+                ui.label("Clip cards");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Small, "Small");
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Medium, "Medium");
+                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Large, "Large");
+                });
+                ui.end_row();
+                ui.label("Clips page header");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.cfg.header, HeaderSize::Off, "Off");
+                    ui.selectable_value(&mut self.cfg.header, HeaderSize::Small, "Small");
+                    ui.selectable_value(&mut self.cfg.header, HeaderSize::Large, "Large");
+                });
+                ui.end_row();
+            });
+            theme::switch(ui, &mut self.cfg.full_explanations, "Always show full explanations in Settings");
+            theme::switch(ui, &mut self.cfg.log_in_sidebar, "Show the log terminal in the sidebar");
+        });
         card(ui, "Decorations", |ui| {
-            ui.checkbox(&mut self.cfg.decorations, "Show theme decorations (paws, hearts, petals …)");
-            ui.add_enabled_ui(self.cfg.decorations, |ui| {
+            theme::switch(ui, &mut self.cfg.decorations, "Show theme decorations (paws, hearts, petals …)");
+            when(ui, self.cfg.decorations, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Amount");
                     ui.add(egui::Slider::new(&mut self.cfg.deco_density, 0.25..=2.0).show_value(false));
@@ -372,15 +575,15 @@ impl App {
                         .color(DIM()),
                     );
                 });
-                ui.checkbox(&mut self.cfg.animations, "Animate them (falling petals, twinkling stars)");
+                theme::switch(ui, &mut self.cfg.animations, "Animate them (falling petals, twinkling stars)");
                 hint(ui, "Animations only run while the MimiClip window is focused, so they never cost anything while you play.");
             });
-            ui.checkbox(&mut self.cfg.flag_ribbon, "Flag ribbon along the top of the window");
+            theme::switch(ui, &mut self.cfg.flag_ribbon, "Flag ribbon along the top of the window");
         });
 
         card(ui, "Colours", |ui| {
             let mut custom = self.cfg.accent_override.is_some() || self.cfg.accent2_override.is_some();
-            if ui.checkbox(&mut custom, "Use my own accent colours").changed() {
+            if theme::switch(ui, &mut custom, "Use my own accent colours").changed() {
                 if custom {
                     let p = themes::palette();
                     self.cfg.accent_override = Some([p.accent.r(), p.accent.g(), p.accent.b()]);
@@ -469,30 +672,6 @@ impl App {
                 }
             }
         });
-
-        card(ui, "Size & layout", |ui| {
-            egui::Grid::new("layout").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                ui.label("Interface size");
-                let mut s = self.settings_ui.pending_scale.unwrap_or(self.cfg.ui_scale);
-                let r = ui.add(egui::Slider::new(&mut s, 0.75..=1.6).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                if r.changed() {
-                    self.settings_ui.pending_scale = Some(s);
-                }
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                    self.cfg.ui_scale = s;
-                    self.settings_ui.pending_scale = None;
-                    ctx.set_zoom_factor(s);
-                }
-                ui.end_row();
-                ui.label("Clip cards");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Small, "Small");
-                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Medium, "Medium");
-                    ui.selectable_value(&mut self.cfg.card_size, CardSize::Large, "Large");
-                });
-                ui.end_row();
-            });
-        });
     }
 
     fn page_export(&mut self, ui: &mut egui::Ui) {
@@ -530,10 +709,51 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.cfg.export_name_template).desired_width(260.0));
                 ui.end_row();
             });
+            theme::switch(ui, &mut self.cfg.hdr.keep_in_exports, "Keep HDR when the clip is HDR");
+            hint(
+                ui,
+                "Otherwise HDR clips are exported with normal colours, which look right everywhere. A cut without other changes always keeps the original video.",
+            );
             hint(ui, "In the file name, {title} is the clip's title, {game} the game and {date} today's date.");
         });
+        card(ui, "GIFs", |ui| {
+            crate::editor::gif_controls(ui, &mut self.cfg.gif, "settings-gif");
+            hint(ui, "The editor and the batch exporter start with these. A GIF over the size limit is made smaller until it fits.");
+        });
+        card(ui, "Editor", |ui| {
+            let e = &mut self.cfg.editor;
+            egui::Grid::new("editor-defaults").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+                ui.label("New zooms");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut e.zoom_amount)
+                            .range(1.1..=crate::effects::MAX_ZOOM)
+                            .speed(0.05)
+                            .max_decimals(1)
+                            .suffix("×"),
+                    );
+                    ui.label("for");
+                    ui.add(egui::DragValue::new(&mut e.zoom_seconds).range(0.5..=60.0).speed(0.1).max_decimals(1).suffix(" s"));
+                    ui.label("easing over");
+                    ui.add(egui::DragValue::new(&mut e.zoom_ease).range(0.0..=2.0).speed(0.02).max_decimals(2).suffix(" s"));
+                });
+                ui.end_row();
+                ui.label("New blurs");
+                ui.horizontal(|ui| {
+                    for style in crate::effects::HideStyle::ALL {
+                        ui.selectable_value(&mut e.hide_style, style, style.label());
+                    }
+                    ui.add(egui::Slider::new(&mut e.hide_strength, 0.1..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                });
+                ui.end_row();
+                ui.label("Undo history");
+                ui.add(egui::DragValue::new(&mut e.undo_steps).range(5..=1000).suffix(" steps"));
+                ui.end_row();
+            });
+            theme::switch(ui, &mut e.tabs, "Keep editing and exporting on separate tabs");
+        });
         card(ui, "After exporting", |ui| {
-            ui.checkbox(&mut self.cfg.reveal_after_export, "Show the file in my file manager");
+            theme::switch(ui, &mut self.cfg.reveal_after_export, "Show the file in my file manager");
         });
     }
 
@@ -560,8 +780,8 @@ impl App {
         card(ui, "Post to Discord", |ui| self.discord_channels_card(ui));
         card(ui, "Send to phone", |ui| {
             use crate::config::PhoneSend;
-            ui.checkbox(&mut self.cfg.phone.enabled, "Offer \u{201c}Send to phone\u{201d} on clips");
-            ui.add_enabled_ui(self.cfg.phone.enabled, |ui| {
+            theme::switch(ui, &mut self.cfg.phone.enabled, "Offer \u{201c}Send to phone\u{201d} on clips");
+            when(ui, self.cfg.phone.enabled, |ui| {
                 egui::Grid::new("phone").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                     ui.label("Send");
                     let label = |s: PhoneSend| match s {
@@ -576,19 +796,19 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Link works for");
-                    egui::ComboBox::from_id_salt("phone-minutes").width(120.0).selected_text(format!("{} min", self.cfg.phone.minutes)).show_ui(
-                        ui,
-                        |ui| {
+                    egui::ComboBox::from_id_salt("phone-minutes")
+                        .width(120.0)
+                        .selected_text(format!("{} min", self.cfg.phone.minutes))
+                        .show_ui(ui, |ui| {
                             for m in [5, 15, 30, 60] {
                                 ui.selectable_value(&mut self.cfg.phone.minutes, m, format!("{m} min"));
                             }
-                        },
-                    );
+                        });
                     ui.end_row();
                     ui.label("Port");
                     ui.horizontal(|ui| {
                         let mut fixed = self.cfg.phone.port != 0;
-                        if ui.checkbox(&mut fixed, "Always use").changed() {
+                        if theme::switch(ui, &mut fixed, "Always use").changed() {
                             self.cfg.phone.port = if fixed { 47615 } else { 0 };
                         }
                         if fixed {
@@ -605,14 +825,15 @@ impl App {
                 );
             });
         });
+        card(ui, "Your setup", |ui| self.setups_card(ui));
     }
 
     fn page_cleanup(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         let mut run_now = false;
         card(ui, "Automatic cleanup", |ui| {
-            ui.checkbox(&mut self.cfg.cleanup_enabled, "Move old clips to the trash automatically");
-            ui.add_enabled_ui(self.cfg.cleanup_enabled, |ui| {
+            theme::switch(ui, &mut self.cfg.cleanup_enabled, "Move old clips to the trash automatically");
+            when(ui, self.cfg.cleanup_enabled, |ui| {
                 egui::Grid::new("cleanup").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                     ui.label("When clips use more than");
                     ui.add(
@@ -631,6 +852,7 @@ impl App {
                     );
                     ui.end_row();
                 });
+                theme::switch(ui, &mut self.cfg.cleanup_sessions, "Clean up full session recordings too");
             });
             hint(
                 ui,
@@ -674,24 +896,18 @@ impl App {
             max_bytes,
             max_age,
             self.cfg.import.keep_from_cleanup,
+            !self.cfg.cleanup_sessions,
             std::time::SystemTime::now(),
         )
     }
 
     pub(super) fn run_cleanup(&mut self) {
-        let list = self.cleanup_list();
+        let mut list = self.cleanup_list();
+        list.retain(|p| self.editor.as_ref().is_none_or(|e| &e.clip.path != p));
         if list.is_empty() {
             return;
         }
-        let mut n = 0;
-        for p in &list {
-            if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
-                continue;
-            }
-            if self.lib.trash(p).is_ok() {
-                n += 1;
-            }
-        }
+        let n = list.len() - self.lib.trash(&list).len();
         if n > 0 {
             self.toast(format!("Auto-cleanup moved {n} old clip{} to the trash", if n == 1 { "" } else { "s" }), DIM());
         }
@@ -719,9 +935,7 @@ impl App {
         self.settings_ui.update_result = Some(r);
     }
 
-    /// The "new version" part of the Updates page: download, progress, and
-    /// the restart that finishes it.
-    fn update_available(&mut self, ui: &mut egui::Ui, r: Release) {
+    fn update_available(&mut self, ui: &mut egui::Ui, r: &Release) {
         let skipped = self.cfg.skipped_version.as_deref() == Some(r.version.as_str());
         ui.label(
             RichText::new(format!("MimiClip {} is available{}", r.version, if skipped { " (skipped)" } else { "" }))
@@ -869,7 +1083,7 @@ impl App {
                 }
             }
             if let Some(r) = available {
-                self.update_available(ui, r);
+                self.update_available(ui, &r);
             }
             ui.add_space(6.0);
             let busy = self.settings_ui.update_job.as_ref().is_some_and(|j| j.busy());
@@ -878,7 +1092,7 @@ impl App {
             }
         });
         card(ui, "Update settings", |ui| {
-            ui.checkbox(&mut self.cfg.update_check, "Check for updates when MimiClip starts (at most once a day)");
+            theme::switch(ui, &mut self.cfg.update_check, "Check for updates when MimiClip starts (at most once a day)");
             ui.horizontal(|ui| {
                 ui.label("Channel");
                 ui.selectable_value(&mut self.cfg.update_channel, UpdateChannel::Stable, "Stable");
@@ -890,6 +1104,7 @@ impl App {
             );
         });
         card(ui, "What's new", |ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
             for (ver, items) in updates::CHANGELOG {
                 ui.label(RichText::new(format!("Version {ver}")).font(font_semi(14.0)));
                 for it in *items {
@@ -941,7 +1156,7 @@ impl App {
                 ui,
                 "Use Export log in the terminal to save recent events. The log folder holds the current and previous log, up to 1 MiB each.",
             );
-            if ui.checkbox(&mut self.cfg.debug_log, "Extra recorder output in the launching console").changed() {
+            if theme::switch(ui, &mut self.cfg.debug_log, "Extra recorder output in the launching console").changed() {
                 crate::recorder::set_debug(self.cfg.debug_log);
             }
             hint(ui, "The log terminal works independently of this setting.");
@@ -1037,13 +1252,11 @@ impl App {
         self.uninstall(ctx);
     }
 
-    /// Starts removing MimiClip as the Uninstall page describes, then quits.
     pub(super) fn uninstall(&mut self, ctx: &egui::Context) {
         let program = self.settings_ui.uninstall_program.get_or_insert_with(crate::uninstall::this_program).clone();
         let root = self.cfg.clips_dir.clone();
         let paths: Vec<PathBuf> = self.lib.clips.iter().map(|c| c.path.clone()).collect();
         let clips = crate::uninstall::clip_files(&paths, &root);
-        // A test profile leaves this computer's real settings alone.
         #[cfg(windows)]
         let real = crate::desktop::profile().is_none();
         #[cfg(unix)]
@@ -1059,7 +1272,10 @@ impl App {
         let steps = crate::uninstall::steps(&program, &crate::uninstall::own_folders(), &clips, delete_clips, &registry);
         log::info("App", format!("Uninstalling | {} steps | clips deleted={}", steps.len(), delete_clips.is_some()));
         match crate::uninstall::start(&steps) {
-            Ok(()) => self.quit(ctx),
+            Ok(()) => {
+                self.disconnect_games();
+                self.quit(ctx);
+            }
             Err(e) => self.toast(e, RED()),
         }
     }
@@ -1081,6 +1297,9 @@ impl App {
             item(ui, "Your settings, library details such as favourites and markers, and saved pictures", DIM());
             item(ui, "Thumbnails, logs and the replay buffer", DIM());
             item(ui, "Starting MimiClip when you log in", DIM());
+            if self.placed_in_games() {
+                item(ui, "What automatic clips added to your games' settings", DIM());
+            }
             ui.add_space(10.0);
 
             let label = format!("Also delete my clips, screenshots and exports ({} files, {})", clips.len(), human_size(bytes));
@@ -1303,8 +1522,6 @@ mod tests {
     }
 }
 
-/// The first lines of a release's notes without Markdown marks or emoji
-/// (the app's fonts have no emoji, so they'd show as boxes).
 fn plain_notes(notes: &str) -> String {
     let lines: Vec<String> = notes
         .lines()
@@ -1317,7 +1534,6 @@ fn plain_notes(notes: &str) -> String {
         .collect();
     let mut out: Vec<&str> = vec![];
     for l in &lines {
-        // Collapse runs of blank lines.
         if !(l.is_empty() && out.last().is_none_or(|p| p.is_empty())) {
             out.push(l);
         }
@@ -1330,6 +1546,17 @@ fn plain_notes(notes: &str) -> String {
 
 #[cfg(test)]
 mod notes_tests {
+    #[test]
+    fn long_explanations_start_with_a_whole_sentence() {
+        let long =
+            "It saves the last minute of your game. Then it waits for the next one, and the one after that, until you tell it to stop.";
+        assert_eq!(super::split_hint(long), Some("It saves the last minute of your game."));
+        assert_eq!(super::split_hint("Short. Text stays whole."), None);
+        let one = "One long sentence that never stops, with commas, and more commas, and even more commas, right until the very end of it.";
+        assert_eq!(super::split_hint(one), None);
+        assert_eq!(super::split_hint(&"ä".repeat(80)), None);
+    }
+
     #[test]
     fn release_notes_read_as_plain_text() {
         let md = "# \u{1f3ac} MimiClip v0.1.0 \u{2014} First Public Release\n\n\nMimiClip is **free**.\n\n## \u{2728} Features\n- Save `replays`\n";

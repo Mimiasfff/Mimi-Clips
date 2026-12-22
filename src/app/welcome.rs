@@ -2,7 +2,39 @@ use super::*;
 use crate::themes::{self, Deco, THEMES};
 use std::f32::consts::{PI, TAU};
 
-const PAGES: usize = 8;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Hello,
+    Buffer,
+    Hotkey,
+    Auto,
+    Audio,
+    Export,
+    Effects,
+    Share,
+    Together,
+    Themes,
+    Ready,
+}
+
+const PAGES: [Page; 11] = [
+    Page::Hello,
+    Page::Buffer,
+    Page::Hotkey,
+    Page::Auto,
+    Page::Audio,
+    Page::Export,
+    Page::Effects,
+    Page::Share,
+    Page::Together,
+    Page::Themes,
+    Page::Ready,
+];
+
+fn pages(accounts: bool) -> Vec<Page> {
+    PAGES.into_iter().filter(|p| accounts || *p != Page::Together).collect()
+}
+
 const SLIDE: f32 = 0.5;
 const FADE: f32 = 0.35;
 const STILL: f32 = 2.4;
@@ -22,7 +54,7 @@ impl Welcome {
     }
 
     pub fn go(&mut self, page: usize, now: f64) {
-        if page != self.page && page < PAGES {
+        if page != self.page {
             self.dir = if page > self.page { 1.0 } else { -1.0 };
             self.page = page;
             self.since = now;
@@ -57,51 +89,66 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 struct Facts {
     profile: egui::TextureId,
     secs: u32,
-    hotkey: String,
+    hotkey: Option<String>,
     running: bool,
     folder: String,
 }
 
-fn copy(page: usize, f: &Facts) -> (String, String) {
+fn copy(page: Page, f: &Facts) -> (String, String) {
     let (title, body) = match page {
-        0 => (
+        Page::Hello => (
             "Hi, I'm Mimi – welcome to MimiClip!".to_string(),
-            "MimiClip is a lightweight game clipper. It quietly remembers the last moments of your game, so when something amazing happens, one key press turns it into a clip. Here's how it works – it only takes a minute.".to_string(),
+            "MimiClip quietly remembers the last moments of your game, so when something amazing happens, one key press turns it into a clip. Here's how it works – it only takes a minute.".to_string(),
         ),
-        1 => (
+        Page::Buffer => (
             "The replay buffer is always rolling".into(),
             format!(
-                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. By default the buffer stays in memory. MimiClip looks for a GPU encoder and can also use your CPU.",
+                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. Turn it on and off with the switch at the bottom left. You can also have it run only while a game is open, in Settings › Recording.",
                 f.secs
             ),
         ),
-        2 => (
-            format!("Save the moment with {}", f.hotkey),
+        Page::Hotkey => (
+            f.hotkey.as_ref().map_or_else(|| "Save the moment with one key".into(), |key| format!("Save the moment with {key}")),
             format!(
-                "Press it in any game and the last {} seconds become a clip, sorted into a folder for that game. You can also bind `mimiclip save` to any key, mouse button or stream deck.",
+                "Press it in any game and the last {} seconds become a clip, sorted by game. The big Save clip button does the same. Change the key or use a controller in Settings › Hotkeys.",
                 f.secs
             ),
         ),
-        3 => (
+        Page::Auto => (
+            "Or let MimiClip do it for you".into(),
+            format!(
+                "Automatic clips save your best moments by themselves in {}. Want the whole match? Press Record a session and get it as one long video. Both are up to you: turn on the first one in Settings › Automatic clips.",
+                importing::and_list(&crate::moments::Game::ALL.iter().map(|g| g.name().to_string()).collect::<Vec<_>>())
+            ),
+        ),
+        Page::Audio => (
             "Every sound on its own track".into(),
-            "Game, Chat, Mic and Music are recorded separately. Later you can turn your friends down, mute the music or boost your voice in each clip, without touching the game sound.".into(),
+            "Game, Chat, Mic and Music are recorded separately, so you can turn your friends down or boost your voice in each clip later. MimiClip can also clean up mic noise and lower the music when someone talks. That's in Settings › Audio.".into(),
         ),
-        4 => (
-            "Trim it, shrink it, share it".into(),
-            "Open a clip in the editor to cut out the boring parts and choose a size. You see the file size before you export, and the Discord presets make sure it fits the upload limit.".into(),
+        Page::Export => (
+            "Trim it, shrink it, export it".into(),
+            "Click a clip to open the editor and cut out the boring parts. On the Export tab you see the file size first, the Discord sizes fit the upload limit, and you can make a GIF instead. To export several at once, tick them on the Clips page.".into(),
         ),
-        5 => (
+        Page::Effects => (
+            "Zoom in and hide names".into(),
+            "On the editor's Edit tab, zoom in on the big moment, blur names or chat, and add a logo. Changed your mind? Undo goes back step by step, and your original clip always stays as it was.".into(),
+        ),
+        Page::Share => (
             "Drag clips straight into any app".into(),
-            "Grab a clip and drop it into Discord, a browser or a folder – no exporting first. Edited clips are prepared while you hover, so they're ready the moment you let go.".into(),
+            "Grab a clip and drop it into Discord, a browser or a folder – no exporting first. Right-click a clip for more: send it to your phone with a QR code, post it to a Discord channel or make a small copy.".into(),
         ),
-        6 => (
+        Page::Together => (
+            "Clip together with friends".into(),
+            "Make a group in Settings › Clip Together. When one of you saves a clip, everyone's MimiClip saves the same moment from their own screen. It needs a free account, and sends your group your username and the clip's length, never video or sound.".into(),
+        ),
+        Page::Themes => (
             "Make it yours".into(),
             format!(
-                "Choose from {} themes – catgirl, femboy, sakura, kitsune, vaporwave, pride flags and more – and add your own pictures. It's all in Settings › Appearance.",
+                "Choose from {} themes and add your own pictures in Settings › Appearance. Everything can be changed or turned off: type what you're looking for into the search box in Settings.",
                 THEMES.len()
             ),
         ),
-        _ => (
+        Page::Ready => (
             "You're all set!".into(),
             "That's everything. You can watch this tour again any time from Settings › About. Have fun, and go clip something awesome!".into(),
         ),
@@ -134,20 +181,18 @@ impl App {
     }
 
     fn welcome_facts(&self) -> Facts {
-        let hotkey = self
-            .portal
-            .lock()
-            .unwrap()
-            .bound
-            .iter()
-            .find(|(d, _)| d.starts_with("Save"))
-            .map_or_else(|| "Alt+F10".to_string(), |(_, t)| t.clone());
         let home = dirs::home_dir().unwrap_or_default();
         let folder = match self.cfg.clips_dir.strip_prefix(&home) {
             Ok(rel) if !cfg!(windows) => format!("~/{}", rel.display()),
             _ => self.cfg.clips_dir.display().to_string(),
         };
-        Facts { profile: self.brand.profile.id(), secs: self.cfg.replay_seconds, hotkey, running: self.rec.is_running(), folder }
+        Facts {
+            profile: self.brand.profile.id(),
+            secs: self.cfg.replay_seconds,
+            hotkey: self.save_key(),
+            running: self.rec.is_running(),
+            folder,
+        }
     }
 
     pub(super) fn welcome_overlay(&mut self, ctx: &egui::Context) {
@@ -179,7 +224,9 @@ impl App {
 
         let facts = self.welcome_facts();
         let ready_to_record = !facts.running && self.engine_ready();
-        let last = page == PAGES - 1;
+        let pages = pages(crate::account::server(&self.cfg.account.server).is_some());
+        let page = page.min(pages.len() - 1);
+        let last = page == pages.len() - 1;
         let mut act = Act::None;
 
         ctx.input(|i| {
@@ -213,9 +260,9 @@ impl App {
             let art = Rect::from_min_size(card.min + Vec2::new(28.0, 30.0), Vec2::new(card.width() - 56.0, card.height() * 0.5));
             let mut pp = p.with_clip_rect(art.expand(8.0));
             pp.multiply_opacity(enter);
-            draw_page(&pp, page, art.translate(slide), t, &facts);
+            draw_page(&pp, pages[page], art.translate(slide), t, &facts);
 
-            let (title, body) = copy(page, &facts);
+            let (title, body) = copy(pages[page], &facts);
             let text = Rect::from_min_max(
                 Pos2::new(card.left() + 40.0, art.bottom() + 18.0),
                 Pos2::new(card.right() - 40.0, card.bottom() - 74.0),
@@ -223,7 +270,10 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(text.translate(slide)), |ui| {
                 ui.multiply_opacity(enter);
                 ui.label(
-                    RichText::new(format!("STEP {} OF {}", page + 1, PAGES)).font(font_bold(11.0)).color(BLUE()).extra_letter_spacing(1.4),
+                    RichText::new(format!("STEP {} OF {}", page + 1, pages.len()))
+                        .font(font_bold(11.0))
+                        .color(BLUE())
+                        .extra_letter_spacing(1.4),
                 );
                 ui.add_space(4.0);
                 ui.label(RichText::new(title).font(font_bold(24.0)).color(WHITE()));
@@ -236,7 +286,7 @@ impl App {
                 Pos2::new(card.right() - 32.0, card.bottom() - 18.0),
             );
             let mut x = foot.left();
-            for i in 0..PAGES {
+            for i in 0..pages.len() {
                 let cur = i == page;
                 let grow = if cur { enter } else { 0.0 };
                 let w = 8.0 + 18.0 * grow;
@@ -300,16 +350,19 @@ impl App {
     }
 }
 
-fn draw_page(p: &egui::Painter, page: usize, r: Rect, t: f32, f: &Facts) {
+fn draw_page(p: &egui::Painter, page: Page, r: Rect, t: f32, f: &Facts) {
     match page {
-        0 => art_hello(p, r, t, f),
-        1 => art_buffer(p, r, t, f),
-        2 => art_hotkey(p, r, t, f),
-        3 => art_audio(p, r, t),
-        4 => art_editor(p, r, t),
-        5 => art_share(p, r, t),
-        6 => art_themes(p, r, t),
-        _ => art_ready(p, r, t, f),
+        Page::Hello => art_hello(p, r, t, f),
+        Page::Buffer => art_buffer(p, r, t, f),
+        Page::Hotkey => art_hotkey(p, r, t, f),
+        Page::Auto => art_auto(p, r, t),
+        Page::Audio => art_audio(p, r, t),
+        Page::Export => art_export(p, r, t),
+        Page::Effects => art_effects(p, r, t),
+        Page::Share => art_share(p, r, t),
+        Page::Together => art_together(p, r, t),
+        Page::Themes => art_themes(p, r, t),
+        Page::Ready => art_ready(p, r, t, f),
     }
 }
 
@@ -463,7 +516,7 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let cycle = 3.4;
     let ph = t % cycle;
     let pressed = (span(ph, 0.55, 0.12) - span(ph, 0.95, 0.15)).max(0.0);
-    let keys: Vec<&str> = f.hotkey.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
+    let keys: Vec<&str> = f.hotkey.as_deref().unwrap_or("Your key").split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
     let left = Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * 0.46, r.bottom()));
     let widths: Vec<f32> =
         keys.iter().map(|k| p.layout_no_wrap(k.to_string(), font_bold(20.0), WHITE()).size().x.max(28.0) + 34.0).collect();
@@ -558,7 +611,7 @@ fn art_audio(p: &egui::Painter, r: Rect, t: f32) {
     }
 }
 
-fn art_editor(p: &egui::Painter, r: Rect, t: f32) {
+fn art_export(p: &egui::Painter, r: Rect, t: f32) {
     let ph = t % 6.0;
     let tl = Rect::from_min_size(Pos2::new(r.left() + 4.0, r.center().y - 30.0), Vec2::new(r.width() * 0.6, 62.0));
     let n = 9;
@@ -595,17 +648,23 @@ fn art_editor(p: &egui::Painter, r: Rect, t: f32) {
 
     let panel = Rect::from_min_max(Pos2::new(tl.right() + 28.0, r.top() + 34.0), Pos2::new(r.right() - 4.0, r.bottom() - 26.0));
     p.rect_filled(panel, CornerRadius::same(12), BG0());
-    p.text(panel.left_top() + Vec2::new(16.0, 14.0), egui::Align2::LEFT_TOP, "EXPORT SIZE", font_bold(11.0), DIM());
+    let tab = Vec2::new((panel.width() - 40.0) / 2.0, 26.0);
+    for (i, name) in ["Edit", "Export"].into_iter().enumerate() {
+        let on = i == 1;
+        let r = Rect::from_min_size(panel.left_top() + Vec2::new(16.0 + i as f32 * (tab.x + 8.0), 14.0), tab);
+        p.rect_filled(r, CornerRadius::same(7), if on { WHITE() } else { BG2() });
+        p.text(r.center(), egui::Align2::CENTER_CENTER, name, font_bold(12.0), if on { BG0() } else { DIM() });
+    }
     let shrink = ease_in_out(span(ph, 1.2, 1.4)) * (1.0 - ease_in_out(span(ph, 5.2, 0.7)));
     let mb = 48.2 + (9.6 - 48.2) * shrink;
     p.text(
-        panel.left_top() + Vec2::new(16.0, 34.0),
+        panel.left_top() + Vec2::new(16.0, 54.0),
         egui::Align2::LEFT_TOP,
         format!("{mb:.1} MB"),
         font_bold(30.0),
         mix(WHITE(), GREEN(), span(shrink, 0.85, 0.15)),
     );
-    let bar = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 82.0), Vec2::new(panel.width() - 32.0, 8.0));
+    let bar = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 102.0), Vec2::new(panel.width() - 32.0, 8.0));
     p.rect_filled(bar, CornerRadius::same(4), BG2());
     p.rect_filled(
         Rect::from_min_size(bar.min, Vec2::new(bar.width() * (mb / 50.0).min(1.0), 8.0)),
@@ -615,7 +674,7 @@ fn art_editor(p: &egui::Painter, r: Rect, t: f32) {
     let ok = span(shrink, 0.9, 0.1);
     if ok > 0.0 {
         let g = p.layout_no_wrap("Fits Discord · 10 MB".into(), font_semi(12.0), BG0());
-        let pill = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 104.0), g.size() + Vec2::new(16.0, 8.0));
+        let pill = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 124.0), g.size() + Vec2::new(16.0, 8.0));
         p.rect_filled(pill, CornerRadius::same(255), GREEN().gamma_multiply(ok));
         p.galley(pill.min + Vec2::new(8.0, 4.0), g, BG0());
     }
@@ -780,7 +839,10 @@ fn art_ready(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     twinkles(p, c, 112.0, t, 8, t - 0.3);
     let items = [
         (f.running, if f.running { "Replay buffer is running".to_string() } else { "Replay buffer is off – start it below".to_string() }),
-        (true, format!("Save a clip with {}", f.hotkey)),
+        (
+            f.hotkey.is_some(),
+            f.hotkey.as_ref().map_or_else(|| "Pick a save key in Settings › Hotkeys".into(), |key| format!("Save a clip with {key}")),
+        ),
         (true, format!("Clips go to {}", f.folder)),
     ];
     let x = r.left() + r.width() * 0.46;
@@ -790,5 +852,183 @@ fn art_ready(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
         check(p, Pos2::new(x + 11.0 - 20.0 * (1.0 - a), y), *ok, a);
         let line = fit(p, text, &font_semi(15.0), r.right() - x - 40.0);
         p.text(Pos2::new(x + 34.0 - 20.0 * (1.0 - a), y), egui::Align2::LEFT_CENTER, line, font_semi(15.0), WHITE().gamma_multiply(a));
+    }
+}
+
+fn art_auto(p: &egui::Painter, r: Rect, t: f32) {
+    let ph = t % 7.0;
+    let fade = 1.0 - span(ph, 6.5, 0.4);
+    let line = Rect::from_min_max(Pos2::new(r.left() + 30.0, r.bottom() - 74.0), Pos2::new(r.right() - 30.0, r.bottom() - 60.0));
+    let along = span(ph, 0.4, 5.4);
+    let head = line.left() + line.width() * along;
+    p.rect_filled(line, CornerRadius::same(7), BG0());
+    p.rect_filled(line.with_max_x(head.max(line.left() + 14.0)), CornerRadius::same(7), PINK().gamma_multiply(0.55 * fade));
+    p.circle_filled(Pos2::new(head, line.center().y), 10.0, WHITE().gamma_multiply(fade));
+    p.circle_filled(Pos2::new(head, line.center().y), 6.0, RED().gamma_multiply(fade * (0.6 + 0.4 * (t * 5.0).sin())));
+    let below = line.left_bottom() + Vec2::new(2.0, 14.0);
+    p.text(below, egui::Align2::LEFT_TOP, "the whole match, as one long recording", font(12.0), FAINT());
+    let size = Vec2::new(150.0, 112.0);
+    for (i, (at, label, col)) in [(0.2, "Ace", BLUE()), (0.52, "Goal", PINK()), (0.84, "Win", GREEN())].into_iter().enumerate() {
+        let since = ph - 0.4 - at * 5.4;
+        let x = line.left() + line.width() * at;
+        let near = span(since, 0.0, 0.25) * fade;
+        p.circle_filled(Pos2::new(x, line.center().y), 5.0, mix(LINE(), col, near));
+        if since <= 0.0 {
+            continue;
+        }
+        let ring = span(since, 0.0, 0.7);
+        p.circle_stroke(Pos2::new(x, line.center().y), 8.0 + 34.0 * ease_out(ring), Stroke::new(2.5 * (1.0 - ring), col));
+        let rise = ease_back(span(since, 0.1, 0.55));
+        let center = Pos2::new(x, line.top() - 34.0 - (size.y / 2.0 + 14.0) * rise);
+        let card = Rect::from_center_size(center, size * (0.3 + 0.7 * rise));
+        p.line_segment([Pos2::new(x, line.top() - 6.0), card.center_bottom()], Stroke::new(1.5, col.gamma_multiply(0.5 * fade)));
+        mini_card(p, card, 6 + 5 * i as i32, fade, (1.0 - span(since, 0.8, 0.6)) * fade);
+        let words = p.layout_no_wrap(label.to_string(), font_bold(13.0), BG0());
+        let pill = Rect::from_center_size(card.center_top(), words.size() + Vec2::new(20.0, 8.0));
+        p.rect_filled(pill, CornerRadius::same(255), col.gamma_multiply(rise.clamp(0.0, 1.0) * fade));
+        p.galley(pill.center() - words.size() / 2.0, words, BG0());
+    }
+}
+
+fn art_effects(p: &egui::Painter, r: Rect, t: f32) {
+    let ph = t % 7.5;
+    let size = Vec2::new((r.height() - 24.0) * 16.0 / 9.0, r.height() - 24.0);
+    let view = Rect::from_center_size(Pos2::new(r.left() + size.x / 2.0 + 10.0, r.center().y), size);
+    let zoom = 1.0 + 0.9 * ease_in_out(span(ph, 1.1, 0.8)) * (1.0 - ease_in_out(span(ph, 6.4, 0.6)));
+    let aim = Vec2::new(0.62, 0.56);
+    let shift = (aim - Vec2::splat(0.5)) * ((zoom - 1.0) / 0.9);
+    let at = |x: f32, y: f32| view.center() + (Vec2::new(x, y) - Vec2::splat(0.5) - shift) * view.size() * zoom;
+    let inside = p.with_clip_rect(view);
+    let ground = at(0.0, 0.66).y;
+    inside.rect_filled(view, CornerRadius::ZERO, mix(BLUE(), BG0(), 0.55));
+    inside.circle_filled(at(0.24, 0.26), 26.0 * zoom, mix(PINK(), WHITE(), 0.35));
+    inside.rect_filled(Rect::from_min_max(Pos2::new(view.left(), ground), view.max), CornerRadius::ZERO, mix(BG3(), BLUE(), 0.18));
+    for (x, h) in [(0.08, 0.2), (0.4, 0.13), (0.88, 0.26)] {
+        inside.rect_filled(Rect::from_min_max(at(x - 0.06, 0.66 - h), at(x + 0.06, 0.66)), CornerRadius::same(4), mix(BG3(), PINK(), 0.2));
+    }
+    let hop = (t * 3.0).sin() * 0.006;
+    inside.rect_filled(Rect::from_min_max(at(0.59, 0.54 + hop), at(0.65, 0.72 + hop)), CornerRadius::same(10), PINK());
+    inside.circle_filled(at(0.62, 0.49 + hop), 13.0 * zoom, WHITE());
+    let tag = Rect::from_center_size(at(0.62, 0.38 + hop), Vec2::new(92.0, 20.0) * zoom);
+    inside.rect_filled(tag, CornerRadius::same(6), Color32::from_black_alpha(170));
+    inside.text(tag.center(), egui::Align2::CENTER_CENTER, "PlayerName", font_semi(12.0 * zoom), WHITE());
+    let hidden = ease_out(span(ph, 3.2, 0.5)) * (1.0 - span(ph, 6.4, 0.3));
+    if hidden > 0.0 {
+        let cell = Vec2::new(tag.width() / 9.0, tag.height() / 2.0);
+        for k in 0..18 {
+            let (col, row) = ((k % 9) as f32, (k / 9) as f32);
+            let shade = 0.25 + 0.5 * ((k * 37 % 11) as f32 / 11.0);
+            let block = Rect::from_min_size(tag.min + Vec2::new(col * cell.x, row * cell.y), cell + Vec2::splat(0.6));
+            inside.rect_filled(block, CornerRadius::ZERO, mix(BG2(), WHITE(), shade).gamma_multiply(hidden));
+        }
+    }
+    let aiming = span(ph, 0.2, 0.4) * (1.0 - span(ph, 1.2, 0.5));
+    if aiming > 0.0 {
+        let grow = Vec2::new(0.27, 0.27) * (1.6 - 0.6 * ease_out(span(ph, 0.2, 0.7)));
+        let frame = Rect::from_min_max(at(aim.x - grow.x, aim.y - grow.y), at(aim.x + grow.x, aim.y + grow.y));
+        theme::stroke_rect(&inside, frame, 4, Stroke::new(2.5, BLUE().gamma_multiply(aiming)));
+    }
+    theme::stroke_rect(p, view, 0, Stroke::new(1.5, LINE()));
+
+    let step = if ph < 3.0 {
+        0
+    } else if ph < 5.0 {
+        1
+    } else if ph < 6.3 {
+        2
+    } else {
+        3
+    };
+    let left = view.right() + 26.0;
+    let rows = [("Zoom", "on the big moment"), ("Blur", "names and chat"), ("Images", "a logo or sticker"), ("Undo", "step by step")];
+    let height = (r.height() - 24.0 - 30.0) / 4.0;
+    for (i, (name, about)) in rows.into_iter().enumerate() {
+        let come = ease_out(span(t, 0.1 + i as f32 * 0.1, 0.5));
+        let top = Pos2::new(left + 24.0 * (1.0 - come), view.top() + i as f32 * (height + 10.0));
+        let row = Rect::from_min_max(top, Pos2::new(r.right() - 4.0, top.y + height));
+        let on = i == step;
+        p.rect_filled(row, CornerRadius::same(10), if on { BG3() } else { BG0() }.gamma_multiply(come));
+        if on {
+            theme::stroke_rect(p, row, 10, Stroke::new(1.5, BLUE().gamma_multiply(come)));
+        }
+        let color = if on { WHITE() } else { DIM() }.gamma_multiply(come);
+        p.text(row.left_center() + Vec2::new(14.0, -8.0), egui::Align2::LEFT_CENTER, name, font_bold(14.0), color);
+        p.text(row.left_center() + Vec2::new(14.0, 10.0), egui::Align2::LEFT_CENTER, about, font(11.5), FAINT().gamma_multiply(come));
+    }
+    let logo = ease_back(span(ph, 5.1, 0.4)) * (1.0 - span(ph, 6.4, 0.3));
+    if logo > 0.0 {
+        let c = view.right_top() + Vec2::new(-34.0, 34.0);
+        p.circle_filled(c, 20.0 * logo, WHITE());
+        themes::draw(p, theme_deco(), c, 11.0 * logo, 0.0, PINK(), WHITE());
+    }
+}
+
+fn art_together(p: &egui::Painter, r: Rect, t: f32) {
+    let ph = t % 4.6;
+    let fade = 1.0 - span(ph, 4.2, 0.35);
+    let size = Vec2::new((r.width() - 80.0) / 3.0, 150.0);
+    let places: Vec<Rect> =
+        (0..3).map(|i| Rect::from_min_size(Pos2::new(r.left() + 12.0 + i as f32 * (size.x + 28.0), r.center().y - 86.0), size)).collect();
+    let press = (span(ph, 0.5, 0.12) - span(ph, 0.9, 0.2)).max(0.0);
+    for (i, (screen, name)) in places.iter().zip(["You", "A friend", "Another friend"]).enumerate() {
+        let come = ease_out(span(t, i as f32 * 0.12, 0.5));
+        let glow = if i == 0 { press } else { 0.0 };
+        p.rect_filled(*screen, CornerRadius::same(12), BG0().gamma_multiply(come));
+        frame_tile(p, screen.shrink(8.0), i as i32 * 4 + 2, come);
+        theme::stroke_rect(p, *screen, 12, Stroke::new(1.5 + 1.5 * glow, mix(LINE(), BLUE(), glow)));
+        p.text(screen.center_bottom() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_TOP, name, font_semi(13.0), TEXT().gamma_multiply(come));
+        let saved = ease_back(span(ph, 0.9 + if i == 0 { 0.0 } else { 0.7 + i as f32 * 0.15 }, 0.45)) * fade;
+        if saved > 0.0 {
+            let words = p.layout_no_wrap("Clip saved".into(), font_bold(12.0), BG0());
+            let pill = Rect::from_center_size(screen.center(), (words.size() + Vec2::new(22.0, 12.0)) * saved);
+            p.rect_filled(pill, CornerRadius::same(255), GREEN().gamma_multiply(saved.min(1.0)));
+            if saved > 0.8 {
+                p.galley(pill.center() - words.size() / 2.0, words, BG0());
+            }
+        }
+    }
+    for to in &places[1..] {
+        let go = ease_in_out(span(ph, 0.9, 0.7));
+        if go > 0.0 && go < 1.0 {
+            let (from, to) = (places[0].center_top(), to.center_top());
+            let pos = from + (to - from) * go + Vec2::new(0.0, -30.0 * (go * PI).sin());
+            p.circle_filled(pos, 7.0, BLUE());
+            p.circle_filled(pos, 13.0, BLUE().gamma_multiply(0.25));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(hotkey: Option<&str>) -> Facts {
+        Facts { profile: egui::TextureId::default(), secs: 60, hotkey: hotkey.map(Into::into), running: false, folder: "Clips".into() }
+    }
+
+    #[test]
+    fn the_tour_only_points_to_settings_that_exist() {
+        let mut seen = 0;
+        for page in PAGES {
+            let (title, body) = copy(page, &facts(Some("Alt+F10")));
+            assert!(!title.is_empty() && body.chars().count() < 330, "{page:?} has to fit its card");
+            for rest in body.split("Settings › ").skip(1) {
+                assert!(settings::page_names().any(|name| rest.starts_with(name)), "{page:?}: {rest}");
+                seen += 1;
+            }
+        }
+        assert!(seen >= 6);
+    }
+
+    #[test]
+    fn clip_together_waits_for_accounts() {
+        assert!(!pages(false).contains(&Page::Together) && pages(true).contains(&Page::Together));
+        assert_eq!((pages(false)[0], *pages(false).last().unwrap()), (Page::Hello, Page::Ready));
+    }
+
+    #[test]
+    fn no_key_is_promised_when_none_is_set() {
+        assert_eq!(copy(Page::Hotkey, &facts(None)).0, "Save the moment with one key");
+        assert_eq!(copy(Page::Hotkey, &facts(Some("F9"))).0, "Save the moment with F9");
     }
 }

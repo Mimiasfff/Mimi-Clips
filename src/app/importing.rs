@@ -1,4 +1,3 @@
-//! Settings › Import, and the library banner that points to it.
 use super::*;
 use crate::config::ImportMode;
 use crate::importer::{self, Found, Item, Job, Source};
@@ -6,7 +5,6 @@ use crate::library::ClipMeta;
 use std::collections::HashSet;
 use std::sync::mpsc::Receiver;
 
-/// One source as the page shows it.
 struct Summary {
     key: String,
     name: String,
@@ -24,15 +22,11 @@ pub(super) struct ImportState {
     summary: Vec<Summary>,
     scanned: bool,
     scanning: Option<Receiver<Vec<Found>>>,
-    /// Folders the user added this session.
     extra: Vec<Source>,
-    /// Sources the user unticked.
     off: HashSet<String>,
     job: Option<Job>,
-    /// Clips brought in, waiting to be added to the library.
     pending: Vec<(PathBuf, ClipMeta)>,
     flushed: Option<Instant>,
-    /// The library banner was closed for this session.
     hidden: bool,
     message: Option<(String, bool)>,
 }
@@ -45,7 +39,7 @@ fn folder_for(source: &str) -> String {
     format!("From {source}")
 }
 
-fn and_list(names: &[String]) -> String {
+pub(super) fn and_list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -54,7 +48,6 @@ fn and_list(names: &[String]) -> String {
 }
 
 impl App {
-    /// Looks for clips from other apps, in the background.
     pub(super) fn scan_imports(&mut self, ctx: &egui::Context) {
         if self.imports.scanning.is_some() || self.imports.job.is_some() {
             return;
@@ -63,7 +56,6 @@ impl App {
         let (clips, by_game) = (self.cfg.clips_dir.clone(), self.cfg.organize_by_game);
         let mut sources = importer::known_sources();
         sources.extend(self.imports.extra.iter().cloned());
-        // Games keep the names the library already uses.
         let mut known: Vec<String> = self.lib.games(false).into_iter().map(|(g, _)| g).collect();
         known.extend(self.cfg.custom_games.iter().map(|g| g.name.clone()));
         let ctx = ctx.clone();
@@ -103,7 +95,7 @@ impl App {
         }
         let Some(job) = &mut self.imports.job else { return };
         for (dest, item, source) in job.poll() {
-            let mut meta = ClipMeta { game: item.game.clone(), imported: Some(source.clone()), ..Default::default() };
+            let mut meta = ClipMeta { game: item.game, imported: Some(source.clone()), ..Default::default() };
             if self.cfg.import.tag_folder {
                 meta.folders.push(folder_for(&source));
             }
@@ -173,7 +165,6 @@ impl App {
         self.imports.job = Some(Job::start(items, self.cfg.import.mode, ctx.clone()));
     }
 
-    /// Library: clips from other apps were found.
     pub(super) fn import_banner(&mut self, ui: &mut egui::Ui) {
         if !self.cfg.import.suggest || self.imports.hidden || self.imports.job.is_some() {
             return;
@@ -184,16 +175,15 @@ impl App {
             return;
         }
         let names: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
-        let text = format!("Found {n} clip{} from {}. Bring them into MimiClip?", if n == 1 { "" } else { "s" }, and_list(&names));
+        let text = format!("Bring {n} clip{} into MimiClip? Found in {}.", if n == 1 { "" } else { "s" }, and_list(&names));
         egui::Frame::new()
-            .fill(BLUE().gamma_multiply(0.12))
-            .stroke(Stroke::new(1.0, BLUE().gamma_multiply(0.5)))
+            .fill(BG1())
+            .stroke(Stroke::new(1.0, LINE()))
             .corner_radius(CornerRadius::same(R_MD))
-            .inner_margin(egui::Margin::symmetric(14, 10))
+            .inner_margin(egui::Margin::symmetric(14, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(text).font(font_semi(13.0)).color(BLUE()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::ghost_button(ui, "Don't ask again").clicked() {
                             self.cfg.import.suggest = false;
@@ -207,6 +197,9 @@ impl App {
                             self.view = View::Settings;
                             self.settings_page = SettingsPage::Import;
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(text).font(font_semi(13.0))).truncate());
+                        });
                     });
                 });
             });
@@ -220,12 +213,10 @@ impl App {
         }
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Clips from other apps");
-            ui.label(
-                RichText::new(
+            theme::card_title(ui, "Clips from other apps");
+            settings::hint(
+                ui,
                     "Bring your clips over from Medal, SteelSeries Moments, Discord, NVIDIA, AMD, the Xbox Game Bar, OBS or Outplayed, or from any folder. They're sorted by game and keep their dates.",
-                )
-                .color(DIM()),
             );
             ui.add_space(10.0);
             if let Some(job) = &mut self.imports.job {
@@ -303,8 +294,8 @@ impl App {
             ui.add_space(10.0);
             ui.radio_value(&mut self.cfg.import.mode, ImportMode::Copy, "Copy them, so the other app keeps its clips");
             ui.radio_value(&mut self.cfg.import.mode, ImportMode::Move, "Move them, which frees the space but takes them out of the other app");
-            ui.checkbox(&mut self.cfg.import.tag_folder, "Put them in a folder named after the app, like “From Medal”");
-            ui.checkbox(&mut self.cfg.import.keep_from_cleanup, "Keep imported clips safe from auto-cleanup");
+            theme::switch(ui, &mut self.cfg.import.tag_folder, "Put them in a folder named after the app, like “From Medal”");
+            theme::switch(ui, &mut self.cfg.import.keep_from_cleanup, "Keep imported clips safe from auto-cleanup");
             ui.add_space(8.0);
             let picked: Vec<&Summary> = self.imports.summary.iter().filter(|s| s.new > 0 && !self.imports.off.contains(&s.key)).collect();
             let (n, bytes) = (picked.iter().map(|s| s.new).sum::<usize>(), picked.iter().map(|s| s.new_bytes).sum::<u64>());
@@ -320,8 +311,8 @@ impl App {
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Suggestions");
-            ui.checkbox(&mut self.cfg.import.suggest, "Tell me in the library when clips from other apps are found");
+            theme::card_title(ui, "Suggestions");
+            theme::switch(ui, &mut self.cfg.import.suggest, "Tell me in the library when clips from other apps are found");
         });
     }
 }

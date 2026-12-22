@@ -1,26 +1,17 @@
-//! Pictures placed on top of a clip, such as a logo or a watermark, and the named presets that
-//! remember them. Positions and sizes are fractions of the exported frame, so the same preset
-//! fits any resolution and the vertical 9:16 crop.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Largest side kept when an image is imported. Bigger pictures are scaled down.
 const MAX_SIDE: u32 = 2048;
 pub const MIN_SIZE: f32 = 0.03;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageOverlay {
-    /// What the editor calls it: the preset's name, or the picture's file name.
     pub label: String,
-    /// MimiClip's own PNG copy, in the data folder's `overlays` folder.
     pub image: PathBuf,
-    /// Width ÷ height of the picture.
     pub aspect: f32,
-    /// Centre of the picture, as a fraction of the frame's width and height.
     pub x: f32,
     pub y: f32,
-    /// Width of the picture, as a fraction of the frame's width.
     pub size: f32,
     pub opacity: f32,
 }
@@ -31,18 +22,14 @@ impl Default for ImageOverlay {
     }
 }
 
-/// A saved picture with its placement, under a name the user picks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayPreset {
     pub name: String,
     pub overlay: ImageOverlay,
-    /// Put it on every clip opened in the editor.
     pub auto_add: bool,
 }
 
-/// Where a picture lands in a frame of `w`×`h` pixels: left, top, width and height, with
-/// even sizes for the encoders. The picture may hang partly over the edge.
 pub fn placement(o: &ImageOverlay, w: f32, h: f32) -> (f32, f32, f32, f32) {
     let ow = (o.size.clamp(MIN_SIZE, 1.0) * w).max(2.0);
     let oh = (ow / o.aspect.max(0.01)).max(2.0);
@@ -53,8 +40,6 @@ pub fn folder() -> PathBuf {
     crate::config::data_dir().join("overlays")
 }
 
-/// Copies a picture into MimiClip's data folder as a PNG, so presets keep working after the
-/// original is moved or deleted. The same picture imported twice is stored once.
 pub fn import(source: &Path) -> Result<ImageOverlay, String> {
     import_into(source, &folder())
 }
@@ -86,7 +71,6 @@ fn import_into(source: &Path, dir: &Path) -> Result<ImageOverlay, String> {
     Ok(ImageOverlay { label, image, aspect: w as f32 / h as f32, ..Default::default() })
 }
 
-/// Deletes a stored picture once nothing refers to it any more.
 pub fn forget(image: &Path, still_used: &[&Path]) {
     if still_used.contains(&image) || image.parent() != Some(folder().as_path()) {
         return;
@@ -94,7 +78,6 @@ pub fn forget(image: &Path, still_used: &[&Path]) {
     let _ = std::fs::remove_file(image);
 }
 
-/// A name that isn't taken yet: "Logo", "Logo 2", "Logo 3" …
 pub fn free_name(wanted: &str, presets: &[OverlayPreset], skip: Option<usize>) -> String {
     let base = wanted.trim();
     let base = if base.is_empty() { "Picture" } else { base };

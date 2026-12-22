@@ -1,15 +1,30 @@
-use crate::config::{self, Backend, Config, GsrEncoder, TrackKind};
+use crate::config::{self, Backend, Config, GsrEncoder, HdrMode, TrackKind};
 use crate::encoders::{self, Encoder, GsrInfo, RateControl};
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+pub struct Recorded {
+    pub path: PathBuf,
+    pub started: Option<f64>,
+    pub seconds: f64,
+    pub tracks: Vec<TrackKind>,
+    pub more: bool,
+}
+
+fn seconds_of(path: &std::path::Path) -> f64 {
+    crate::media::probe(path).map_or(0.0, |p| p.duration)
+}
+
 pub enum RecEvent {
+    Recorded(Recorded),
+    SessionError(String),
     Saved(PathBuf),
     Error(String),
 }
@@ -19,6 +34,12 @@ pub enum RecState {
     Idle,
     Running { since: Instant },
     Failed(String),
+}
+
+struct Session {
+    part: Instant,
+    split: u32,
+    segments: Option<(Arc<AtomicBool>, PathBuf)>,
 }
 
 pub struct Recorder {
@@ -36,6 +57,9 @@ pub struct Recorder {
     pub tracks: Vec<TrackKind>,
     ctx: eframe::egui::Context,
     reaper: Option<thread::JoinHandle<()>>,
+    session: Option<Session>,
+    session_worker: Option<thread::JoinHandle<()>>,
+    cannot_record: Arc<AtomicBool>,
 }
 
 impl Recorder {
@@ -56,6 +80,9 @@ impl Recorder {
             replay_seconds: 60,
             tracks: vec![],
             reaper: None,
+            session: None,
+            session_worker: None,
+            cannot_record: Arc::default(),
         }
     }
 
@@ -101,7 +128,122 @@ impl Recorder {
         }
     }
 
+    fn sessions_dir(&self) -> PathBuf {
+        self.staging.join("sessions")
+    }
+
+    pub fn keep(&mut self, _seconds: u32) -> bool {
+        false
+    }
+
+    pub fn recording(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn recorded_bytes(&self) -> u64 {
+        let Some(s) = &self.session else { return 0 };
+        let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+        match &s.segments {
+            Some((_, dir)) => std::fs::read_dir(dir).map_or(0, |d| d.flatten().map(|e| size(&e.path())).sum()),
+            None => list_media(&self.sessions_dir()).iter().map(|p| size(p)).max().unwrap_or(0),
+        }
+    }
+
+    pub fn record(&mut self, _include: u32, split: u32) -> bool {
+        if self.child.is_none() || self.session.is_some() {
+            return false;
+        }
+        let now = Instant::now();
+        let mut session = Session { part: now, split, segments: None };
+        match self.backend {
+            Backend::Gsr => {
+                let (tx, ctx, failed) = (self.tx.clone(), self.ctx.clone(), self.cannot_record.clone());
+                self.wait_for_session();
+                self.session_worker = Some(thread::spawn(move || {
+                    if let Err(e) = gsr_command("start-replay-recording", serde_json::json!({})) {
+                        failed.store(true, Ordering::Relaxed);
+                        let _ = tx.send(RecEvent::SessionError(format!("Couldn't start recording: {e}")));
+                        ctx.request_repaint();
+                    }
+                }));
+            }
+            Backend::Ffmpeg => {
+                let dir = self.sessions_dir().join(format!("pieces-{}", crate::webcam::now() as u64));
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    let _ = self.tx.send(RecEvent::SessionError(format!("Couldn't start recording: {e}")));
+                    return false;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                self.collect_segments(dir.clone(), stop.clone());
+                session.segments = Some((stop, dir));
+            }
+        }
+        self.session = Some(session);
+        true
+    }
+
+    fn collect_segments(&mut self, dir: PathBuf, stop: Arc<AtomicBool>) {
+        let (ring, tx, ctx, tracks) = (self.ring_dir.clone(), self.tx.clone(), self.ctx.clone(), self.tracks.clone());
+        let started = crate::webcam::now();
+        self.wait_for_session();
+        self.session_worker = Some(thread::spawn(move || {
+            let mut tape = SegmentTape { ring, dir, last: SystemTime::now(), count: 0 };
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(400));
+                tape.copy_finished();
+            }
+            let _ = tx.send(match tape.join() {
+                Ok(path) => RecEvent::Recorded(Recorded { seconds: seconds_of(&path), path, started: Some(started), tracks, more: false }),
+                Err(e) => RecEvent::SessionError(e),
+            });
+            ctx.request_repaint();
+        }));
+    }
+
+    pub fn finish_recording(&mut self) {
+        self.end_part(false);
+    }
+
+    fn end_part(&mut self, more: bool) {
+        let Some(session) = self.session.take() else { return };
+        if let Some((stop, _)) = session.segments {
+            stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let (tx, ctx, tracks) = (self.tx.clone(), self.ctx.clone(), self.tracks.clone());
+        let length = session.part.elapsed().as_secs_f64();
+        let before = self.session_worker.take();
+        self.session_worker = Some(thread::spawn(move || {
+            if let Some(h) = before {
+                let _ = h.join();
+            }
+            let started = Some(crate::webcam::now() - length);
+            let result = gsr_command("stop-replay-recording", serde_json::json!({}));
+            if more && let Err(e) = gsr_command("start-replay-recording", serde_json::json!({})) {
+                let _ = tx.send(RecEvent::SessionError(format!("Couldn't go on recording: {e}")));
+            }
+            let _ = tx.send(match result {
+                Ok(path) => RecEvent::Recorded(Recorded { seconds: seconds_of(&path), path, started, tracks, more }),
+                Err(e) => RecEvent::SessionError(format!("Couldn't finish the recording: {e}")),
+            });
+            ctx.request_repaint();
+        }));
+        if more {
+            self.session = Some(Session { part: Instant::now(), segments: None, ..session });
+        }
+    }
+
+    fn wait_for_session(&mut self) {
+        if let Some(h) = self.session_worker.take() {
+            let _ = h.join();
+        }
+    }
+
     pub fn stop(&mut self) {
+        if self.child.is_some() || self.session.is_some() {
+            self.end_part(false);
+            self.wait_for_session();
+        }
         let child = self.child.take();
         let ring = (self.backend == Backend::Ffmpeg && !self.ring_dir.as_os_str().is_empty()).then(|| self.ring_dir.clone());
         if child.is_some() || ring.is_some() {
@@ -170,12 +312,20 @@ impl Recorder {
     }
 
     pub fn poll(&mut self) {
+        if self.cannot_record.swap(false, Ordering::Relaxed) {
+            self.session = None;
+        }
+        let full = |s: &Session| s.segments.is_none() && s.split > 0 && s.part.elapsed() >= Duration::from_secs(u64::from(s.split) * 60);
+        if self.session.as_ref().is_some_and(full) {
+            self.end_part(true);
+        }
         if let Some(c) = &mut self.child
             && let Ok(Some(status)) = c.try_wait()
         {
             let tail: Vec<String> = self.log.lock().unwrap().iter().rev().take(6).rev().cloned().collect();
             let msg = if tail.is_empty() { format!("Recorder exited ({status})") } else { tail.join("\n") };
             self.child = None;
+            self.session = None;
             self.state = RecState::Failed(msg);
         }
         if let Some((since, asked)) = self.pending_save {
@@ -225,9 +375,6 @@ impl Recorder {
         cmd.args(["-ac", "aac"]);
         cmd.args(["-cursor", if cfg.show_cursor { "yes" } else { "no" }]);
         cmd.args(["-encoder", if cfg.gsr_encoder == GsrEncoder::Cpu { "cpu" } else { "gpu" }]);
-        // Like the Windows recorder's startup fallback: if the GPU encoder
-        // won't start (driver trouble, unsupported codec), record on the CPU
-        // instead of failing.
         if cfg.gsr_encoder != GsrEncoder::Cpu {
             cmd.args(["-fallback-cpu-encoding", "yes"]);
         }
@@ -242,6 +389,9 @@ impl Recorder {
             cmd.args(["-a", &a]);
         }
         cmd.args(["-o", &self.staging.display().to_string()]);
+        let sessions = self.sessions_dir();
+        let _ = std::fs::create_dir_all(&sessions);
+        cmd.args(["-ro", &sessions.display().to_string()]);
         let _ = std::fs::remove_file(gsr_socket());
         cmd.args(["-ipc", &gsr_socket().display().to_string()]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -260,7 +410,7 @@ impl Recorder {
         thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let p = PathBuf::from(line.trim());
-                if p.is_absolute() && p.extension().is_some() {
+                if p.is_absolute() && p.extension().is_some() && !p.starts_with(&sessions) {
                     let _ = tx.send(RecEvent::Saved(p));
                     ctx.request_repaint();
                 }
@@ -366,15 +516,19 @@ fn gsr_socket() -> PathBuf {
 }
 
 fn gsr_save_seconds(secs: u32) -> Result<PathBuf, String> {
+    gsr_command("save-replay", serde_json::json!({ "seconds": secs }))
+}
+
+fn gsr_command(name: &str, data: serde_json::Value) -> Result<PathBuf, String> {
     use std::io::Write;
     let mut s = std::os::unix::net::UnixStream::connect(gsr_socket()).map_err(|e| format!("recorder not reachable ({e})"))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
-    writeln!(s, "{}", serde_json::json!({"id": 1, "name": "save-replay", "data": {"seconds": secs}})).map_err(|e| e.to_string())?;
+    writeln!(s, "{}", serde_json::json!({"id": 1, "name": name, "data": data})).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&line).map_err(|_| format!("unexpected reply: {}", line.trim()))?;
     match (v["result"].as_str(), v["data"].as_str()) {
-        (Some("ok"), Some(p)) => Ok(PathBuf::from(p)),
+        (Some("ok"), p) => Ok(PathBuf::from(p.unwrap_or_default())),
         (_, Some(e)) => Err(e.to_string()),
         _ => Err(format!("unexpected reply: {}", line.trim())),
     }
@@ -404,7 +558,14 @@ pub struct Tuning {
 pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
     let vulkan = cfg.gsr_encoder == GsrEncoder::Vulkan;
     let name = |c: &str| if vulkan { format!("{c}_vulkan") } else { c.to_string() };
-    let codec = [cfg.codec.gsr_name(), "hevc", "h264"].into_iter().map(name).find(|c| gsr.supports(c)).unwrap_or_else(|| name("h264"));
+    let hdr = cfg.hdr.mode == HdrMode::Keep && wayland && cfg.gsr_capture != "portal" && cfg.codec != crate::encoders::Codec::H264;
+    let codec = hdr
+        .then(|| format!("{}_hdr", cfg.codec.gsr_name()))
+        .into_iter()
+        .chain([cfg.codec.gsr_name(), "hevc", "h264"].map(String::from))
+        .map(|c| name(&c))
+        .find(|c| gsr.supports(c))
+        .unwrap_or_else(|| name("h264"));
 
     let mut args: Vec<String> = Vec::new();
     let mut push = |k: &str, v: &str| args.extend([k.to_string(), v.to_string()]);
@@ -434,7 +595,6 @@ pub fn gsr_tuning(cfg: &Config, gsr: &GsrInfo, wayland: bool) -> Tuning {
 
 pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     let enabled: Vec<_> = cfg.audio_tracks.iter().filter(|t| t.enabled).collect();
-    // Chat and Music keep their apps out of Game, unless they record a device.
     let claimed: Vec<String> = enabled
         .iter()
         .filter(|t| matches!(t.kind, TrackKind::Chat | TrackKind::Music) && t.records_apps())
@@ -468,7 +628,6 @@ pub fn gsr_audio(cfg: &Config) -> Vec<(TrackKind, String)> {
     }
 }
 
-/// A device as gpu-screen-recorder's `-a` takes it.
 fn device_source(device: &str) -> String {
     match device {
         "" | "default_input" => "default_input".into(),
@@ -477,8 +636,6 @@ fn device_source(device: &str) -> String {
     }
 }
 
-/// What FFmpeg's PulseAudio input records for a track, if it can: Chat and
-/// Music apps need gpu-screen-recorder, devices don't.
 pub fn pulse_source(t: &crate::config::AudioTrack) -> Option<String> {
     let device = t.device.strip_prefix("device:").unwrap_or(&t.device);
     Some(match device {
@@ -513,19 +670,73 @@ pub fn list_media(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).map_or_default(|rd| rd.flatten().map(|e| e.path()).filter(|p| crate::library::is_video(p)).collect())
 }
 
-fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String> {
+struct SegmentTape {
+    ring: PathBuf,
+    dir: PathBuf,
+    last: SystemTime,
+    count: u32,
+}
+
+fn ring_segments(ring: &Path) -> Vec<(SystemTime, PathBuf)> {
     let mut segs: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(ring)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            if !p.extension().is_some_and(|x| x == "ts") {
-                return None;
-            }
-            Some((e.metadata().ok()?.modified().ok()?, p))
+        .map(|d| {
+            d.flatten()
+                .map(|e| (e.path(), e))
+                .filter(|(p, _)| p.extension().is_some_and(|x| x == "ts"))
+                .filter_map(|(p, e)| Some((e.metadata().ok()?.modified().ok()?, p)))
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
     segs.sort();
+    segs
+}
+
+impl SegmentTape {
+    fn copy_finished(&mut self) {
+        let mut segs = ring_segments(&self.ring);
+        segs.pop();
+        self.copy(segs);
+    }
+
+    fn copy(&mut self, segs: Vec<(SystemTime, PathBuf)>) {
+        for (at, p) in segs.into_iter().filter(|(at, _)| *at > self.last).collect::<Vec<_>>() {
+            if std::fs::copy(&p, self.dir.join(format!("{:06}.ts", self.count))).is_ok() {
+                self.count += 1;
+                self.last = at;
+            }
+        }
+    }
+
+    fn join(mut self) -> Result<PathBuf, String> {
+        let segs = ring_segments(&self.ring);
+        self.copy(segs);
+        if self.count == 0 {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            return Err("Nothing was recorded.".into());
+        }
+        let list = self.dir.join("concat.txt");
+        let body: String = (0..self.count).map(|i| format!("file '{i:06}.ts'\n")).collect();
+        std::fs::write(&list, body).map_err(|e| e.to_string())?;
+        let name = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S");
+        let out = self.dir.with_file_name(format!("{}{name}.mp4", crate::config::SESSION_PREFIX));
+        let done = crate::process::command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&list)
+            .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
+            .arg(&out)
+            .status()
+            .is_ok_and(|s| s.success());
+        if done {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            Ok(out)
+        } else {
+            Err("Couldn't join the recording. Its pieces are kept in the .replays folder.".into())
+        }
+    }
+}
+
+fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String> {
+    let segs = ring_segments(ring);
     if segs.is_empty() {
         return Err("The replay buffer is still empty.".into());
     }
@@ -611,6 +822,22 @@ mod tests {
         assert_eq!(t.codec, "hevc");
         assert_eq!(args(&t), "-fm content -bm vbr -tune performance");
         assert_eq!(gsr_tuning(&cfg, &info(Family::Ada, &["h264", "hevc", "av1"]), true).codec, "av1");
+    }
+
+    #[test]
+    fn hdr_is_only_recorded_where_it_works() {
+        use crate::gpu::Family;
+        let mut cfg = Config { gsr_capture: "DP-1".into(), codec: crate::encoders::Codec::Hevc, ..Config::default() };
+        let gsr = info(Family::Rdna4, &["h264", "hevc", "hevc_hdr"]);
+        assert_eq!(gsr_tuning(&cfg, &gsr, true).codec, "hevc");
+        cfg.hdr.mode = HdrMode::Keep;
+        assert_eq!(gsr_tuning(&cfg, &gsr, true).codec, "hevc_hdr");
+        assert_eq!(gsr_tuning(&cfg, &gsr, false).codec, "hevc", "X11 has no HDR");
+        assert_eq!(gsr_tuning(&cfg, &info(Family::Rdna4, &["h264", "hevc"]), true).codec, "hevc");
+        cfg.gsr_capture = "portal".into();
+        assert_eq!(gsr_tuning(&cfg, &gsr, true).codec, "hevc");
+        cfg = Config { codec: crate::encoders::Codec::H264, gsr_capture: "DP-1".into(), ..cfg };
+        assert_eq!(gsr_tuning(&cfg, &gsr, true).codec, "h264");
     }
 
     #[test]

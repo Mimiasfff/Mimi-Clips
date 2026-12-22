@@ -1,5 +1,3 @@
-//! The webcam layer in the app: keeps the camera recording while the replay
-//! buffer runs, cuts it for each saved clip, and its Settings card.
 use super::*;
 use crate::config::{Corner, WebcamLayer};
 use crate::export;
@@ -7,40 +5,37 @@ use crate::webcam::{self, Camera};
 
 type Done = Arc<Mutex<Vec<(PathBuf, Result<WebcamLayer, String>)>>>;
 
-/// When a saved clip happened, to cut the camera to match.
+#[derive(Clone, Copy)]
 pub(super) enum CamTime {
-    /// Its first frame was recorded then (Unix seconds). Only the Windows
-    /// recorder knows this.
     #[cfg_attr(unix, allow(dead_code))]
     Started(f64),
-    /// It was asked for then, and ends about then.
     Asked(f64),
 }
 
 #[derive(Default)]
 pub(super) struct CamState {
     rec: webcam::CamRecorder,
-    /// The camera and size it was started with, to restart on a change.
     started: Option<(String, u32)>,
-    /// Since when the replay buffer has been off.
     off_since: Option<Instant>,
-    /// When to delete the camera's pieces after it stopped, once any clip
-    /// being saved has had time to take its part.
     wipe_at: Option<Instant>,
     done: Done,
-    /// Said once that a clip came without its camera, until one works again.
+    cutting: Vec<(PathBuf, Option<f64>)>,
     warned: bool,
     cameras: Arc<Mutex<Option<Vec<Camera>>>>,
     listing: bool,
 }
 
+impl CamState {
+    pub fn is_cutting(&self, clip: &Path) -> bool {
+        self.cutting.iter().any(|(c, _)| c == clip)
+    }
+}
+
 impl App {
-    /// Starts, stops or restarts the camera to match the replay buffer.
     pub(super) fn sync_cam(&mut self) {
         let w = &self.cfg.webcam;
         let replay = self.rec.is_running();
         self.cam.off_since = if replay { None } else { self.cam.off_since.or(Some(Instant::now())) };
-        // A replay buffer that restarts for a moment keeps the camera on.
         let briefly_off = self.cam.off_since.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         let want = w.enabled && !w.device.is_empty() && (replay || (briefly_off && self.cam.started.is_some()));
         let now = Some((w.device.clone(), w.height));
@@ -49,28 +44,32 @@ impl App {
             self.cam.rec.stop();
             self.cam.started = None;
         } else if want && !running && replay && self.cam.rec.may_start() {
-            self.cam.rec.start(w, self.cfg.replay_seconds);
+            self.cam.rec.start(w, self.replay_secs());
             self.cam.started = now;
+            self.cam.wipe_at = Some(Instant::now() + Duration::from_secs(20));
         } else if !want && (running || self.cam.started.is_some()) {
             self.cam.rec.stop();
             self.cam.started = None;
             self.cam.wipe_at = Some(Instant::now() + Duration::from_secs(20));
         }
         if self.cam.wipe_at.is_some_and(|t| Instant::now() >= t) {
-            self.cam.wipe_at = None;
-            if !self.cam.rec.running() {
+            if self.cam.cutting.is_empty() {
+                self.cam.wipe_at = None;
                 self.cam.rec.wipe();
+            } else {
+                self.cam.wipe_at = Some(Instant::now() + Duration::from_secs(20));
             }
         }
-        // Come back in time to turn the camera off or delete its pieces, even
-        // when nothing else wakes the window.
         if self.cam.started.is_some() && !replay {
             self.ctx.request_repaint_after(Duration::from_millis(500));
         } else if let Some(t) = self.cam.wipe_at {
             self.ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
-        let done = self.cam.done.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
+        let hold = self.cam.cutting.iter().filter_map(|(_, from)| *from).chain(self.session.part_from).reduce(f64::min);
+        self.cam.rec.keep(self.replay_secs(), hold);
+        let done = self.cam.done.lock().map_or_default(|mut d| std::mem::take(&mut *d));
         for (clip, r) in done {
+            self.cam.cutting.retain(|(c, _)| *c != clip);
             match r {
                 Ok(layer) => {
                     log::info("Webcam", "Saved the camera with the clip");
@@ -87,11 +86,15 @@ impl App {
         }
     }
 
-    /// A clip was saved: cut the camera for it in the background.
     pub(super) fn cut_cam_for(&mut self, clip: &Path, at: CamTime) {
         if !self.cfg.webcam.enabled || !self.cam.rec.running() {
             return;
         }
+        let from = match at {
+            CamTime::Started(t) => Some(t),
+            CamTime::Asked(_) => None,
+        };
+        self.cam.cutting.push((clip.to_path_buf(), from));
         let (clip, done, ctx) = (clip.to_path_buf(), self.cam.done.clone(), self.ctx.clone());
         let dir = self.cam.rec.dir().to_path_buf();
         let offset = f64::from(self.cfg.webcam.offset_ms) / 1000.0;
@@ -104,7 +107,6 @@ impl App {
                     CamTime::Asked(t) => t - secs,
                 };
                 let out = webcam::sidecar(&clip);
-                // A later camera moment goes with each frame when the offset is above zero.
                 webcam::cut(&dir, start + offset, secs, &out)?;
                 let aspect = crate::media::probe(&out).filter(|p| p.height > 0).map_or(16.0 / 9.0, |p| p.width as f32 / p.height as f32);
                 Ok(WebcamLayer { aspect, ..layer })
@@ -116,7 +118,6 @@ impl App {
         });
     }
 
-    /// The clip's webcam for exports and shares, if it has one to show.
     pub(super) fn cam_layer(&self, clip: &Clip) -> Option<export::CamLayer> {
         let layer = clip.meta.webcam.clone().filter(|l| l.show)?;
         let file = webcam::sidecar(&clip.path);
@@ -148,9 +149,9 @@ impl App {
         let recording = self.cam.rec.running();
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Webcam layer");
-            ui.checkbox(&mut self.cfg.webcam.enabled, "Record my webcam with my clips");
-            ui.add_enabled_ui(self.cfg.webcam.enabled, |ui| {
+            theme::card_title(ui, "Webcam layer");
+            theme::switch(ui, &mut self.cfg.webcam.enabled, "Record my webcam with my clips");
+            settings::when(ui, self.cfg.webcam.enabled, |ui| {
                 let w = &mut self.cfg.webcam;
                 let mut refresh = false;
                 egui::Grid::new("webcam").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
@@ -201,7 +202,7 @@ impl App {
                     );
                     ui.end_row();
                 });
-                ui.checkbox(&mut w.layer.show, "Show it in exports and shares (each clip can still turn it off)");
+                theme::switch(ui, &mut w.layer.show, "Show it in exports and shares (each clip can still turn it off)");
                 let (text, color) = match (&self.cam.rec.problem, recording) {
                     (_, true) => ("Recording the camera".to_string(), GREEN()),
                     (Some(p), false) => (format!("The camera didn't start: {p}"), RED()),

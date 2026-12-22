@@ -1,4 +1,3 @@
-//! A non-activating, click-through layered window. No hooks into the game.
 use super::*;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -8,7 +7,6 @@ pub(super) fn run(pixels: Pixels, generation: u64) -> Result<(), String> {
     let scale = (m.height as f32 / 1080.).clamp(1., 2.);
     let (w, h) = ((W * scale) as i32, (H * scale) as i32);
     let image = image::RgbaImage::from_raw(pixels.w as u32, pixels.h as u32, pixels.data).ok_or("Invalid popup")?;
-    // The renderer supplies premultiplied BGRA, already in DIB byte order.
     let data = image::imageops::resize(&image, w as u32, h as u32, image::imageops::FilterType::Triangle);
     let dst = POINT { x: m.x + m.width as i32 - w - MARGIN, y: m.y + MARGIN };
     let size = SIZE { cx: w, cy: h };

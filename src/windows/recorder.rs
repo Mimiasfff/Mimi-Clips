@@ -1,11 +1,12 @@
-//! Windows Graphics Capture or GDI feeds FFmpeg. The screen never leaves the
-//! local machine. WASAPI stereo pairs are passed on stdin and MP4 on stdout.
 #[path = "ring.rs"]
 mod ring;
+#[path = "tape.rs"]
+mod tape;
 use crate::diagnostics as diag;
 use crate::{
-    config::{AudioTrack, Config, TrackKind},
+    config::{AudioTrack, Config, HdrMode, TrackKind},
     encoders::{self, Api, Encoder, RateControl},
+    moments::Cause,
 };
 use eframe::egui::Context;
 use std::{
@@ -16,7 +17,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -24,25 +25,39 @@ use std::{
 };
 use windows_sys::Win32::System::JobObjects::*;
 
-// Metadata travels with the request, even if several saves finish out of order.
 pub struct SaveRequest {
     pub game: String,
     pub tracks: Vec<TrackKind>,
     pub seconds: u32,
     pub marks: Vec<f64>,
-    /// When the clip's first frame was recorded, in Unix seconds. The
-    /// recorder fills it in; the webcam is cut to match.
     pub started: Option<f64>,
+    pub cause: Cause,
 }
+enum Order {
+    Save(SaveRequest),
+    Keep(u32),
+    Record { include: u32, split: u32 },
+    Finish,
+}
+
+pub struct Recorded {
+    pub path: PathBuf,
+    pub started: Option<f64>,
+    pub seconds: f64,
+    pub tracks: Vec<TrackKind>,
+    pub more: bool,
+}
+
+fn seconds_of(path: &std::path::Path) -> f64 {
+    crate::media::probe(path).map_or(0.0, |p| p.duration)
+}
+
 pub enum RecEvent {
+    Recorded(Recorded),
+    SessionError(String),
     Saved(PathBuf, SaveRequest),
     Error(String),
-    /// Something the user should know about the recording, such as an app
-    /// whose sound can't be recorded on its own.
-    Notice {
-        title: String,
-        body: String,
-    },
+    Notice { title: String, body: String },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecState {
@@ -74,15 +89,21 @@ impl Log {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Hdr(u32),
+    Gpu,
+    Cpu,
+}
+
 struct Session {
     child: Child,
     _job: OwnedHandle,
     reader: thread::JoinHandle<()>,
-    saves: Sender<SaveRequest>,
+    orders: Sender<Order>,
     path: String,
-    // Keep the original settings across retries. A successful first fragment
-    // disables all retries so a later crash cannot silently discard a buffer.
-    retry: Option<(Config, VecDeque<(Encoder, bool)>)>,
+    retry: Option<(Config, VecDeque<(Encoder, Route)>)>,
+    route: Route,
     received_fragment: Arc<AtomicBool>,
 }
 
@@ -95,9 +116,11 @@ pub struct Recorder {
     ctx: Context,
     log: Log,
     pending: Arc<AtomicUsize>,
+    recording: Arc<AtomicBool>,
+    recorded: Arc<AtomicU64>,
+    started_white: Option<u32>,
 }
 
-// Sample only at replay health checkpoints. Time is in 100 ns units across all cores.
 fn cpu_ticks(child: &OwnedHandle) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::{FILETIME, HANDLE},
@@ -115,7 +138,6 @@ fn cpu_ticks(child: &OwnedHandle) -> Option<u64> {
     Some(ticks(unsafe { GetCurrentProcess() })? + ticks(child.as_raw_handle())?)
 }
 
-// A crash or forced app exit must also terminate the screen recorder.
 pub(crate) fn guard(child: &Child) -> std::io::Result<OwnedHandle> {
     unsafe {
         let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -166,7 +188,6 @@ fn output(cmd: &mut Command, mut graph: String, idx: usize, count: usize, merge:
     if count > 0 {
         cmd.args(["-c:a", "aac", "-b:a", "160k"]);
     }
-    // One-second keyframes keep saves responsive. Export uses the longer GOP.
     let mut codec = enc.codec.clone();
     if let Some(pair) = codec.windows(2).position(|v| v[0] == "-g") {
         codec[pair + 1] = fps.to_string();
@@ -191,16 +212,11 @@ fn output(cmd: &mut Command, mut graph: String, idx: usize, count: usize, merge:
     ]);
 }
 
-// Windows Graphics Capture produces full-range BGRA surfaces. Explicitly
-// convert to video-range HD YUV and replace the RGB metadata inherited
-// from those surfaces, so players decode the range and matrix correctly.
 const AMF_CONVERT: &str = concat!(
     "vpp_amf=format=nv12:color_profile=bt709:in_color_range=full:out_color_range=studio,",
     "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 );
 
-// NVENC accepts Direct3D surfaces, including the packed RGB frames from
-// gfxcapture. QSV needs a mapped surface and an explicit NV12 conversion.
 const NVENC_DIRECT: &str = "setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
 const QSV_CONVERT: &str = concat!(
     "hwmap=derive_device=qsv,format=qsv,",
@@ -217,9 +233,7 @@ fn gpu_filter(api: Api) -> Option<&'static str> {
     }
 }
 
-// Never require AV1, HEVC B-frames or lookahead. Each candidate must have
-// passed a real encode for this specific codec. Preserve explicit choices.
-fn candidates(cfg: &Config, list: &[Encoder]) -> VecDeque<(Encoder, bool)> {
+fn candidates(cfg: &Config, list: &[Encoder], white: Option<u32>) -> VecDeque<(Encoder, Route)> {
     let mut encoders: Vec<_> = list.iter().filter(|e| e.codec == cfg.codec).collect();
     if let Some(chosen) = encoders.iter().find(|e| e.key() == cfg.ffmpeg_encoder).copied() {
         encoders = vec![chosen];
@@ -228,10 +242,13 @@ fn candidates(cfg: &Config, list: &[Encoder]) -> VecDeque<(Encoder, bool)> {
     }
     let mut queue = VecDeque::new();
     for e in encoders {
-        if !cfg.compatibility_capture && gpu_filter(e.api).is_some() {
-            queue.push_back((e.clone(), true));
+        if let Some(nits) = white {
+            queue.push_back((e.clone(), Route::Hdr(nits)));
         }
-        queue.push_back((e.clone(), false));
+        if !cfg.compatibility_capture && gpu_filter(e.api).is_some() {
+            queue.push_back((e.clone(), Route::Gpu));
+        }
+        queue.push_back((e.clone(), Route::Cpu));
     }
     queue
 }
@@ -262,10 +279,19 @@ fn recording_preset(cfg: &Config, enc: &Encoder, args: &mut encoders::EncoderArg
     }
 }
 
-fn record_command(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool) -> Result<(Command, bool), String> {
-    let monitors = crate::desktop::monitors();
-    let m = if cfg.monitor.is_empty() { monitors.first() } else { monitors.iter().find(|m| m.name == cfg.monitor) }
-        .ok_or("Display unavailable. Select a connected monitor in Settings.")?;
+fn screen(cfg: &Config) -> Option<crate::desktop::Monitor> {
+    crate::desktop::monitors().into_iter().find(|m| cfg.monitor.is_empty() || m.name == cfg.monitor)
+}
+
+pub fn hdr_white(cfg: &Config) -> Option<u32> {
+    if cfg.hdr.mode == HdrMode::Off || cfg.compatibility_capture {
+        return None;
+    }
+    crate::desktop::hdr_white(&screen(cfg)?.name)
+}
+
+fn record_command(cfg: &Config, enc: &Encoder, count: usize, route: Route) -> Result<(Command, Route), String> {
+    let m = screen(cfg).ok_or("Display unavailable. Select a connected monitor in Settings.")?;
     diag::info(
         "Capture",
         format!(
@@ -278,15 +304,15 @@ fn record_command(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool) ->
             cfg.quality
         ),
     );
-    Ok(command_for_display(cfg, enc, count, allow_gpu, m))
+    Ok(command_for_display(cfg, enc, count, route, &m))
 }
 
-fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: bool, m: &crate::desktop::Monitor) -> (Command, bool) {
+fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, route: Route, m: &crate::desktop::Monitor) -> (Command, Route) {
     let fps = cfg.fps.clamp(1, 240);
     let kbps = (m.width as f64 * m.height as f64 * fps as f64 * cfg.quality.bpp() * enc.codec.efficiency() / 1000.) as u32;
     let mut args = encoders::encoder_args(enc, RateControl::Bitrate { kbps, two_pass_ok: false }, fps);
-    let filter =
-        gpu_filter(enc.api).filter(|_| allow_gpu && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2));
+    let filter = gpu_filter(enc.api)
+        .filter(|_| route == Route::Gpu && !cfg.compatibility_capture && m.width.is_multiple_of(2) && m.height.is_multiple_of(2));
     recording_preset(cfg, enc, &mut args);
     let preset = args.codec.windows(2).find(|p| matches!(p[0].as_str(), "-preset" | "-quality")).map_or("default", |p| p[1].as_str());
     diag::detail("Encoder", format!("{} | target {kbps} kbps | preset {preset}", enc.label()));
@@ -298,8 +324,15 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
         }
         args.codec.extend(["-tune".into(), "zerolatency".into()]);
     }
+    let keep = cfg.hdr.mode == HdrMode::Keep && enc.codec != encoders::Codec::H264;
+    if keep && matches!(route, Route::Hdr(_)) {
+        encoders::keep_hdr(enc, &mut args);
+    }
     let mut cmd = enc.command();
     cmd.args(["-hide_banner", "-v", "error", "-nostdin"]).args(&args.global);
+    if matches!(route, Route::Hdr(_)) && args.global.is_empty() {
+        cmd.args(crate::hdr::VULKAN);
+    }
     let cursor = u8::from(cfg.show_cursor);
     let (idx, source) = if cfg.compatibility_capture {
         cmd.args([
@@ -318,6 +351,13 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
             "-i",
             "desktop",
         ]);
+        (1, "[0:v]".to_string())
+    } else if let Route::Hdr(_) = route {
+        let grab = format!(
+            "gfxcapture=hmonitor={}:capture_cursor={cursor}:max_framerate={fps}:output_fmt=16bit,hwdownload,format=rgbaf16le",
+            m.handle
+        );
+        cmd.args(["-f", "lavfi", "-i", &grab]);
         (1, "[0:v]".to_string())
     } else {
         (0, format!("gfxcapture=hmonitor={}:capture_cursor={cursor}:max_framerate={fps},", m.handle))
@@ -342,25 +382,48 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, allow_gpu: boo
         cmd.stdin(Stdio::null());
     }
     let timing = format!("setpts=PTS-STARTPTS,fps={fps}");
-    let graph = if let Some(convert) = filter {
+    let even = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+    let graph = if let Route::Hdr(nits) = route {
+        let light = if keep { crate::hdr::live_to_hdr10() } else { crate::hdr::live_to_normal(nits, "nv12") };
+        cmd.args(["-metadata", &format!("comment={}", crate::hdr::tag(nits))]);
+        format!("{source}{timing},{even},{light},{}[video]", args.filter_tail)
+    } else if let Some(convert) = filter {
         format!("{source}{timing},{convert}[video]")
     } else {
         let download = if cfg.compatibility_capture { "" } else { "hwdownload,format=bgra," };
-        format!("{source}{download}{timing},crop=trunc(iw/2)*2:trunc(ih/2)*2,{}[video]", args.filter_tail)
+        format!("{source}{download}{timing},{even},{}[video]", args.filter_tail)
     };
     output(&mut cmd, graph, idx, count, cfg.merge_audio, &args, fps);
-    (cmd, filter.is_some())
+    let used = match route {
+        Route::Gpu if filter.is_none() => Route::Cpu,
+        other => other,
+    };
+    (cmd, used)
 }
 
 impl Recorder {
     pub fn new(ctx: Context) -> Self {
         let (tx, rx) = channel();
-        Self { session: None, state: RecState::Idle, tracks: vec![], rx, tx, ctx, log: Log::default(), pending: Default::default() }
+        Self {
+            session: None,
+            state: RecState::Idle,
+            tracks: vec![],
+            rx,
+            tx,
+            ctx,
+            log: Log::default(),
+            pending: Default::default(),
+            recording: Default::default(),
+            recorded: Default::default(),
+            started_white: None,
+        }
     }
     pub fn start(&mut self, cfg: &Config, list: &[Encoder]) {
         self.stop();
         self.log = Log::default();
-        let plan = candidates(cfg, list);
+        let white = hdr_white(cfg);
+        self.started_white = white;
+        let plan = candidates(cfg, list, white);
         diag::info(
             "Recorder",
             format!(
@@ -374,16 +437,19 @@ impl Recorder {
         );
         self.begin(cfg, plan);
     }
+    pub fn hdr_changed(&self, cfg: &Config) -> bool {
+        self.session.is_some() && hdr_white(cfg).is_some() != self.started_white.is_some()
+    }
     pub fn active_path(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.path.as_str())
     }
-    fn begin(&mut self, cfg: &Config, mut queue: VecDeque<(Encoder, bool)>) {
-        let Some((enc, allow_gpu)) = queue.pop_front() else {
+    fn begin(&mut self, cfg: &Config, mut queue: VecDeque<(Encoder, Route)>) {
+        let Some((enc, route)) = queue.pop_front() else {
             diag::error("Recorder", "No compatible encoder for selected codec");
             self.state = RecState::Failed("No encoder available for this codec.".into());
             return;
         };
-        match self.launch(cfg, &enc, allow_gpu, queue) {
+        match self.launch(cfg, &enc, route, queue) {
             Ok(session) => {
                 diag::info("Recorder", format!("Started FFmpeg | {}", session.path));
                 self.log.push(format!("Recording with {}", session.path));
@@ -392,28 +458,27 @@ impl Recorder {
             }
             Err(e) => {
                 diag::error("Recorder", format!("Start failed | {}", diag::failure(&e)));
-                self.state = RecState::Failed(e)
+                self.state = RecState::Failed(e);
             }
         }
     }
-    fn launch(&mut self, cfg: &Config, enc: &Encoder, allow_gpu: bool, mut queue: VecDeque<(Encoder, bool)>) -> Result<Session, String> {
+    fn launch(&mut self, cfg: &Config, enc: &Encoder, wanted: Route, mut queue: VecDeque<(Encoder, Route)>) -> Result<Session, String> {
         let tracks: Vec<AudioTrack> = cfg.audio_tracks.iter().filter(|t| t.enabled).take(4).cloned().collect();
         self.tracks = if cfg.merge_audio && tracks.len() > 1 { vec![TrackKind::Game] } else { tracks.iter().map(|t| t.kind).collect() };
         diag::detail("Audio", format!("Enabled {:?} | merge={}", tracks.iter().map(|t| t.kind).collect::<Vec<_>>(), cfg.merge_audio));
-        let (mut cmd, gpu) = record_command(cfg, enc, tracks.len(), allow_gpu)?;
-        if allow_gpu && !gpu {
-            // An odd-sized display needs cropping. Skip the duplicate CPU attempt.
+        let (mut cmd, route) = record_command(cfg, enc, tracks.len(), wanted)?;
+        if wanted == Route::Gpu && route == Route::Cpu {
             queue.pop_front();
         }
         let path = format!(
             "{} · {}",
             enc.label(),
-            if gpu {
-                "Direct3D 11"
-            } else if cfg.compatibility_capture {
-                "GDI"
-            } else {
-                "CPU conversion"
+            match route {
+                Route::Hdr(_) if cfg.hdr.mode == HdrMode::Keep && enc.codec != encoders::Codec::H264 => "HDR",
+                Route::Hdr(_) => "HDR to normal",
+                Route::Gpu => "Direct3D 11",
+                Route::Cpu if cfg.compatibility_capture => "GDI",
+                Route::Cpu => "CPU conversion",
             }
         );
         let retry = (!queue.is_empty()).then(|| (cfg.clone(), queue));
@@ -457,7 +522,7 @@ impl Recorder {
                 };
                 if let Err(e) = crate::audio::capture(
                     pipe,
-                    tracks,
+                    &tracks,
                     |s| {
                         let reason = if s.starts_with("Mic unavailable") {
                             "Microphone unavailable"
@@ -473,7 +538,7 @@ impl Recorder {
                             "Audio device lost"
                         };
                         diag::warn("Audio", reason);
-                        log.push(s)
+                        log.push(s);
                     },
                     notice,
                 ) {
@@ -483,7 +548,9 @@ impl Recorder {
             });
         }
         let mut input = BufReader::new(child.stdout.take().unwrap());
-        let (saves, requests) = channel::<SaveRequest>();
+        let (orders, requests) = channel::<Order>();
+        let (recording, recorded) = (self.recording.clone(), self.recorded.clone());
+        let tracks = self.tracks.clone();
         let (tx, ctx, pending, log) = (self.tx.clone(), self.ctx.clone(), self.pending.clone(), self.log.clone());
         let process = child.as_handle().try_clone_to_owned().ok();
         let reader = thread::spawn(move || {
@@ -495,6 +562,19 @@ impl Recorder {
             let mut received = 0u64;
             let mut writers: Vec<thread::JoinHandle<()>> = vec![];
             let mut clock = ring::Clock::default();
+            let mut session: Option<(tape::Tape, u32)> = None;
+            let hand_over = |tape: tape::Tape, started: Option<f64>, more: bool| {
+                let (tx, ctx, tracks) = (tx.clone(), ctx.clone(), tracks.clone());
+                thread::spawn(move || {
+                    let result = tape.finish();
+                    diag::info("Session", format!("Recording closed | success={}", result.is_ok()));
+                    let _ = tx.send(match result {
+                        Ok(path) => RecEvent::Recorded(Recorded { seconds: seconds_of(&path), path, started, tracks, more }),
+                        Err(e) => RecEvent::SessionError(e.to_string()),
+                    });
+                    ctx.request_repaint();
+                })
+            };
             loop {
                 let read = ring.read_fragment(&mut input);
                 if read.is_ok() {
@@ -509,6 +589,26 @@ impl Recorder {
                         diag::warn("Replay", format!("Fragment gap {} ms", last.elapsed().as_millis()));
                     }
                     last = Instant::now();
+                    if let (Some((tape, split)), Some(fragment), Some(at)) = (session.take(), ring.newest(), ring.newest_start()) {
+                        let full = split > 0 && at - tape.first >= f64::from(split) * 60.0;
+                        let started = clock.real(tape.first);
+                        if full && let Some(begin) = ring.snapshot(1) {
+                            writers.push(hand_over(tape, started, true));
+                            match tape::Tape::start(&dir, begin, recorded.clone()) {
+                                Ok(next) => session = Some((next, split)),
+                                Err(e) => {
+                                    let _ = tx.send(RecEvent::SessionError(format!("Cannot go on recording: {e}")));
+                                }
+                            }
+                        } else if tape.push(fragment) {
+                            session = Some((tape, split));
+                        } else {
+                            diag::error("Session", "The drive can't keep up, recording stopped");
+                            let _ = tx.send(RecEvent::SessionError("Recording stopped, because the drive couldn't keep up.".into()));
+                            writers.push(hand_over(tape, started, false));
+                        }
+                        recording.store(session.is_some(), Ordering::Relaxed);
+                    }
                     if sample.elapsed().as_secs() >= 10 {
                         let (count, bytes) = ring.stats();
                         let current = process.as_ref().and_then(cpu_ticks);
@@ -530,7 +630,36 @@ impl Recorder {
                     }
                 }
                 writers.retain(|h| !h.is_finished());
-                for mut request in requests.try_iter() {
+                for order in requests.try_iter() {
+                    let mut request = match order {
+                        Order::Save(request) => request,
+                        Order::Keep(seconds) => {
+                            ring.keep(seconds);
+                            continue;
+                        }
+                        Order::Record { include, split } => {
+                            if session.is_none() {
+                                let begin = ring.snapshot(include.max(1));
+                                match begin.map(|b| tape::Tape::start(&dir, b, recorded.clone())) {
+                                    Some(Ok(tape)) => session = Some((tape, split)),
+                                    Some(Err(e)) => {
+                                        let _ = tx.send(RecEvent::SessionError(format!("Cannot start recording: {e}")));
+                                    }
+                                    None => {}
+                                }
+                            }
+                            recording.store(session.is_some(), Ordering::Relaxed);
+                            continue;
+                        }
+                        Order::Finish => {
+                            if let Some((tape, _)) = session.take() {
+                                let started = clock.real(tape.first);
+                                writers.push(hand_over(tape, started, false));
+                            }
+                            recording.store(false, Ordering::Relaxed);
+                            continue;
+                        }
+                    };
                     let (count, bytes) = ring.stats();
                     diag::detail(
                         "Clip",
@@ -563,12 +692,17 @@ impl Recorder {
                     break;
                 }
             }
+            if let Some((tape, _)) = session.take() {
+                let started = clock.real(tape.first);
+                writers.push(hand_over(tape, started, false));
+            }
+            recording.store(false, Ordering::Relaxed);
             for h in writers {
                 let _ = h.join();
             }
             ctx.request_repaint();
         });
-        Ok(Session { child, _job: job, reader, saves, path, retry, received_fragment })
+        Ok(Session { child, _job: job, reader, orders, path, retry, route, received_fragment })
     }
     pub fn is_running(&self) -> bool {
         self.session.is_some()
@@ -582,11 +716,32 @@ impl Recorder {
     pub fn save(&mut self, request: SaveRequest) -> bool {
         let Some(s) = &self.session else { return false };
         self.pending.fetch_add(1, Ordering::Relaxed);
-        if s.saves.send(request).is_err() {
+        if s.orders.send(Order::Save(request)).is_err() {
             self.pending.fetch_sub(1, Ordering::Relaxed);
             return false;
         }
         true
+    }
+    fn order(&self, order: Order) -> bool {
+        self.session.as_ref().is_some_and(|s| s.orders.send(order).is_ok())
+    }
+    pub fn keep(&mut self, seconds: u32) -> bool {
+        self.order(Order::Keep(seconds.clamp(1, 600)))
+    }
+    pub fn record(&mut self, include: u32, split: u32) -> bool {
+        self.recorded.store(0, Ordering::Relaxed);
+        let ok = self.order(Order::Record { include, split });
+        self.recording.store(ok, Ordering::Relaxed);
+        ok
+    }
+    pub fn finish_recording(&mut self) {
+        self.order(Order::Finish);
+    }
+    pub fn recording(&self) -> bool {
+        self.recording.load(Ordering::Relaxed)
+    }
+    pub fn recorded_bytes(&self) -> u64 {
+        self.recorded.load(Ordering::Relaxed)
     }
     pub fn stop_and_wait(&mut self) {
         self.stop();
@@ -607,6 +762,7 @@ impl Recorder {
             let code = s.child.try_wait().ok().flatten().and_then(|status| status.code());
             diag::error("Recorder", format!("Unexpected stream end | exit code {code:?} | {}", s.path));
             let retry = s.retry.take();
+            let was_hdr = matches!(s.route, Route::Hdr(_));
             let ready = s.received_fragment.clone();
             self.stop();
             if let Some((cfg, queue)) = retry
@@ -614,6 +770,12 @@ impl Recorder {
             {
                 diag::warn("Recorder", format!("Startup failed | retrying with {} remaining paths", queue.len()));
                 self.log.push("Encoder startup failed. Retrying with the next compatible recording path.".into());
+                if was_hdr && !queue.iter().any(|(_, r)| matches!(r, Route::Hdr(_))) {
+                    let _ = self.tx.send(RecEvent::Notice {
+                        title: "HDR couldn't be converted".into(),
+                        body: "MimiClip is recording without it, so colours may look off. Updating the graphics driver can help.".into(),
+                    });
+                }
                 self.begin(&cfg, queue);
                 return;
             }
@@ -673,8 +835,43 @@ mod tests {
                 println!("{} tracks, disk={disk}, {}s", pr.audio_streams, pr.duration);
                 assert_eq!(pr.audio_streams, expected);
                 assert!((2.9..=4.1).contains(&pr.duration));
-                assert!(crate::media::frame_at(&clip, 1.0, 160, pr.width, pr.height).is_some());
+                assert!(crate::media::frame_at(&clip, 1.0, 160, &pr).is_some());
             }
+        }
+    }
+
+    #[test]
+    fn a_session_keeps_every_frame_and_splits_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let enc = Encoder::candidate("libx264", encoders::Codec::H264, encoders::Api::Software, None);
+        let args = encoders::encoder_args(&enc, RateControl::Bitrate { kbps: 600, two_pass_ok: false }, 24);
+        let mut cmd = crate::process::command("ffmpeg");
+        cmd.args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=352x240:rate=24:duration=12"]);
+        cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=quad:d=12"]);
+        output(&mut cmd, "[0:v]format=yuv420p[video]".into(), 1, 2, false, &args, 24);
+        let generated = cmd.output().unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        for disk in [None, Some(dir.path().to_owned())] {
+            let mut ring = ring::Ring::new(3, disk);
+            let mut feed = generated.stdout.as_slice();
+            for _ in 0..4 {
+                ring.read_fragment(&mut feed).unwrap();
+            }
+            let written = Arc::new(AtomicU64::new(0));
+            let tape = tape::Tape::start(dir.path(), ring.snapshot(1).unwrap(), written.clone()).unwrap();
+            for _ in 0..5 {
+                ring.read_fragment(&mut feed).unwrap();
+                assert!(tape.push(ring.newest().unwrap()));
+            }
+            let first = tape.first;
+            let path = tape.finish().unwrap();
+            let made = crate::media::probe(&path).unwrap();
+            assert!((first - 3.0).abs() < 0.1, "{first}");
+            assert!((made.duration - 6.0).abs() < 0.15 && made.audio_streams == 2, "longer than the replay: {made:?}");
+            assert!(written.load(Ordering::Relaxed) > 0);
+            assert!(path.file_name().unwrap().to_string_lossy().starts_with(crate::config::SESSION_PREFIX));
+            ring.keep(2);
+            assert_eq!(ring.stats().0, 2, "a shorter replay takes effect at once");
         }
     }
 
@@ -682,15 +879,11 @@ mod tests {
     fn clock_finds_when_fragments_were_recorded() {
         let mut clock = ring::Clock::default();
         assert_eq!(clock.real(0.0), None);
-        // Recording began at 1000 s. Fragment k (k to k+1 s) comes out 30-90 ms
-        // after k+1 s, once the next one begins.
         for (k, lag) in [0.09, 0.03, 0.05, 0.07, 0.04].into_iter().enumerate() {
             clock.arrived(k as f64, 1000.0 + (k + 1) as f64 + lag);
         }
         let t = clock.real(2.5).unwrap();
         assert!((t - 1002.53).abs() < 1e-6, "{t}");
-        // A scene change can start a fragment early (5 to 5.4 s, then 5.4 to
-        // 6 s): each still comes out once the next begins.
         clock.arrived(5.0, 1005.46);
         clock.arrived(5.4, 1006.05);
         clock.arrived(6.0, 1007.05);
@@ -703,7 +896,8 @@ mod tests {
         let enc = Encoder { name: "h264_amf".into(), api: encoders::Api::Amf, codec: encoders::Codec::H264, device: None, compat: false };
         let monitor = crate::desktop::Monitor { name: String::new(), handle: 1, x: 0, y: 0, width: 2560, height: 1440 };
         let make = |cfg: &Config, allow_gpu| {
-            let (cmd, gpu) = command_for_display(cfg, &enc, 4, allow_gpu, &monitor);
+            let (cmd, used) = command_for_display(cfg, &enc, 4, if allow_gpu { Route::Gpu } else { Route::Cpu }, &monitor);
+            let gpu = used == Route::Gpu;
             let args: Vec<_> = cmd.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
             let opt = |key: &str| args.windows(2).find(|w| w[0] == key).unwrap()[1].clone();
             assert_eq!(opt("-b:v"), "26542k");
@@ -727,6 +921,31 @@ mod tests {
         assert!(export.codec.windows(2).any(|w| w == ["-quality", "quality"]));
     }
 
+    #[test]
+    fn hdr_is_tried_first_and_never_the_only_way() {
+        use encoders::Codec::{H264, Hevc};
+        let mut cfg = Config::default();
+        let monitor = crate::desktop::Monitor { name: String::new(), handle: 7, x: 0, y: 0, width: 2560, height: 1440 };
+        let routes =
+            |cfg: &Config, white| candidates(cfg, &[fake_encoder(Api::Amf, H264)], white).into_iter().map(|(_, r)| r).collect::<Vec<_>>();
+        assert_eq!(routes(&cfg, Some(200)), [Route::Hdr(200), Route::Gpu, Route::Cpu]);
+        assert_eq!(routes(&cfg, None), [Route::Gpu, Route::Cpu], "normal monitors record like before");
+        let args = |cfg: &Config, codec| {
+            let (cmd, used) = command_for_display(cfg, &fake_encoder(Api::Amf, codec), 2, Route::Hdr(200), &monitor);
+            assert_eq!(used, Route::Hdr(200));
+            cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let normal = args(&cfg, Hevc);
+        assert!(normal.contains("output_fmt=16bit") && normal.contains("[1:a]") && normal.contains("MimiClip white 200"));
+        assert!(!normal.contains("main10") && normal.contains("format=nv12"));
+        cfg.hdr.mode = HdrMode::Keep;
+        let kept = args(&cfg, Hevc);
+        assert!(kept.contains("main10") && kept.contains("smpte2084") && kept.contains("format=p010le"));
+        assert!(!args(&cfg, H264).contains("main10"), "H.264 can't hold HDR");
+        cfg.hdr.mode = HdrMode::Off;
+        assert_eq!(hdr_white(&cfg), None);
+    }
+
     fn fake_encoder(api: Api, codec: encoders::Codec) -> Encoder {
         let name = match api {
             Api::Nvenc => format!("{}_nvenc", codec.gsr_name()),
@@ -745,7 +964,9 @@ mod tests {
         let intel = fake_encoder(Api::Qsv, H264);
         let cpu = fake_encoder(Api::Software, H264);
         let list = [cpu.clone(), intel.clone(), fake_encoder(Api::Nvenc, Hevc), nv.clone()];
-        let plan = |cfg: &Config, list: &[Encoder]| candidates(cfg, list).into_iter().map(|(e, gpu)| (e.api, gpu)).collect::<Vec<_>>();
+        let plan = |cfg: &Config, list: &[Encoder]| {
+            candidates(cfg, list, None).into_iter().map(|(e, r)| (e.api, r == Route::Gpu)).collect::<Vec<_>>()
+        };
         assert_eq!(
             plan(&cfg, &list),
             vec![(Api::Nvenc, true), (Api::Nvenc, false), (Api::Qsv, true), (Api::Qsv, false), (Api::Software, false)]
@@ -768,7 +989,8 @@ mod tests {
                 for balanced in [true, false] {
                     let cfg =
                         Config { codec, amf_balanced: balanced, nvenc_balanced: balanced, qsv_balanced: balanced, ..Config::default() };
-                    let (cmd, gpu) = command_for_display(&cfg, &enc, 4, true, &monitor);
+                    let (cmd, used) = command_for_display(&cfg, &enc, 4, Route::Gpu, &monitor);
+                    let gpu = used == Route::Gpu;
                     let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
                     let get = |flag: &str| args.windows(2).find(|a| a[0] == flag).unwrap()[1];
                     let graph = get("-filter_complex");
@@ -792,18 +1014,16 @@ mod tests {
                         }
                         _ => assert!(graph.contains("vpp_amf")),
                     }
-                    let (fallback, fast) = command_for_display(&cfg, &enc, 4, false, &monitor);
-                    assert!(!fast && fallback.get_args().any(|a| a.to_string_lossy().contains("hwdownload")));
+                    let (fallback, slow) = command_for_display(&cfg, &enc, 4, Route::Cpu, &monitor);
+                    assert!(slow == Route::Cpu && fallback.get_args().any(|a| a.to_string_lossy().contains("hwdownload")));
                 }
             }
         }
         monitor.width = 1919;
-        let (_, gpu) = command_for_display(&Config::default(), &fake_encoder(Api::Nvenc, encoders::Codec::H264), 0, true, &monitor);
-        assert!(!gpu);
+        let (_, used) = command_for_display(&Config::default(), &fake_encoder(Api::Nvenc, encoders::Codec::H264), 0, Route::Gpu, &monitor);
+        assert_eq!(used, Route::Cpu);
     }
 
-    // Explicit opt-in only. Discard live display frames in memory, use
-    // synthetic silent PCM instead of opening a microphone or speakers.
     #[test]
     #[ignore = "requires a logged-in Windows desktop and captures the display in RAM"]
     fn windows_capture_smoke() {
@@ -813,7 +1033,8 @@ mod tests {
         let enc = encoders::best_for(&list, encoders::Codec::H264).unwrap();
         for (gdi, count) in [(false, 4), (true, 4), (false, 0)] {
             let cfg = Config { compatibility_capture: gdi, fps: 60, ..Default::default() };
-            let (mut cmd, gpu) = record_command(&cfg, enc, count, true).unwrap();
+            let (mut cmd, used) = record_command(&cfg, enc, count, Route::Gpu).unwrap();
+            let gpu = used == Route::Gpu;
             if enc.api == encoders::Api::Amf {
                 assert_eq!(gpu, !gdi);
             }

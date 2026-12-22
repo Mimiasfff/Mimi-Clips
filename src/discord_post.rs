@@ -1,14 +1,6 @@
-//! Post to Discord: sends a clip to a channel through a webhook that the user
-//! made in Discord (Server Settings › Integrations › Webhooks). Only links to
-//! Discord are accepted, and the secret part of a link never goes in the logs.
-//!
-//! curl does the sending. Its options go in through stdin, so the link stays
-//! out of the process list and every language's text arrives intact.
-use std::io::{Read, Write};
+use crate::curl::{self, quote};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hook {
@@ -17,9 +9,6 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// Reads the link Discord's Copy Webhook URL button gives, from
-    /// discord.com, discordapp.com, canary. or ptb., with or without an API
-    /// version. Anything else is refused, so clips only ever go to Discord.
     pub fn parse(link: &str) -> Option<Hook> {
         let rest = link.trim().strip_prefix("https://")?;
         let (host, path) = rest.split_once('/')?;
@@ -50,7 +39,6 @@ impl Hook {
         format!("https://discord.com/api/webhooks/{}/{}", self.id, self.token)
     }
 
-    /// Safe to show: the secret part is hidden.
     pub fn masked(&self) -> String {
         format!("discord.com/api/webhooks/{}/••••", self.id)
     }
@@ -60,7 +48,6 @@ impl Hook {
     }
 }
 
-/// What a message can say about the clip.
 pub struct Vars<'a> {
     pub game: &'a str,
     pub title: &'a str,
@@ -70,8 +57,6 @@ pub struct Vars<'a> {
 
 pub const PLACEHOLDERS: &str = "{game}, {title}, {date}, {duration}";
 
-/// Fills in `{game}`, `{title}`, `{date}` and `{duration}`, once each, so a
-/// title with braces in it stays as it is. Discord takes 2000 characters.
 pub fn fill(template: &str, v: &Vars) -> String {
     let duration = if v.seconds > 0.0 {
         let s = v.seconds.round() as u64;
@@ -102,8 +87,6 @@ pub fn fill(template: &str, v: &Vars) -> String {
     out.trim().chars().take(2000).collect()
 }
 
-/// The message as Discord wants it. Mentions are off, so a clip called
-/// "@everyone" doesn't ping a whole server.
 pub fn payload(content: &str, username: &str, file_name: Option<&str>) -> String {
     let mut p = serde_json::json!({ "allowed_mentions": { "parse": [] } });
     if !content.trim().is_empty() {
@@ -119,7 +102,6 @@ pub fn payload(content: &str, username: &str, file_name: Option<&str>) -> String
     p.to_string()
 }
 
-/// A plain name for the upload, which Discord shows under the video.
 pub fn file_name(title: &str, ext: &str) -> String {
     let mut stem = String::new();
     for c in title.chars() {
@@ -133,31 +115,12 @@ pub fn file_name(title: &str, ext: &str) -> String {
     format!("{}.{}", if stem.is_empty() { "clip" } else { stem }, if ext.is_empty() { "mp4" } else { &ext })
 }
 
-/// curl config syntax: a value in quotes, with `\` escapes.
-fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// What goes into curl's stdin: the link, the message and the file.
 fn config(url: &str, payload: Option<&str>, file: Option<(&Path, &str)>) -> String {
     let mut c = format!("url = {}\n", quote(url));
     if let Some(p) = payload {
         c += &format!("form-string = {}\n", quote(&format!("payload_json={p}")));
     }
     if let Some((path, name)) = file {
-        // curl's own quoting for the form: only \\ and \" are escapes there.
         let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let part = format!("files[0]=@\"{}\";filename=\"{}\"", q(&path.to_string_lossy()), q(name));
         c += &format!("form = {}\n", quote(&part));
@@ -165,61 +128,8 @@ fn config(url: &str, payload: Option<&str>, file: Option<(&Path, &str)>) -> Stri
     c
 }
 
-fn curl(https_only: bool, max_secs: u32) -> Command {
-    let proto = if https_only { "=https" } else { "=http,https" };
-    let (max, agent) = (max_secs.to_string(), format!("MimiClip/{}", env!("CARGO_PKG_VERSION")));
-    let mut c = crate::process::command("curl");
-    c.args(["-q", "-sS", "--proto", proto, "--proto-redir", proto, "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60"])
-        .args(["--max-time", max.as_str(), "-A", agent.as_str(), "-w", "\n%{http_code}", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    c
-}
-
-/// Runs curl, stopping it if `cancel` is set. The answer's status and body.
-fn run(mut cmd: Command, config: &str, cancel: &AtomicBool) -> Result<(u16, String), String> {
-    let mut child = cmd.spawn().map_err(|_| "curl isn't installed".to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes());
-    }
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        pipe.map(|mut p| {
-            std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = p.read_to_string(&mut s);
-                s
-            })
-        })
-    };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Stopped".into());
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let out = out.and_then(|h| h.join().ok()).unwrap_or_default();
-    let err = err.and_then(|h| h.join().ok()).unwrap_or_default();
-    let (body, code) = out.rsplit_once('\n').unwrap_or(("", out.as_str()));
-    match code.trim().parse::<u16>() {
-        Ok(code) if code > 0 => Ok((code, body.to_string())),
-        _ if err.trim().is_empty() => Err("Couldn't reach Discord".into()),
-        _ => Err(format!("Couldn't reach Discord ({})", err.trim().trim_start_matches("curl: "))),
-    }
-}
-
-/// What Discord said, in words.
 pub fn explain(code: u16, body: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    // A form error says what was wrong deep inside: the first one will do.
     fn first(v: &serde_json::Value) -> Option<String> {
         if let Some(m) = v.get("_errors").and_then(|e| e.get(0)).and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
             return Some(m.to_string());
@@ -247,7 +157,7 @@ pub struct Posted {
 }
 
 fn send(url: &str, https_only: bool, payload: &str, file: Option<(&Path, &str)>, cancel: &AtomicBool) -> Result<Posted, String> {
-    let (code, body) = run(curl(https_only, 1800), &config(url, Some(payload), file), cancel)?;
+    let (code, body) = curl::run(curl::command(https_only, 1800), &config(url, Some(payload), file), cancel, "Discord")?;
     if !(200..300).contains(&code) {
         return Err(explain(code, &body));
     }
@@ -256,12 +166,10 @@ fn send(url: &str, https_only: bool, payload: &str, file: Option<(&Path, &str)>,
     Ok(Posted { message_id: text("id"), channel_id: text("channel_id") })
 }
 
-/// Posts a message, with a file if there is one. Blocks until it's sent.
 pub fn post(hook: &Hook, payload: &str, file: Option<(&Path, &str)>, cancel: &AtomicBool) -> Result<Posted, String> {
     send(&format!("{}?wait=true", hook.url()), true, payload, file, cancel).map_err(|e| hook.hide(&e))
 }
 
-/// The webhook's name in Discord, and where it posts.
 #[derive(Clone, Debug, Default)]
 pub struct Info {
     pub name: String,
@@ -269,10 +177,10 @@ pub struct Info {
     pub channel_id: String,
 }
 
-/// Asks Discord about a webhook without posting anything.
 pub fn check(hook: &Hook) -> Result<Info, String> {
     let never = AtomicBool::new(false);
-    let (code, body) = run(curl(true, 20), &config(&hook.url(), None, None), &never).map_err(|e| hook.hide(&e))?;
+    let (code, body) =
+        curl::run(curl::command(true, 20), &config(&hook.url(), None, None), &never, "Discord").map_err(|e| hook.hide(&e))?;
     if code != 200 {
         return Err(explain(code, &body));
     }
@@ -281,7 +189,6 @@ pub fn check(hook: &Hook) -> Result<Info, String> {
     Ok(Info { name: text("name"), guild_id: text("guild_id"), channel_id: text("channel_id") })
 }
 
-/// Where a posted message is, to open it in Discord.
 pub fn message_link(guild: &str, channel: &str, message: &str) -> Option<String> {
     let ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (ok(guild) && ok(channel) && ok(message)).then(|| format!("https://discord.com/channels/{guild}/{channel}/{message}"))
@@ -290,7 +197,9 @@ pub fn message_link(guild: &str, channel: &str, message: &str) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::time::Duration;
 
     const TOKEN: &str = "AbCdEf-123_456ghIJKlmnOPQRstuVWxyz0123456789abcdefGHIJKLmnopQRSTuvwx";
 
@@ -356,7 +265,6 @@ mod tests {
         assert_eq!(c.lines().count(), 3);
     }
 
-    /// A stand-in for Discord on this computer, which takes one request.
     fn fake_discord(reply: &'static str) -> (u16, std::thread::JoinHandle<(String, Vec<u8>)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -424,7 +332,6 @@ mod tests {
 
     #[test]
     fn plain_links_are_refused() {
-        // Real posts only go over https, even if a link were to say otherwise.
         let never = AtomicBool::new(false);
         let err = send(&format!("http://127.0.0.1:9/api/webhooks/1/{TOKEN}"), true, "{}", None, &never).unwrap_err();
         assert!(err.starts_with("Couldn't reach Discord"), "{err}");

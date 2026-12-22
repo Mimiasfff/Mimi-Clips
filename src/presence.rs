@@ -1,32 +1,20 @@
-//! "Playing MimiClip" on Discord, saying what it clips, with buttons to the website and GitHub.
-//!
-//! MimiClip talks only to the Discord app on this computer, over its local pipe (Windows) or
-//! socket (Linux, including the Flatpak and Snap builds of Discord). Discord then shows the
-//! status to your friends. Without Discord running, nothing happens; MimiClip tries again
-//! every so often in case Discord starts later. Turn it off in Settings › General.
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-/// MimiClip's application in the Discord Developer Portal. Its name is what Discord shows
-/// after "Playing".
 const APP_ID: &str = "1584425057650741361";
 const ART: &str = "https://raw.githubusercontent.com/Mimiasfff/Mimi-Clips/main/assets/brand/mimi-kitty.png";
 const WEBSITE: &str = "https://mimiasfff.xyz";
 const GITHUB: &str = "https://github.com/Mimiasfff/Mimi-Clips";
 
-/// How often to look for Discord again when it isn't running.
 const RETRY: Duration = Duration::from_secs(20);
-/// How often to re-send the status, which also notices a restarted Discord.
 const REFRESH: Duration = Duration::from_secs(90);
 
-/// What MimiClip is doing, as the status line says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Activity {
     Browsing,
-    /// Recording what's named: the game MimiClip detects, or the desktop.
     Recording(String),
     Editing,
 }
@@ -35,15 +23,12 @@ impl Activity {
     fn line(&self) -> String {
         match self {
             Activity::Browsing => "Browsing clips".into(),
-            // Discord shows at most 128 characters.
             Activity::Recording(what) => format!("Clipping {what}").chars().take(128).collect(),
             Activity::Editing => "Editing a clip".into(),
         }
     }
 }
 
-/// Keeps the Discord status in step with what the app asks for. All Discord traffic runs on
-/// its own thread, so a slow or missing Discord never holds up the window.
 pub struct Presence {
     tx: Sender<Option<Activity>>,
     sent: Option<Option<Activity>>,
@@ -56,7 +41,6 @@ impl Presence {
         Presence { tx, sent: None }
     }
 
-    /// Show `activity`, or clear the status with None. Cheap to call every frame.
     pub fn set(&mut self, activity: Option<Activity>) {
         if self.sent.as_ref() != Some(&activity) {
             self.sent = Some(activity.clone());
@@ -75,7 +59,6 @@ fn run(rx: &Receiver<Option<Activity>>) {
         match rx.recv_timeout(RETRY) {
             Ok(activity) => wanted = rx.try_iter().last().unwrap_or(activity),
             Err(RecvTimeoutError::Timeout) => {}
-            // The app has quit. Closing the connection makes Discord drop the status.
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let Some(activity) = &wanted else {
@@ -119,7 +102,6 @@ fn status(activity: &Activity, started: u64) -> Value {
     })
 }
 
-/// Written only with Settings › Advanced › Detailed logging (or MIMICLIP_DEBUG).
 fn log(message: &str) {
     if crate::recorder::debug() {
         eprintln!("[discord] {message}");
@@ -129,7 +111,6 @@ fn log(message: &str) {
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
-/// Connects to Discord and introduces MimiClip, or None if Discord isn't running or says no.
 fn open() -> Option<Box<dyn Stream>> {
     let mut stream = connect()?;
     write_frame(&mut stream, HANDSHAKE, &json!({ "v": 1, "client_id": APP_ID })).ok()?;
@@ -143,7 +124,6 @@ fn open() -> Option<Box<dyn Stream>> {
     }
 }
 
-/// Sends SET_ACTIVITY and waits for Discord's answer, replying to any pings on the way.
 fn command(stream: &mut Box<dyn Stream>, args: Value) -> Result<(), String> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_nanos()).to_string();
     let request = json!({ "cmd": "SET_ACTIVITY", "args": args, "nonce": nonce });
@@ -175,7 +155,6 @@ fn connect() -> Option<Box<dyn Stream>> {
     })
 }
 
-/// Where Discord may have put its socket: the regular, Flatpak and Snap builds.
 #[cfg(unix)]
 fn socket_paths() -> Vec<std::path::PathBuf> {
     let mut folders: Vec<std::path::PathBuf> =
@@ -236,8 +215,6 @@ fn read_frame(stream: &mut Box<dyn Stream>) -> std::io::Result<(u32, Value)> {
 mod tests {
     use super::*;
 
-    /// Shows the status on the Discord app running on this computer for a few seconds, then
-    /// clears it. Run by hand: cargo test --bin mimiclip live_discord -- --ignored --nocapture
     #[test]
     #[ignore = "needs the Discord app running"]
     fn live_discord() {
@@ -253,8 +230,6 @@ mod tests {
         command(&mut stream, json!({ "pid": std::process::id() })).expect("clearing the status");
     }
 
-    /// The app's own path: the background thread shows each activity, then clears it when
-    /// the setting is turned off. Errors are printed with MIMICLIP_DEBUG=1.
     #[test]
     #[ignore = "needs the Discord app running"]
     fn live_discord_through_presence() {
@@ -296,8 +271,6 @@ mod tests {
         }
     }
 
-    /// Plays Discord's side of the conversation on a real Unix socket, the way Linux Discord
-    /// does, and checks MimiClip's handshake, status, ping reply and clearing.
     #[cfg(unix)]
     #[test]
     fn talks_to_a_discord_socket() {
@@ -306,7 +279,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let listener = UnixListener::bind(dir.join("discord-ipc-0")).unwrap();
-        // SAFETY: tests in this module don't read the environment from other threads.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
 
         let discord = std::thread::spawn(move || {

@@ -1,14 +1,4 @@
 #!/bin/sh
-# Build the Linux release download locally. Nothing is uploaded.
-#   ./package-linux.sh            -> target/release-assets/MimiClip-<version>-Linux-<arch>.tar.gz
-#
-# Its checksum is added to target/release-assets/SHA256SUMS.txt (any older
-# line for the same file is replaced), so the Windows lines can live in the
-# same file. The in-app updater refuses downloads that SHA256SUMS.txt doesn't list.
-#
-# The program needs a glibc at least as new as the build machine's. Build on
-# an older distribution (for example Ubuntu 24.04, like the Linux checks) to
-# reach more systems; where it can't run, the updater builds from source.
 set -eu
 cd "$(dirname "$0")"
 

@@ -1,16 +1,3 @@
-//! Downloading and installing a new MimiClip release from GitHub.
-//!
-//! Only runs when the user clicks "Download and install". Every download
-//! comes from this project's GitHub releases over HTTPS and is checked
-//! against the release's SHA256SUMS.txt before anything is installed.
-//!
-//! - **Linux:** the release's `MimiClip-<v>-Linux-<arch>.tar.gz` holds a
-//!   prebuilt `bin/mimiclip`. It replaces this program's file once it has
-//!   shown it runs here. Without one (or if it can't run on this system),
-//!   the release's source is built with cargo, the way `install.sh` installs.
-//! - **Windows:** an installed copy runs the release's Setup silently after
-//!   MimiClip quits; a portable copy unpacks the release's ZIP over its own
-//!   folder. Either way MimiClip opens again afterwards.
 use crate::updates::{Asset, Release};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read};
@@ -35,23 +22,16 @@ pub fn windows_portable_asset(version: &str) -> String {
     format!("MimiClip-{version}-Windows-x64-Portable.zip")
 }
 
-/// How this copy of MimiClip can update to a release.
 #[cfg_attr(unix, allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Plan {
-    /// Replace `exe` with the release's prebuilt Linux build, or build the
-    /// release's source if there is none (and cargo is available).
     Linux { binary: Option<(Asset, Asset)>, tag: String, cargo: Option<PathBuf>, exe: PathBuf },
-    /// Run the release's installer after MimiClip quits.
     WindowsSetup { setup: Asset, sums: Asset, dir: PathBuf },
-    /// Unpack the release's portable ZIP over `dir` after MimiClip quits.
     WindowsPortable { zip: Asset, sums: Asset, dir: PathBuf },
-    /// This copy can't update itself; the text says why and what to do.
     Manual(String),
 }
 
 impl Plan {
-    /// What the update will do, in a few words, for the Updates page.
     pub fn summary(&self) -> String {
         match self {
             Plan::Linux { binary: Some((a, _)), .. } => format!("Downloads {} and replaces this copy.", crate::media::human_size(a.size)),
@@ -67,7 +47,6 @@ impl Plan {
     }
 }
 
-/// Decide how to update this copy, which is running from `exe`.
 pub fn plan(rel: &Release, exe: &Path) -> Plan {
     let dir = exe.parent().unwrap_or(Path::new("."));
     #[cfg(windows)]
@@ -80,7 +59,6 @@ pub fn plan(rel: &Release, exe: &Path) -> Plan {
     }
 }
 
-/// Linux: see [`Plan::Linux`].
 #[cfg_attr(windows, allow(dead_code))]
 pub fn linux_plan(rel: &Release, exe: &Path, writable: bool, flatpak: bool, cargo: Option<PathBuf>) -> Plan {
     let shown = exe.parent().unwrap_or(exe).display();
@@ -106,11 +84,8 @@ pub fn linux_plan(rel: &Release, exe: &Path, writable: bool, flatpak: bool, carg
     Plan::Linux { binary, tag: rel.tag.clone(), cargo, exe: exe.to_path_buf() }
 }
 
-/// Windows: an installed copy (its folder is Setup's install location) uses
-/// Setup; any other copy is portable.
 #[cfg_attr(unix, allow(dead_code))]
 pub fn windows_plan(rel: &Release, exe: &Path, installed: Option<&Path>, writable: bool) -> Plan {
-    // Split on either slash, so this reads Windows paths on any system (tests run on Linux too).
     let dir = PathBuf::from(exe.to_string_lossy().rsplit_once(['\\', '/']).map_or("", |(d, _)| d));
     let sums = rel.asset(SUMS).cloned();
     let same = |a: &Path, b: &Path| {
@@ -143,8 +118,6 @@ fn writable(dir: &Path) -> bool {
     ok
 }
 
-/// cargo on PATH, or in rustup's usual place (a desktop session's PATH
-/// often leaves ~/.cargo/bin out).
 #[cfg(unix)]
 fn find_cargo() -> Option<PathBuf> {
     let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("cargo")).find(|c| c.is_file()));
@@ -156,30 +129,21 @@ fn find_cargo() -> Option<PathBuf> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
-    Downloading {
-        done: u64,
-        total: u64,
-    },
+    Downloading { done: u64, total: u64 },
     Verifying,
-    /// Building from source; the text is cargo's latest step.
     Building(String),
     Installing,
     Ready(Finish),
     Failed(String),
 }
 
-/// What's left once the update is downloaded.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Finish {
-    /// Linux: the new version is in place at this path. Restart to use it.
     Restart(PathBuf),
-    /// Windows: run this installer once MimiClip has quit.
     Setup { package: PathBuf, dir: PathBuf },
-    /// Windows: unpack this ZIP over `dir` once MimiClip has quit.
     Portable { package: PathBuf, dir: PathBuf },
 }
 
-/// An update being downloaded and prepared on a background thread.
 pub struct Job {
     stage: Arc<Mutex<Stage>>,
     cancel: Arc<AtomicBool>,
@@ -255,14 +219,12 @@ fn run(plan: &Plan, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -
             })?;
             set(Stage::Installing);
             let done = install_binary(&bin, exe);
-            // The build folder is about a gigabyte; don't leave the download or it behind.
             let _ = std::fs::remove_dir_all(work);
             done.map(|()| Finish::Restart(exe.clone()))
         }
     }
 }
 
-/// Download `asset` and check it against the release's checksums.
 fn fetch_verified(asset: &Asset, sums: &Asset, work: &Path, set: Set, cancel: &AtomicBool) -> Result<PathBuf, String> {
     if let Some((free, _)) = crate::app::health::disk_space(work)
         && free < asset.size.saturating_mul(2) + (200 << 20)
@@ -284,25 +246,20 @@ fn fetch_verified(asset: &Asset, sums: &Asset, work: &Path, set: Set, cancel: &A
     Ok(path)
 }
 
-/// The prebuilt Linux program from the release's archive, once it has shown
-/// it runs here and is the expected version.
 fn prebuilt(archive: &Asset, sums: &Asset, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let tarball = fetch_verified(archive, sums, work, set, cancel)?;
     unpack_prebuilt(&tarball, version, work)
 }
 
+fn untar(tarball: &Path, into: &Path) -> bool {
+    let _ = std::fs::create_dir_all(into);
+    let mut tar = std::process::Command::new("tar");
+    tar.arg("-xzf").arg(tarball).arg("-C").arg(into).stdin(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 fn unpack_prebuilt(tarball: &Path, version: &str, work: &Path) -> Result<PathBuf, String> {
     let out = work.join("unpacked");
-    let _ = std::fs::create_dir_all(&out);
-    let ok = std::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(tarball)
-        .arg("-C")
-        .arg(&out)
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+    if !untar(tarball, &out) {
         return Err("Couldn't unpack the Linux download.".into());
     }
     let bin = find_file(&out, "mimiclip", 3).ok_or("The Linux download doesn't contain MimiClip.")?;
@@ -310,7 +267,6 @@ fn unpack_prebuilt(tarball: &Path, version: &str, work: &Path) -> Result<PathBuf
     Ok(bin)
 }
 
-/// Build the release's source with cargo, as `install.sh` does.
 fn build_from_source(tag: &str, version: &str, cargo: &Path, work: &Path, set: Set, cancel: &AtomicBool) -> Result<PathBuf, String> {
     const BUILD_SPACE: u64 = 3 << 30;
     if let Some((free, _)) = crate::app::health::disk_space(work)
@@ -326,15 +282,7 @@ fn build_from_source(tag: &str, version: &str, cargo: &Path, work: &Path, set: S
     let tarball = work.join("source.tar.gz");
     download(&url, &tarball, 0, set, cancel)?;
     let src = work.join("source");
-    let _ = std::fs::create_dir_all(&src);
-    let ok = std::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(&tarball)
-        .arg("-C")
-        .arg(&src)
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let ok = untar(&tarball, &src);
     let root = std::fs::read_dir(&src)
         .ok()
         .and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.join("Cargo.toml").is_file())))
@@ -352,9 +300,6 @@ fn build_from_source(tag: &str, version: &str, cargo: &Path, work: &Path, set: S
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Couldn't start cargo: {e}"))?;
-    // Progress is the number of packages compiled (Cargo.lock also lists
-    // other systems' packages, so it can't give a total). The output is kept
-    // for the error message if the build fails.
     let compiled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let err = child.stderr.take().unwrap();
     let reader = {
@@ -384,7 +329,6 @@ fn build_from_source(tag: &str, version: &str, cargo: &Path, work: &Path, set: S
     Ok(bin)
 }
 
-/// Wait for `child`, calling `tick` a few times a second; kill it on cancel.
 fn wait(child: &mut Child, cancel: &AtomicBool, tick: impl Fn()) -> Result<bool, String> {
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -458,7 +402,6 @@ fn download(url: &str, to: &Path, total: u64, set: Set, cancel: &AtomicBool) -> 
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
 
-/// The checksum `SHA256SUMS.txt` lists for `name` (`sha256sum` format).
 pub fn checksum_for(list: &str, name: &str) -> Option<String> {
     list.lines().find_map(|l| {
         let (hash, file) = l.trim().split_once(char::is_whitespace)?;
@@ -481,7 +424,6 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Runs `bin --version` and checks it says `version`.
 fn check_version(bin: &Path, version: &str) -> Result<(), String> {
     let out = std::process::Command::new(bin).arg("--version").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -493,8 +435,6 @@ fn check_version(bin: &Path, version: &str) -> Result<(), String> {
     }
 }
 
-/// Put `new` in place of `exe` in one step (a rename), so a running copy
-/// keeps working and nothing is left half-written.
 #[cfg(unix)]
 fn install_binary(new: &Path, exe: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -524,15 +464,10 @@ fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     })
 }
 
-/// Hand over to the new version: starts a helper that waits for this
-/// MimiClip to exit, installs if needed, and opens MimiClip again. The
-/// caller quits right after.
 pub fn finish(f: &Finish) -> Result<(), String> {
     #[cfg(unix)]
     {
         let Finish::Restart(exe) = f else { return Err("Not a Linux update.".into()) };
-        // Wait for this process to go (so the new one isn't sent to it as a
-        // second copy), then start the new version.
         let ok = crate::process::spawn_detached(
             std::process::Command::new("sh")
                 .arg("-c")
@@ -574,9 +509,6 @@ pub fn finish(f: &Finish) -> Result<(), String> {
     }
 }
 
-/// Runs after MimiClip has quit: installs the update, then opens MimiClip
-/// again (the old version if the update failed). Logs to update.log beside
-/// the download.
 #[cfg_attr(unix, allow(dead_code))]
 pub const WINDOWS_HELPER: &str = r#"param([int]$WaitPid, [string]$Mode, [string]$Package, [string]$AppDir)
 $ErrorActionPreference = 'Stop'
@@ -584,7 +516,6 @@ $log = Join-Path (Split-Path -Parent $Package) 'update.log'
 Start-Transcript -LiteralPath $log -Force | Out-Null
 try {
     Wait-Process -Id $WaitPid -Timeout 120 -ErrorAction SilentlyContinue
-    # Let MimiClip's helpers (ffmpeg) finish closing too.
     $prefix = $AppDir.TrimEnd('\') + '\'
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $deadline -and (Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })) {
@@ -639,7 +570,6 @@ mod tests {
         let none = release(&[SUMS]);
         assert!(matches!(linux_plan(&none, exe, true, false, cargo.clone()), Plan::Linux { binary: None, cargo: Some(_), .. }));
         assert!(matches!(linux_plan(&none, exe, true, false, None), Plan::Manual(_)));
-        // A prebuilt download is never used unchecked.
         let unsigned = release(&[&linux_asset("1.0.0")]);
         assert!(matches!(linux_plan(&unsigned, exe, true, false, cargo.clone()), Plan::Linux { binary: None, .. }));
         assert!(matches!(linux_plan(&both, exe, false, false, cargo.clone()), Plan::Manual(_)));
@@ -674,8 +604,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A Linux download (as package-linux.sh lays it out) unpacks, runs and
-    /// is checked for the right version.
     #[cfg(unix)]
     #[test]
     fn unpacks_the_linux_download() {
@@ -701,8 +629,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Installing over a file that is "running" (open) works, and leaves
-    /// nothing behind.
     #[cfg(unix)]
     #[test]
     fn replaces_the_program_in_one_step() {
@@ -719,11 +645,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Downloads and checks the newest release's files from GitHub, then
-    /// builds its source if it has no Linux download. Network, several
-    /// minutes. Installs into a scratch copy, never over the real program.
-    /// `MIMICLIP_UPDATE_TEST_DIR=<dir> cargo test --release live_update -- --ignored --nocapture`
-    /// (add `MIMICLIP_UPDATE_TEST_BETA=1` to include pre-releases)
     #[cfg(unix)]
     #[test]
     #[ignore]

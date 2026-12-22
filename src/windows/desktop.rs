@@ -1,4 +1,3 @@
-//! Windows display enumeration, shell integration and user preferences.
 use std::{os::windows::ffi::OsStrExt, path::PathBuf, ptr::null_mut};
 use windows_registry::CURRENT_USER;
 use windows_sys::Win32::{
@@ -10,6 +9,41 @@ use windows_sys::Win32::{
 
 pub fn profile() -> Option<PathBuf> {
     std::env::var_os("MIMICLIP_PROFILE").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+fn dpapi(data: &[u8], lock: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+    let from = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr().cast_mut() };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        if lock {
+            CryptProtectData(
+                &from,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut to,
+            )
+        } else {
+            CryptUnprotectData(&from, null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut to)
+        }
+    };
+    if ok == 0 || to.pbData.is_null() {
+        return None;
+    }
+    let out = unsafe { std::slice::from_raw_parts(to.pbData, to.cbData as usize) }.to_vec();
+    unsafe { LocalFree(to.pbData.cast()) };
+    Some(out)
+}
+
+pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+    dpapi(data, true)
+}
+
+pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    dpapi(data, false)
 }
 
 pub fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -54,6 +88,61 @@ pub fn monitors() -> Vec<Monitor> {
     result
 }
 
+pub fn hdr_white(name: &str) -> Option<u32> {
+    use windows_sys::Win32::Devices::Display::*;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Color {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        flags: u32,
+        encoding: i32,
+        bits: u32,
+        mode: i32,
+    }
+    unsafe {
+        let (mut paths_len, mut modes_len) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_len, &mut modes_len) != 0 {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths_len as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes_len as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths_len, paths.as_mut_ptr(), &mut modes_len, modes.as_mut_ptr(), null_mut())
+            != 0
+        {
+            return None;
+        }
+        let header = |kind: i32, size: usize, adapter: LUID, id: u32| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: kind,
+            size: size as u32,
+            adapterId: adapter,
+            id,
+        };
+        for path in &paths[..paths_len as usize] {
+            let (source, target) = (&path.sourceInfo, &path.targetInfo);
+            let mut info = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            info.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of_val(&info), source.adapterId, source.id);
+            if DisplayConfigGetDeviceInfo(&mut info.header) != 0 || string(&info.viewGdiDeviceName) != name {
+                continue;
+            }
+            let mut color = Color { header: header(15, size_of::<Color>(), target.adapterId, target.id), ..Default::default() };
+            let on = if DisplayConfigGetDeviceInfo(&mut color.header) == 0 {
+                color.mode == 2
+            } else {
+                color.header = header(9, size_of::<Color>() - 4, target.adapterId, target.id);
+                DisplayConfigGetDeviceInfo(&mut color.header) == 0 && color.flags & 0b110 == 0b010
+            };
+            if !on {
+                return None;
+            }
+            let mut level = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
+            level.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size_of_val(&level), target.adapterId, target.id);
+            let known = DisplayConfigGetDeviceInfo(&mut level.header) == 0 && level.SDRWhiteLevel > 0;
+            return Some(if known { level.SDRWhiteLevel * 80 / 1000 } else { crate::hdr::USUAL_WHITE });
+        }
+    }
+    None
+}
+
 pub fn gpu_names() -> Vec<String> {
     let mut names = Vec::new();
     let mut dev = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
@@ -76,7 +165,6 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
         (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
     }
 }
-/// The program of a process that is still running.
 pub fn running_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -90,15 +178,20 @@ pub fn running_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+pub fn front_pid() -> u32 {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+    }
+    pid
+}
+
 pub struct Front {
     pub pid: u32,
     pub path: PathBuf,
-    /// A borderless or fullscreen window that covers its whole monitor, as
-    /// games do. Maximized windows don't count.
     pub fills_screen: bool,
 }
 
-/// The app in front, unless it's MimiClip.
 pub fn front() -> Option<Front> {
     let mut pid = 0;
     let window = unsafe { GetForegroundWindow() };
@@ -144,7 +237,6 @@ pub fn reveal(path: &std::path::Path) {
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Where Setup installed MimiClip for this account, if it did.
 pub fn install_location() -> Option<PathBuf> {
     CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MimiClip")
@@ -152,6 +244,10 @@ pub fn install_location() -> Option<PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+}
+pub fn steam_folder() -> Option<PathBuf> {
+    let path = CURRENT_USER.open(r"Software\Valve\Steam").and_then(|k| k.get_string("SteamPath")).ok()?;
+    Some(PathBuf::from(path.replace('/', "\\")))
 }
 pub fn login_enabled() -> bool {
     CURRENT_USER.open(RUN).and_then(|k| k.get_string("MimiClip")).is_ok()

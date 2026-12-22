@@ -45,13 +45,11 @@ for tool in ffmpeg ffprobe gpu-screen-recorder; do
 done
 
 if [ -f Cargo.toml ]; then
-    # A source checkout: build it.
     command -v cargo >/dev/null || { echo 'Install Rust and Cargo from https://rustup.rs' >&2; exit 1; }
     target=${CARGO_TARGET_DIR:-target}
     cargo build --release --locked --target-dir "$target"
     built="$target/release/mimiclip"
 else
-    # An unpacked Linux release download: the program is already built.
     built=bin/mimiclip
     [ -x "$built" ] || { echo 'bin/mimiclip is missing from this folder.' >&2; exit 1; }
 fi

@@ -1,5 +1,3 @@
-//! Bounded session log. Record structured facts, never clip names, window
-//! titles, raw commands, application audio names or arbitrary error payloads.
 use std::{
     collections::VecDeque,
     fs::{self, File},
@@ -173,7 +171,6 @@ pub fn error(area: &'static str, msg: impl AsRef<str>) {
     record(Level::Error, area, msg.as_ref());
 }
 
-// Only keep known error classes from FFmpeg. Its raw stderr can quote inputs.
 pub fn failure(s: &str) -> &'static str {
     let lower = s.to_ascii_lowercase();
     for (needle, reason) in [

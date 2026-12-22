@@ -43,46 +43,40 @@ pub struct Pixels {
     pub data: Vec<u8>,
 }
 
-pub fn render(title: &str, body: &str) -> Pixels {
-    let ctx = egui::Context::default();
-    theme::install(&ctx);
-    let ppp = SCALE as f32;
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(W, H));
-    let input = || {
-        let mut i = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        i.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-        i
-    };
-    let kitty = image::load_from_memory(crate::app::KITTY_PNG).ok().map(|i| {
-        let i = i.resize(96, 96, image::imageops::FilterType::Lanczos3).to_rgba8();
-        egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw())
-    });
-    let mut textures: std::collections::HashMap<egui::TextureId, egui::ColorImage> = Default::default();
-    let mut tex_handle = None;
-    let mut out = None;
-    for _ in 0..2 {
-        let full = ctx.run_ui(input(), |ui| {
-            let ctx = ui.ctx().clone();
-            ctx.set_pixels_per_point(ppp);
-            if tex_handle.is_none()
-                && let Some(k) = &kitty
-            {
-                tex_handle = Some(ctx.load_texture("kitty", k.clone(), egui::TextureOptions::LINEAR));
-            }
-            let p = ctx.layer_painter(egui::LayerId::background());
-            paint(&p, screen, title, body, tex_handle.as_ref());
+pub struct Canvas {
+    ctx: egui::Context,
+    textures: std::collections::HashMap<egui::TextureId, egui::ColorImage>,
+    size: Vec2,
+    ppp: f32,
+}
+
+impl Canvas {
+    pub fn new(size: Vec2, ppp: f32) -> Canvas {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut c = Canvas { ctx, textures: Default::default(), size, ppp };
+        c.draw(|_, _| {});
+        c
+    }
+
+    pub fn draw(&mut self, paint: impl Fn(&egui::Painter, Rect)) -> Vec<[u8; 4]> {
+        let (screen, ppp) = (Rect::from_min_size(Pos2::ZERO, self.size), self.ppp);
+        let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut full = self.ctx.run_ui(input, |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            paint(&ui.ctx().layer_painter(egui::LayerId::background()), screen);
         });
         for (id, deltas) in &full.textures_delta.set {
             for delta in deltas {
                 let egui::ImageData::Color(img) = &delta.image;
                 match delta.pos {
                     None => {
-                        textures.insert(*id, (**img).clone());
+                        self.textures.insert(*id, (**img).clone());
                     }
                     Some([x0, y0]) => {
-                        if let Some(t) = textures.get_mut(id) {
-                            let tw = t.width();
-                            let iw = img.width();
+                        if let Some(t) = self.textures.get_mut(id) {
+                            let (tw, iw) = (t.width(), img.width());
                             let dst = t.pixels_mut();
                             for (y, row) in img.pixels().chunks_exact(iw).enumerate() {
                                 dst[(y0 + y) * tw + x0..(y0 + y) * tw + x0 + iw].copy_from_slice(row);
@@ -92,19 +86,29 @@ pub fn render(title: &str, body: &str) -> Pixels {
                 }
             }
         }
-        out = Some(full);
+        full.textures_delta.clear();
+        let prims = self.ctx.tessellate(full.shapes, ppp);
+        let (w, h) = ((self.size.x * ppp) as usize, (self.size.y * ppp) as usize);
+        let mut px = vec![[0u8; 4]; w * h];
+        for p in &prims {
+            let epaint::Primitive::Mesh(mesh) = &p.primitive else { continue };
+            let Some(tex) = self.textures.get(&mesh.texture_id) else { continue };
+            raster(&mut px, w, h, mesh, tex, p.clip_rect, ppp);
+        }
+        px
     }
-    let full = out.unwrap_or_default();
-    let prims = ctx.tessellate(full.shapes, ppp);
-    let (w, h) = ((W * ppp) as usize, (H * ppp) as usize);
-    let mut px = vec![[0u8; 4]; w * h];
-    for p in &prims {
-        let epaint::Primitive::Mesh(mesh) = &p.primitive else { continue };
-        let Some(tex) = textures.get(&mesh.texture_id) else { continue };
-        raster(&mut px, w, h, mesh, tex, p.clip_rect, ppp);
-    }
+}
+
+pub fn render(title: &str, body: &str) -> Pixels {
+    let mut canvas = Canvas::new(Vec2::new(W, H), SCALE as f32);
+    let kitty = image::load_from_memory(crate::app::KITTY_PNG).ok().map(|i| {
+        let i = i.resize(96, 96, image::imageops::FilterType::Lanczos3).to_rgba8();
+        let picture = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+        canvas.ctx.load_texture("kitty", picture, egui::TextureOptions::LINEAR)
+    });
+    let px = canvas.draw(|p, screen| paint(p, screen, title, body, kitty.as_ref()));
     let data = px.iter().flat_map(|[r, g, b, a]| [*b, *g, *r, *a]).collect();
-    Pixels { w, h, data }
+    Pixels { w: (W * SCALE as f32) as usize, h: (H * SCALE as f32) as usize, data }
 }
 
 fn paint(p: &egui::Painter, screen: Rect, title: &str, body: &str, kitty: Option<&egui::TextureHandle>) {

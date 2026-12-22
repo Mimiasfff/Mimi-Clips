@@ -28,7 +28,6 @@ impl App {
     }
 
     pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
-        // Games only recording shows only what counts as a game.
         let game = if self.games_only() { self.games.game_now() } else { self.games.current() };
         let Some(game) = game else { return };
         let icon = self.game_icon(ui.ctx(), &game);
@@ -55,8 +54,9 @@ impl App {
         let counts = self.lib.folder_counts(self.last_shots);
         let folders = self.cfg.folders.clone();
         if folders.is_empty() {
-            ui.label(RichText::new("Make folders to sort your clips.").font(font(11.5)).color(FAINT()));
+            ui.label(RichText::new("Press + to sort clips into folders").font(font(11.5)).color(FAINT()));
         }
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
         for f in &folders {
             let sel = self.folder_filter.as_deref() == Some(f.as_str());
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
@@ -72,7 +72,7 @@ impl App {
                 folder_color(&self.cfg.folders, f),
             );
             let galley = ui.painter().layout_no_wrap(f.clone(), font(13.0), if sel { WHITE() } else { TEXT() });
-            ui.painter_at(rect.shrink2(Vec2::new(0.0, 0.0)).with_max_x(rect.right() - 30.0)).galley(
+            ui.painter_at(rect.with_max_x(rect.right() - 30.0)).galley(
                 rect.left_center() + Vec2::new(24.0, -galley.size().y / 2.0),
                 galley,
                 TEXT(),
@@ -100,6 +100,7 @@ impl App {
                 }
             });
         }
+        ui.spacing_mut().item_spacing.y = spacing;
     }
 
     pub(super) fn home_view(&self) -> View {
@@ -122,11 +123,8 @@ impl App {
     }
 
     pub(super) fn trash_clips(&mut self, paths: &[PathBuf]) {
-        let mut failed = Vec::new();
+        let failed = self.lib.trash(paths);
         for p in paths {
-            if let Err(e) = self.lib.trash(p) {
-                failed.push(e);
-            }
             self.selected.remove(p);
             if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
                 self.editor = None;
@@ -142,8 +140,7 @@ impl App {
     }
 
     pub(super) fn selection_bar(&mut self, ui: &mut egui::Ui) {
-        let paths = self.selected_paths();
-        let (all_fav, has, size, common) = {
+        let (paths, all_fav, has, size, common) = {
             let picked: Vec<&Clip> = self.lib.clips.iter().filter(|c| self.selected.contains(&c.path)).collect();
             let has: Vec<(String, bool)> = self
                 .cfg
@@ -152,7 +149,8 @@ impl App {
                 .map(|f| (f.clone(), !picked.is_empty() && picked.iter().all(|c| c.meta.folders.contains(f))))
                 .collect();
             let common = picked.first().map(|c| c.meta.game.clone()).filter(|g| picked.iter().all(|c| &c.meta.game == g));
-            (picked.iter().all(|c| c.meta.favorite), has, picked.iter().map(|c| c.size).sum::<u64>(), common)
+            let paths: Vec<PathBuf> = picked.iter().map(|c| c.path.clone()).collect();
+            (paths, picked.iter().all(|c| c.meta.favorite), has, picked.iter().map(|c| c.size).sum::<u64>(), common)
         };
         let mut act: Option<&str> = None;
         let mut folder: Option<(String, bool)> = None;
@@ -163,7 +161,7 @@ impl App {
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(RichText::new(format!("{} selected", paths.len())).font(font_bold(14.0)).color(WHITE()));
                     ui.label(RichText::new(human_size(size)).font(mono(12.0)).color(DIM()));
@@ -189,40 +187,45 @@ impl App {
                     if ui.button("Change game…").clicked() {
                         act = Some("game");
                     }
+                    if ui.button("Export…").on_hover_text("Export them all, one after another").clicked() {
+                        act = Some("export");
+                    }
                     if ui.button("Copy").on_hover_text("Ctrl+C · paste into Discord, a chat or a folder").clicked() {
                         act = Some("copy");
                     }
                     if ui.button(RichText::new("Move to trash…").color(RED())).clicked() {
                         act = Some("trash");
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Clear").on_hover_text("Esc").clicked() {
-                            act = Some("clear");
-                        }
-                        ui.label(RichText::new("Ctrl+click to add · Shift+click for a range").font(font(11.5)).color(FAINT()));
-                    });
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let button = |text: &str| {
+                        ui.painter().layout_no_wrap(text.into(), font.clone(), WHITE()).size().x + 2.0 * ui.spacing().button_padding.x + 8.0
+                    };
+                    let spare = ui.available_size_before_wrap().x - button("Select all") - button("Clear");
+                    if spare > 0.0 {
+                        ui.add_space(spare);
+                    }
+                    let all = ui.button("Select all").on_hover_text("Ctrl+A · Ctrl+click adds one, Shift+click adds a range");
+                    self.select_all |= all.clicked();
+                    if ui.button("Clear").on_hover_text("Esc").clicked() {
+                        act = Some("clear");
+                    }
                 });
             });
         if let Some((f, add)) = folder {
-            for p in &paths {
-                self.lib.update_meta(p, |m| {
-                    m.folders.retain(|x| *x != f);
-                    if add {
-                        m.folders.push(f.clone());
-                    }
-                });
-            }
+            self.lib.update_many(&paths, |m| {
+                m.folders.retain(|x| *x != f);
+                if add {
+                    m.folders.push(f.clone());
+                }
+            });
         }
         match act {
-            Some("fav") => {
-                for p in &paths {
-                    self.lib.update_meta(p, |m| m.favorite = !all_fav);
-                }
-            }
+            Some("export") => self.open_batch(paths),
+            Some("fav") => self.lib.update_many(&paths, |m| m.favorite = !all_fav),
             Some("newfolder") => self.edit = Some(Edit::Folder(None, String::new())),
             Some("game") => self.edit = Some(Edit::Game(paths, common.unwrap_or_default())),
             Some("trash") => self.ask_trash(paths),
-            Some("copy") => self.copy_files(paths),
+            Some("copy") => self.copy_files(&paths),
             Some("clear") => self.selected.clear(),
             _ => {}
         }
@@ -325,9 +328,7 @@ impl App {
                     }
                 }
                 Edit::Game(paths, _) => {
-                    for p in &paths {
-                        self.lib.set_game(p, &name);
-                    }
+                    self.lib.update_many(&paths, |m| m.game.clone_from(&name));
                     self.toast(format!("Game set to {name}"), GREEN());
                 }
                 Edit::AddGame(path, _) => {
@@ -373,12 +374,13 @@ impl App {
 
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Automatic detection");
-            ui.label(
-                RichText::new(
-                    if cfg!(windows) {"While recording, MimiClip checks the foreground app. It uses the Steam folder name or the executable name, and keeps the last game briefly when you switch away."} else { "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar." },
-                )
-                .color(DIM()),
+            theme::card_title(ui, "Automatic detection");
+            settings::hint(
+                ui,
+                if cfg!(windows) {
+                    "MimiClip names each clip after the game you're playing. While recording, it checks the app in front and uses its Steam folder name or program name. It keeps the last game for a moment when you switch away."
+                } else { "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar."
+                },
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -409,15 +411,15 @@ impl App {
             }
         });
         ui.add_space(12.0);
+        self.profiles_card(ui);
+        ui.add_space(12.0);
 
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Your games");
-            ui.label(
-                RichText::new(
-                    "Something not detected, or detected with the wrong name? Add its program file (the game executable) and give it a name. Your games are always checked first.",
-                )
-                .color(DIM()),
+            theme::card_title(ui, "Your games");
+            settings::hint(
+                ui,
+                "Something not detected, or detected with the wrong name? Add its program file (the game executable) and give it a name.",
             );
             ui.add_space(8.0);
             let mut remove = None;
@@ -456,7 +458,7 @@ impl App {
             if theme::primary_button(ui, "  Add a game…  ", BLUE(), true).clicked()
                 && let Some(path) = rfd::FileDialog::new().set_title("Pick the game's program file").pick_file()
             {
-                let stem = path.file_stem().map(|s| s.to_string_lossy().replace(['_', '-', '.'], " ")).unwrap_or_default();
+                let stem = path.file_stem().map_or_default(|s| s.to_string_lossy().replace(['_', '-', '.'], " "));
                 self.edit = Some(Edit::AddGame(path, stem.trim().to_string()));
             }
         });

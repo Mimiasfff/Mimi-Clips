@@ -1,8 +1,6 @@
-# Build a portable local Windows folder with the installed FFmpeg tools.
 [CmdletBinding()]
 param(
     [string]$Destination = (Join-Path $PSScriptRoot 'target\MimiClip-Windows'),
-    # Gyan.FFmpeg 8.1.1 portable x64 ZIP from WinGet.
     [string]$NvencArchive,
     [switch]$Test
 )

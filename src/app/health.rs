@@ -8,6 +8,10 @@ const CRASH_WINDOW: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub struct Health {
+    #[cfg(windows)]
+    screen_checked: Option<Instant>,
+    #[cfg(windows)]
+    pub(super) screen_white: Option<u32>,
     pub disk: Option<(u64, u64)>,
     checked: Option<Instant>,
     warned: bool,
@@ -103,6 +107,21 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn follow_hdr(&mut self) {
+        if self.health.screen_checked.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        self.health.screen_checked = Some(Instant::now());
+        self.health.screen_white = crate::recorder::hdr_white(&self.cfg);
+        if self.rec.hdr_changed(&self.cfg) && !self.in_session() && !self.rec.save_pending() {
+            self.rec.stop();
+            self.start_buffer();
+            let what = if self.health.screen_white.is_some() { "on" } else { "off" };
+            self.toast(format!("HDR was switched {what}, so the replay buffer started again"), BLUE());
+        }
+    }
+
     pub(super) fn has_room_for(&mut self, bytes: u64, what: &str) -> bool {
         self.refresh_disk(true);
         let Some((free, _)) = self.health.disk else { return true };
@@ -183,7 +202,7 @@ impl App {
         if free >= LOW_SPACE || self.health.banner_hidden {
             return;
         }
-        let full = free < self.save_estimate(self.cfg.replay_seconds) + SAVE_MARGIN;
+        let full = free < self.save_estimate(self.replay_secs()) + SAVE_MARGIN;
         let col = if full { RED() } else { PINK() };
         egui::Frame::new()
             .fill(col.gamma_multiply(0.14))

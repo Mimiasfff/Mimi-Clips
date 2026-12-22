@@ -1,34 +1,20 @@
-//! Games only recording: the replay buffer starts when a game opens and stops a
-//! while after it closes. The other choice, full desktop, records whenever the
-//! buffer is on. A buffer the user starts or stops by hand is left alone until
-//! the game changes.
 use super::*;
 use crate::config::RecordWhen;
 
 #[derive(Default)]
 pub(super) struct AutoRecord {
-    /// The running buffer belongs to a game, so it stops after the game closes.
     pub started: bool,
-    /// The user stopped the buffer during this game, so it isn't started again
-    /// for the same game.
     pub held: Option<String>,
 }
 
-/// What the watcher sees this frame.
 struct Seen {
     running: bool,
-    /// The recorder is idle and ready, so the buffer can start.
     can_start: bool,
-    /// The recorder crashed and MimiClip is about to restart it.
     restarting: bool,
-    /// The game running now.
     game: Option<String>,
-    /// The game running now, or one that closed within the stop delay.
     recent: Option<String>,
-    /// How long ago a game was seen.
     last_seen: Option<Duration>,
     delay: Duration,
-    /// A clip is being saved.
     saving: bool,
 }
 
@@ -37,7 +23,6 @@ enum Step {
     Nothing,
     Start(String),
     Stop,
-    /// Look again after this long.
     Check(Duration),
 }
 
@@ -94,20 +79,16 @@ impl App {
         Duration::from_secs(u64::from(self.cfg.game_stop_delay))
     }
 
-    /// The user started or stopped the buffer themselves.
     pub(super) fn buffer_toggled_by_hand(&mut self, started: bool) {
         if !self.games_only() {
             self.auto = AutoRecord::default();
         } else if started {
-            // Started during a game, it stops with the game. Started on the
-            // desktop, it runs until the user stops it.
             self.auto = AutoRecord { started: self.games.game_now().is_some(), held: None };
         } else {
             self.auto = AutoRecord { started: false, held: self.games.game_within(self.stop_delay()) };
         }
     }
 
-    /// Starts and stops the buffer with games. Cheap enough to run every frame.
     pub(super) fn auto_record(&mut self, ctx: &egui::Context) {
         if !self.games_only() || !self.buffer_autostarted {
             self.auto = AutoRecord::default();
@@ -122,7 +103,7 @@ impl App {
             recent: self.games.game_within(delay),
             last_seen: self.games.game_last_seen(),
             delay,
-            saving: self.rec.save_pending(),
+            saving: self.rec.save_pending() || self.in_session(),
         };
         match self.auto.next(seen) {
             Step::Nothing => {}
@@ -147,16 +128,14 @@ impl App {
         }
     }
 
-    /// Settings › Recording › When to record.
     pub(super) fn when_to_record_card(&mut self, ui: &mut egui::Ui) {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "When to record");
+            theme::card_title(ui, "When to record");
             let before = self.cfg.record_when;
             ui.radio_value(&mut self.cfg.record_when, RecordWhen::Always, "Full desktop: whenever the replay buffer is on");
             ui.radio_value(&mut self.cfg.record_when, RecordWhen::GamesOnly, "Games only: start when a game opens, stop after it closes");
             if before != self.cfg.record_when {
-                // A buffer that's already running stops once no game is.
                 self.auto = AutoRecord { started: self.games_only() && self.rec.is_running(), held: None };
             }
             if !self.games_only() {
@@ -179,7 +158,7 @@ impl App {
                         }
                     });
             });
-            ui.checkbox(&mut self.cfg.game_record_notify, "Tell me when recording starts and stops");
+            theme::switch(ui, &mut self.cfg.game_record_notify, "Tell me when recording starts and stops");
             settings::hint(
                 ui,
                 if cfg!(windows) {
@@ -239,7 +218,6 @@ mod decide {
         assert_eq!(auto.next(seen(false, Some("VALORANT"), None)), Step::Start("VALORANT".into()));
         auto.started = true;
         assert_eq!(auto.next(seen(true, Some("VALORANT"), None)), Step::Nothing);
-        // Closed 30 s ago: keep recording, look again when the delay is up.
         assert_eq!(auto.next(seen(true, None, Some("VALORANT"))), Step::Check(Duration::from_secs(91)));
         assert_eq!(auto.next(seen(true, None, None)), Step::Stop);
         assert!(!auto.started);
@@ -262,9 +240,7 @@ mod decide {
     fn a_buffer_stopped_by_hand_stays_off_for_that_game() {
         let mut auto = AutoRecord { started: false, held: Some("VALORANT".into()) };
         assert_eq!(auto.next(seen(false, Some("VALORANT"), None)), Step::Nothing);
-        // Another game starts it again.
         assert_eq!(auto.next(seen(false, Some("Fortnite"), None)), Step::Start("Fortnite".into()));
-        // So does the same game once it has closed.
         let mut auto = AutoRecord { started: false, held: Some("VALORANT".into()) };
         assert_eq!(auto.next(seen(false, None, None)), Step::Nothing);
         assert_eq!(auto.next(seen(false, Some("VALORANT"), None)), Step::Start("VALORANT".into()));

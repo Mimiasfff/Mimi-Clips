@@ -75,15 +75,13 @@ pub struct Encoder {
     pub codec: Codec,
     pub api: Api,
     pub device: Option<PathBuf>,
-    /// Set only when a real test encode succeeded with the bundled older
-    /// NVENC runtime. The user-facing encoder key stays driver-independent.
     #[cfg(windows)]
     #[serde(default)]
     pub compat: bool,
 }
 
 impl Encoder {
-    fn candidate(name: &str, codec: Codec, api: Api, device: Option<PathBuf>) -> Self {
+    pub fn candidate(name: &str, codec: Codec, api: Api, device: Option<PathBuf>) -> Self {
         Self {
             name: name.to_owned(),
             codec,
@@ -196,11 +194,9 @@ fn fingerprint(listing: &str) -> u64 {
     listing.hash(&mut h);
     #[cfg(windows)]
     {
-        // Invalidate stale results after a driver update, compatibility helper
-        // installation or a change to the hardware test.
         "windows-video-v2".hash(&mut h);
         crate::desktop::gpu_names().hash(&mut h);
-        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join("System32");
+        let system = std::env::var_os("SystemRoot").map_or_default(PathBuf::from).join("System32");
         for file in
             [crate::process::compat_path(), system.join("nvEncodeAPI64.dll"), system.join("amfrt64.dll"), system.join("libmfxhw64.dll")]
         {
@@ -396,16 +392,29 @@ pub fn encoder_args(e: &Encoder, rc: RateControl, fps: u32) -> EncoderArgs {
     a
 }
 
+pub fn keep_hdr(e: &Encoder, a: &mut EncoderArgs) {
+    a.filter_tail = match e.api {
+        Api::Vaapi | Api::Vulkan => "format=p010,hwupload",
+        Api::Software => "format=yuv420p10le",
+        _ => "format=p010le",
+    }
+    .into();
+    if e.codec == Codec::Hevc && e.api != Api::Software {
+        a.codec.extend(["-profile:v".into(), "main10".into()]);
+    }
+    for (k, v) in [("-color_primaries", "bt2020"), ("-color_trc", "smpte2084"), ("-colorspace", "bt2020nc"), ("-color_range", "tv")] {
+        a.codec.extend([k.to_string(), v.to_string()]);
+    }
+}
+
 pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
     list.iter().filter(|e| e.codec == codec).min_by_key(|e| e.api.rank())
 }
 
-/// A sound device an audio track can record.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioDevice {
     pub id: String,
     pub name: String,
-    /// Outputs record everything that plays on them, inputs what comes in.
     pub output: bool,
 }
 
@@ -426,8 +435,6 @@ pub fn gsr_info() -> GsrInfo {
     GsrInfo { audio_devices: crate::audio::devices(), ..Default::default() }
 }
 
-/// gpu-screen-recorder lists devices as `name|description`. Outputs are the
-/// monitors of PulseAudio/PipeWire sinks.
 #[cfg_attr(windows, allow(dead_code))]
 fn gsr_devices(list: Vec<(String, String)>) -> Vec<AudioDevice> {
     list.into_iter()
@@ -514,8 +521,6 @@ mod windows_tests {
 
     #[test]
     fn only_supported_codecs_are_offered() {
-        // Simulated probe results cover hardware without NVENC, H.264-only,
-        // H.264 + HEVC, and newer AV1-capable hardware.
         for count in 0..=3 {
             let supported = &Codec::ALL[..count];
             let list: Vec<_> = CANDIDATES

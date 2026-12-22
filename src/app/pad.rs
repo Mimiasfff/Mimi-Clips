@@ -1,9 +1,7 @@
-//! Settings › Hotkeys › Controller: which buttons do what.
 use super::*;
 use crate::controller::{self, Action, Family};
 
 impl App {
-    /// Waits for the buttons of a new combo, while the settings page shows.
     pub(super) fn poll_pad_capture(&mut self, ctx: &egui::Context) {
         let Some(action) = self.pad_capture else { return };
         if self.view != View::Settings || self.settings_page != SettingsPage::Hotkeys || !self.cfg.controller.enabled {
@@ -26,8 +24,8 @@ impl App {
     pub(super) fn controller_card(&mut self, ui: &mut egui::Ui) {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Controller");
-            ui.checkbox(&mut self.cfg.controller.enabled, "Use controller buttons as shortcuts");
+            theme::card_title(ui, "Controller");
+            theme::switch(ui, &mut self.cfg.controller.enabled, "Use controller buttons as shortcuts");
             if !self.cfg.controller.enabled {
                 settings::hint(ui, "Hold buttons together, like View + RB, to save a clip without reaching for the keyboard.");
                 return;
@@ -102,7 +100,7 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.cfg.controller.hold_ms, 0..=1500).step_by(50.0).suffix(" ms"));
             });
             if cfg!(windows) {
-                ui.checkbox(&mut self.cfg.controller.rumble, "Rumble when a clip, mark or screenshot is taken");
+                theme::switch(ui, &mut self.cfg.controller.rumble, "Rumble when a clip, mark or screenshot is taken");
             }
             settings::hint(
                 ui,

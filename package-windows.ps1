@@ -1,4 +1,3 @@
-# Build the release assets locally. Nothing is uploaded.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$NvencArchive,

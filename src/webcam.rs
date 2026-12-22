@@ -1,8 +1,3 @@
-//! Webcam layer: records a camera next to the replay buffer, in its own
-//! FFmpeg process, so the game recording never waits on it or breaks with it.
-//! The camera goes into short rolling pieces stamped with the real time.
-//! Saving a clip cuts the same stretch into a small `.webcam` file next to
-//! the clip, and exports draw it over the video. Nothing else keeps it.
 use crate::config::WebcamSettings;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -12,16 +7,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Camera {
-    /// What FFmpeg opens: the name on Windows, the /dev/video path on Linux.
     pub id: String,
     pub name: String,
 }
 
-/// The cameras on this computer. Listing them doesn't turn any on.
 #[cfg(windows)]
 pub fn cameras() -> Vec<Camera> {
     let out = crate::process::command("ffmpeg").args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]).output();
-    out.map(|o| parse_dshow(&String::from_utf8_lossy(&o.stderr))).unwrap_or_default()
+    out.map_or_default(|o| parse_dshow(&String::from_utf8_lossy(&o.stderr)))
 }
 
 #[cfg(unix)]
@@ -31,7 +24,6 @@ pub fn cameras() -> Vec<Camera> {
     for e in dir.flatten() {
         let sys = e.path();
         let read = |f: &str| std::fs::read_to_string(sys.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
-        // A camera's first node takes pictures; the others carry metadata.
         if read("index") != "0" {
             continue;
         }
@@ -43,7 +35,6 @@ pub fn cameras() -> Vec<Camera> {
     found
 }
 
-/// `[dshow @ 0123] "Integrated Camera" (video)` lines of `-list_devices`.
 #[cfg_attr(unix, allow(dead_code))]
 fn parse_dshow(text: &str) -> Vec<Camera> {
     text.lines()
@@ -56,19 +47,16 @@ fn parse_dshow(text: &str) -> Vec<Camera> {
         .collect()
 }
 
-/// The camera file that goes with a clip.
 pub fn sidecar(clip: &Path) -> PathBuf {
     clip.with_extension("webcam")
 }
 
-/// The real time now, in Unix seconds.
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 const PIECE_SECS: u32 = 2;
 
-/// What FFmpeg reads the camera from: the options before `-i`, then the input.
 struct Input {
     options: Vec<String>,
     source: String,
@@ -94,19 +82,41 @@ fn camera_input(cfg: &WebcamSettings, plain: bool) -> Input {
     }
 }
 
-/// Records the camera while the replay buffer runs.
+#[derive(Default)]
+struct Keep {
+    secs: f64,
+    hold: Option<f64>,
+}
+
+impl Keep {
+    fn cutoff(&self, now: f64) -> f64 {
+        let usual = now - self.secs - 20.0;
+        self.hold.map_or(usual, |h| usual.min(h - 10.0))
+    }
+}
+
+fn prune(dir: &Path, cutoff: f64, gone: &mut usize) {
+    for (name, _, end) in pieces(&std::fs::read_to_string(dir.join("cam.csv")).unwrap_or_default()).into_iter().skip(*gone) {
+        if end >= cutoff {
+            break;
+        }
+        let _ = std::fs::remove_file(dir.join(name));
+        *gone += 1;
+    }
+}
+
 pub struct CamRecorder {
+    base: PathBuf,
     dir: PathBuf,
+    keep: Arc<Mutex<Keep>>,
+    pruning: Option<Arc<()>>,
     child: Option<Child>,
     #[cfg(windows)]
     _job: Option<std::os::windows::io::OwnedHandle>,
     since: Option<Instant>,
     errors: Arc<Mutex<Vec<String>>>,
-    /// Why it stopped, if it stopped by itself.
     pub problem: Option<String>,
-    /// Waits a while before trying again after a problem.
     retry_at: Option<Instant>,
-    /// A camera that won't open as asked is tried once more as it likes.
     plain: bool,
 }
 
@@ -119,7 +129,10 @@ impl Default for CamRecorder {
 impl CamRecorder {
     pub fn in_dir(dir: PathBuf) -> Self {
         CamRecorder {
-            dir,
+            dir: dir.clone(),
+            base: dir,
+            keep: Arc::default(),
+            pruning: None,
             child: None,
             #[cfg(windows)]
             _job: None,
@@ -131,7 +144,6 @@ impl CamRecorder {
         }
     }
 
-    /// Where the pieces are, for [`cut`].
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -143,8 +155,8 @@ impl CamRecorder {
         }
         self.child = None;
         let quick = self.since.is_some_and(|s| s.elapsed() < Duration::from_secs(5));
-        let said = self.errors.lock().map(|e| e.join(" ")).unwrap_or_default();
-        crate::diagnostics::warn("Webcam", format!("The camera stopped: {}", if said.is_empty() { "no reason given" } else { &said }));
+        let said = self.errors.lock().map_or_default(|e| e.join(" "));
+        crate::diagnostics::warn("Webcam", format!("The camera stopped: {}", crate::diagnostics::failure(&said)));
         if quick && !self.plain {
             self.plain = true;
         } else {
@@ -158,23 +170,22 @@ impl CamRecorder {
         self.retry_at.is_none_or(|t| Instant::now() >= t)
     }
 
-    /// Starts recording, keeping a little more than `keep_secs`.
     pub fn start(&mut self, cfg: &WebcamSettings, keep_secs: u32) {
         self.spawn(camera_input(cfg, self.plain), cfg.height, keep_secs);
     }
 
     fn spawn(&mut self, input: Input, height: u32, keep_secs: u32) {
         self.kill();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        self.dir = self.base.join(format!("run-{}", (now() * 1000.0) as u64));
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
             self.problem = Some(e.to_string());
             self.retry_at = Some(Instant::now() + Duration::from_secs(60));
             return;
         }
-        let wrap = (keep_secs + 20).div_ceil(PIECE_SECS) + 2;
+        if let Ok(mut k) = self.keep.lock() {
+            k.secs = f64::from(keep_secs);
+        }
         let height = height.clamp(240, 1080);
-        // Every frame is stamped with the real time and the pieces keep it in
-        // their list, so a clip finds its stretch of camera by the clock.
         let mut cmd = crate::process::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
             .args(&input.options)
@@ -182,16 +193,14 @@ impl CamRecorder {
             .args(["-an", "-vf", &format!("scale=-2:{height}:flags=bicubic,format=yuv420p")])
             .args(["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", "26", "-g", "30"])
             .args(["-copyts", "-f", "segment", "-segment_time", &PIECE_SECS.to_string(), "-segment_format", "matroska"])
-            .args(["-reset_timestamps", "1", "-segment_wrap", &wrap.to_string(), "-segment_list_type", "csv", "-segment_list"])
+            .args(["-reset_timestamps", "1", "-segment_list_type", "csv", "-segment_list"])
             .arg(self.dir.join("cam.csv"))
-            .arg(self.dir.join("cam%03d.mkv"))
+            .arg(self.dir.join("cam%06d.mkv"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         match cmd.spawn() {
             Ok(mut child) => {
-                // The camera turns off with MimiClip, even if MimiClip crashes.
-                // (On Linux the command already asks for that.)
                 #[cfg(windows)]
                 {
                     self._job = crate::recorder::guard(&child).ok();
@@ -210,6 +219,7 @@ impl CamRecorder {
                     });
                 }
                 self.errors = errors;
+                self.prune_in_background();
                 self.child = Some(child);
                 self.since = Some(Instant::now());
                 self.problem = None;
@@ -222,7 +232,31 @@ impl CamRecorder {
         }
     }
 
+    fn prune_in_background(&mut self) {
+        let alive = Arc::new(());
+        let (watch, keep, dir) = (Arc::downgrade(&alive), self.keep.clone(), self.dir.clone());
+        self.pruning = Some(alive);
+        std::thread::spawn(move || {
+            let mut gone = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                if watch.upgrade().is_none() {
+                    break;
+                }
+                let cutoff = keep.lock().map_or(0.0, |k| k.cutoff(now()));
+                prune(&dir, cutoff, &mut gone);
+            }
+        });
+    }
+
+    pub fn keep(&self, secs: u32, hold: Option<f64>) {
+        if let Ok(mut k) = self.keep.lock() {
+            *k = Keep { secs: f64::from(secs), hold };
+        }
+    }
+
     fn kill(&mut self) {
+        self.pruning = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -234,14 +268,14 @@ impl CamRecorder {
         }
     }
 
-    /// Deletes the pieces once the camera is off.
     pub fn wipe(&self) {
-        if self.child.is_none() {
-            let _ = std::fs::remove_dir_all(&self.dir);
+        for run in std::fs::read_dir(&self.base).into_iter().flatten().flatten().map(|e| e.path()) {
+            if self.child.is_none() || run != self.dir {
+                let _ = std::fs::remove_dir_all(run);
+            }
         }
     }
 
-    /// Stops recording and forgets past problems, so the next start tries afresh.
     pub fn stop(&mut self) {
         self.kill();
         self.plain = false;
@@ -252,13 +286,10 @@ impl CamRecorder {
 impl Drop for CamRecorder {
     fn drop(&mut self) {
         self.kill();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.base);
     }
 }
 
-/// The finished pieces in the list: file, start and end in real time,
-/// oldest first. A name used again counts by its newest entry. The very
-/// first piece is listed as starting at 0.
 fn pieces(csv: &str) -> Vec<(String, f64, f64)> {
     let mut latest: Vec<(String, f64, f64)> = vec![];
     for line in csv.lines() {
@@ -266,14 +297,12 @@ fn pieces(csv: &str) -> Vec<(String, f64, f64)> {
         let (Some(end), Some(start), Some(name)) = (f.next(), f.next(), f.next()) else { continue };
         let (Ok(start), Ok(end)) = (start.trim().parse::<f64>(), end.trim().parse::<f64>()) else { continue };
         let name = name.trim().trim_matches('"').to_string();
-        latest.retain(|(n, ..)| *n != name);
         latest.push((name, start, end));
     }
     latest.sort_by(|a, b| a.2.total_cmp(&b.2));
     latest
 }
 
-/// When a file's first frame was recorded, from its own timestamps.
 fn first_stamp(path: &Path) -> Option<f64> {
     let out = crate::process::command("ffprobe")
         .args(["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0"])
@@ -284,9 +313,6 @@ fn first_stamp(path: &Path) -> Option<f64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
-/// Cuts the camera from `start` (real time, Unix seconds) for `secs` into
-/// `out`, from the pieces in `dir`. Waits a few seconds for the last piece.
-/// Moments the camera missed show its nearest picture.
 pub fn cut(dir: &Path, start: f64, secs: f64, out: &Path) -> Result<(), String> {
     let end = start + secs;
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -298,7 +324,6 @@ pub fn cut(dir: &Path, start: f64, secs: f64, out: &Path) -> Result<(), String> 
         std::thread::sleep(Duration::from_millis(250));
     };
     let mut used: Vec<(String, f64, f64)> = list.into_iter().filter(|(n, _, b)| *b > start && dir.join(n).is_file()).collect();
-    // The first piece is listed from 0: read its start from the file.
     if let Some(first) = used.first_mut()
         && first.1 < 1.0
     {
@@ -306,7 +331,6 @@ pub fn cut(dir: &Path, start: f64, secs: f64, out: &Path) -> Result<(), String> 
     }
     used.retain(|(_, a, _)| *a < end);
     let Some(begin) = used.first().map(|p| p.1) else { return Err("The camera has nothing for that moment".into()) };
-    // Each piece lasts until the next begins, so the clock stays true.
     let mut list = String::from("ffconcat version 1.0\n");
     for (i, (name, a, b)) in used.iter().enumerate() {
         let until = used.get(i + 1).map_or(*b, |next| next.1);
@@ -315,7 +339,6 @@ pub fn cut(dir: &Path, start: f64, secs: f64, out: &Path) -> Result<(), String> 
     }
     let list_file = dir.join(format!("cut-{}-{}.txt", std::process::id(), (start * 1000.0) as u64));
     std::fs::write(&list_file, list).map_err(|e| e.to_string())?;
-    // The camera may have started after the clip did: hold its first picture.
     let late = begin - start;
     let skip = (-late).max(0.0);
     let pad = if late > 0.02 { format!("start_duration={late:.3}:start_mode=clone:") } else { String::new() };
@@ -349,14 +372,33 @@ mod tests {
         let text = "[dshow @ 000001] \"Integrated Camera\" (video)\n[dshow @ 000001]   Alternative name \"@device_pnp_\\\\?\\usb\"\n[dshow @ 000001] \"Microphone (Realtek)\" (audio)\n[dshow @ 000001] \"OBS Virtual Camera\" (video)";
         let names: Vec<String> = parse_dshow(text).into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Integrated Camera", "OBS Virtual Camera"]);
-        let csv = "cam000.mkv,0.000000,1700000002.000000\ncam001.mkv,1700000002.001000,1700000004.033000\ncam000.mkv,1700000004.034000,1700000006.000000\n";
+        let csv = "cam000.mkv,0.000000,1700000002.000000\ncam001.mkv,1700000002.001000,1700000004.033000\ncam002.mkv,1700000004.034000,1700000006.000000\n";
         let p = pieces(csv);
-        assert_eq!(p.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["cam001.mkv", "cam000.mkv"]);
-        assert_eq!(p[1].1, 1700000004.034);
+        assert_eq!(p.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["cam000.mkv", "cam001.mkv", "cam002.mkv"]);
+        assert_eq!(p[2].1, 1700000004.034);
         assert_eq!(sidecar(Path::new("a/VALORANT 2026.mp4")), Path::new("a/VALORANT 2026.webcam"));
     }
 
-    /// The brightness of a picture at `t` seconds into a video.
+    #[test]
+    fn old_pieces_go_unless_a_recording_needs_them() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list: String = (0..10).map(|i| format!("cam{i:06}.mkv,{}.0,{}.0\n", 1000 + i * 2, 1002 + i * 2)).collect();
+        std::fs::write(dir.join("cam.csv"), list).unwrap();
+        for i in 0..10 {
+            std::fs::write(dir.join(format!("cam{i:06}.mkv")), b"x").unwrap();
+        }
+        let left = || std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "mkv")).count();
+        let mut gone = 0;
+        prune(&dir, Keep { secs: 5.0, hold: Some(1012.0) }.cutoff(1100.0), &mut gone);
+        assert_eq!(left(), 10, "a recording since 1012 s keeps its pieces and a little before");
+        prune(&dir, Keep { secs: 85.0, hold: None }.cutoff(1115.0), &mut gone);
+        assert_eq!((left(), gone), (6, 4));
+        prune(&dir, Keep { secs: 85.0, hold: None }.cutoff(1117.0), &mut gone);
+        assert_eq!((left(), gone), (5, 5), "carries on where it stopped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn brightness(path: &Path, t: f64) -> u8 {
         let out = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{t:.3}"), "-i"])
@@ -367,7 +409,6 @@ mod tests {
         out.stdout[0]
     }
 
-    /// A stand-in camera that gets brighter with every frame: no real camera is opened.
     #[test]
     fn records_and_cuts_a_stand_in_camera() {
         if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
@@ -384,24 +425,20 @@ mod tests {
         rec.spawn(fake, 240, 10);
         std::thread::sleep(Duration::from_millis(7500));
         assert!(rec.running(), "the stand-in camera keeps recording");
-        let list = pieces(&std::fs::read_to_string(dir.join("pieces/cam.csv")).unwrap());
+        let list = pieces(&std::fs::read_to_string(rec.dir().join("cam.csv")).unwrap());
         assert!(list.len() >= 2, "pieces are listed while it records: {list:?}");
-        // The first piece really starts after the recording did.
-        let first = first_stamp(&dir.join("pieces").join(&list[0].0)).unwrap();
+        let first = first_stamp(&rec.dir().join(&list[0].0)).unwrap();
         assert!(first > before && first < before + 4.0, "{first} vs {before}");
 
         let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
-        // Across the first piece and the next, then a second later.
         cut(rec.dir(), first + 1.0, 3.0, &a).unwrap();
         cut(rec.dir(), first + 2.0, 1.5, &b).unwrap();
         let len = crate::media::probe(&a).unwrap().duration;
         assert!((len - 3.0).abs() < 0.1, "cut to length: {len}");
-        // Brightness climbs a little every frame, about 27 a second.
         let (later, same) = (brightness(&a, 1.0), brightness(&b, 0.0));
         assert!(later.abs_diff(same) <= 4, "the same moment in both cuts: {later} vs {same}");
         assert!(brightness(&a, 0.0).abs_diff(later) >= 20, "a second apart looks different");
 
-        // Before the camera started, its first picture is held.
         let c = dir.join("c.mp4");
         cut(rec.dir(), first - 1.0, 2.0, &c).unwrap();
         assert!((crate::media::probe(&c).unwrap().duration - 2.0).abs() < 0.1);

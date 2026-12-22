@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod account;
 mod app;
 #[cfg(windows)]
 #[path = "windows/audio.rs"]
 mod audio;
 mod config;
 mod controller;
+mod curl;
 #[cfg(windows)]
 #[path = "windows/desktop.rs"]
 mod desktop;
@@ -13,12 +15,14 @@ mod discord_post;
 #[cfg_attr(windows, path = "windows/dnd.rs")]
 mod dnd;
 mod editor;
+mod effects;
 mod encoders;
 mod export;
 mod game;
 mod gameicon;
 #[cfg(unix)]
 mod gpu;
+mod hdr;
 #[cfg_attr(windows, path = "windows/hotkeys.rs")]
 mod hotkeys;
 mod icons;
@@ -26,12 +30,16 @@ mod image_overlay;
 mod importer;
 mod library;
 mod media;
+mod moments;
 mod overlay;
 mod phone;
 mod presence;
+mod presses;
 mod process;
 #[cfg_attr(windows, path = "windows/recorder.rs")]
 mod recorder;
+mod setup;
+mod shortcut;
 mod theme;
 mod themes;
 mod uninstall;
@@ -49,6 +57,7 @@ USAGE:
     mimiclip save-short save a short clip (the last 15 s by default)
     mimiclip mark       mark this moment (shows up on the clip's timeline)
     mimiclip screenshot take a screenshot
+    mimiclip session    start or stop recording a session
     mimiclip toggle     start / stop the replay buffer
     mimiclip show       bring the window to the front
     mimiclip quit       stop recording and close MimiClip completely
@@ -82,7 +91,7 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
-        Some(cmd @ ("save" | "save-short" | "mark" | "toggle" | "show" | "screenshot" | "quit")) => {
+        Some(cmd @ ("save" | "save-short" | "mark" | "toggle" | "show" | "screenshot" | "session" | "quit")) => {
             let req = if cmd == "show" { hotkeys::show_request() } else { cmd.to_string() };
             if !hotkeys::send(&req) {
                 eprintln!("MimiClip isn't running.");

@@ -48,7 +48,6 @@ pub const CHANGELOG: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// A file attached to a GitHub release.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset {
     pub name: String,
@@ -58,7 +57,6 @@ pub struct Asset {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
-    /// The git tag, as written on GitHub (the source archive is named after it).
     pub tag: String,
     pub version: String,
     pub name: String,
@@ -84,23 +82,15 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
             let tag = r["tag_name"].as_str()?;
             let parsed = version(tag)?;
             let url = r["html_url"].as_str().unwrap_or_default();
-            // Only files GitHub serves from this project's own releases.
             let download = format!("{REPOSITORY}/releases/download/");
-            let assets = r["assets"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|f| {
-                            let url = f["browser_download_url"].as_str().filter(|u| u.starts_with(&download))?;
-                            Some(Asset {
-                                name: f["name"].as_str()?.to_string(),
-                                url: url.to_string(),
-                                size: f["size"].as_u64().unwrap_or(0),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let assets = r["assets"].as_array().map_or_default(|a| {
+                a.iter()
+                    .filter_map(|f| {
+                        let url = f["browser_download_url"].as_str().filter(|u| u.starts_with(&download))?;
+                        Some(Asset { name: f["name"].as_str()?.to_string(), url: url.to_string(), size: f["size"].as_u64().unwrap_or(0) })
+                    })
+                    .collect()
+            });
             Some(Release {
                 tag: tag.to_string(),
                 assets,
@@ -166,7 +156,6 @@ pub fn check(beta: bool) -> Result<Option<Release>, String> {
     Ok(newest(&list, beta, &current()))
 }
 
-/// This version, or `MIMICLIP_PRETEND_VERSION` when testing the updater.
 pub fn current() -> String {
     std::env::var("MIMICLIP_PRETEND_VERSION").ok().filter(|v| version(v).is_some()).unwrap_or_else(|| CURRENT.to_string())
 }

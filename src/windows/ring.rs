@@ -1,6 +1,3 @@
-//! FFmpeg emits an initialization section followed by independently decodable
-//! fragments. Retain only the rolling window. A save shares immutable fragments
-//! with the writer so recording never waits for an export.
 use std::{
     collections::VecDeque,
     io::{self, Read, Write},
@@ -13,7 +10,7 @@ enum Storage {
     Memory(Vec<u8>),
     Disk(tempfile::TempPath),
 }
-struct Fragment {
+pub struct Fragment {
     bytes: usize,
     start: u64,
     data: Storage,
@@ -30,8 +27,6 @@ pub struct Snapshot {
     fragments: Vec<Arc<Fragment>>,
 }
 
-// Read mdat directly into the end of the fragment. Copying a second
-// multi-megabyte allocation every second wastes memory bandwidth.
 fn append_box(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<[u8; 4]> {
     let mut head = [0; 8];
     input.read_exact(&mut head)?;
@@ -47,8 +42,6 @@ fn append_box(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<[u8; 4]> 
     Ok(head[4..].try_into().unwrap())
 }
 
-// The first traf is video (mapped first, timescale 90000). tfdt is in
-// decode order, so scene-change keyframes don't shorten the replay window.
 fn box_payload<'a>(mut data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
     while data.len() >= 8 {
         let size = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
@@ -71,9 +64,6 @@ fn decode_time(moof: &[u8]) -> Option<u64> {
     }
 }
 
-/// Maps the recording's clock to real time. A fragment comes out just after
-/// the next one starts, so each arrival bounds when that moment was
-/// recorded; the lowest recent bound is the closest.
 #[derive(Default)]
 pub struct Clock {
     arrived: Option<f64>,
@@ -81,8 +71,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// The fragment that starts `start` seconds into the recording arrived at
-    /// `now`, in Unix seconds.
     pub fn arrived(&mut self, start: f64, now: f64) {
         if let Some(prev) = self.arrived {
             self.bounds.push_back(prev - start);
@@ -93,7 +81,6 @@ impl Clock {
         self.arrived = Some(now);
     }
 
-    /// When the moment `t` seconds into the recording was recorded, in Unix seconds.
     pub fn real(&self, t: f64) -> Option<f64> {
         self.bounds.iter().copied().reduce(f64::min).map(|c| c + t)
     }
@@ -122,9 +109,7 @@ impl Ring {
                         Storage::Memory(data)
                     };
                     self.fragments.push_back(Arc::new(Fragment { bytes, start, data }));
-                    while self.fragments.get(1).is_some_and(|f| f.start + 90000 * self.seconds <= start + 90000) {
-                        self.fragments.pop_front();
-                    }
+                    self.trim();
                     return Ok(());
                 }
                 b"mfra" => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -132,15 +117,26 @@ impl Ring {
             }
         }
     }
-    /// Where the newest fragment starts, in seconds of the recording.
     pub fn newest_start(&self) -> Option<f64> {
         self.fragments.back().map(|f| f.start as f64 / 90_000.0)
+    }
+    pub fn newest(&self) -> Option<Arc<Fragment>> {
+        self.fragments.back().cloned()
+    }
+    pub fn keep(&mut self, seconds: u32) {
+        self.seconds = u64::from(seconds.max(1));
+        self.trim();
+    }
+    fn trim(&mut self) {
+        let Some(newest) = self.fragments.back().map(|f| f.start) else { return };
+        while self.fragments.get(1).is_some_and(|f| f.start + 90_000 * self.seconds <= newest + 90_000) {
+            self.fragments.pop_front();
+        }
     }
     pub fn stats(&self) -> (usize, usize) {
         (self.fragments.len(), self.fragments.iter().map(|f| f.bytes).sum())
     }
     pub fn snapshot(&self, seconds: u32) -> Option<Snapshot> {
-        // Use the same keyframe boundary as eviction without shortening the live ring.
         let end = self.fragments.back()?.start + 90_000;
         let start = end.saturating_sub(u64::from(seconds.max(1)) * 90_000);
         let first = self.fragments.iter().rposition(|f| f.start <= start).unwrap_or(0);
@@ -148,20 +144,26 @@ impl Ring {
     }
 }
 
+impl Fragment {
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+    pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
+        match &self.data {
+            Storage::Memory(data) => out.write_all(data),
+            Storage::Disk(file) => io::copy(&mut std::fs::File::open(file)?, out).map(|_| ()),
+        }
+    }
+}
+
 impl Snapshot {
-    /// Where the saved video starts, in seconds of the recording.
     pub fn start(&self) -> Option<f64> {
         self.fragments.first().map(|f| f.start as f64 / 90_000.0)
     }
-    fn write_to(&self, mut out: impl Write) -> io::Result<()> {
+    pub fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(&self.header)?;
         for fragment in &self.fragments {
-            match &fragment.data {
-                Storage::Memory(data) => out.write_all(data)?,
-                Storage::Disk(file) => {
-                    io::copy(&mut std::fs::File::open(file)?, &mut out)?;
-                }
-            }
+            fragment.write_to(&mut out)?;
         }
         Ok(())
     }

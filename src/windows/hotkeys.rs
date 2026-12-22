@@ -1,10 +1,15 @@
-//! Session-local events for CLI commands and a dedicated RegisterHotKey message loop.
+use crate::config::Hotkeys;
+use crate::controller::Action;
 use crate::desktop::wide;
 pub use crate::desktop::{notify, notify as notify_brief};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
-    sync::{Arc, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+        mpsc::Sender,
+    },
     thread,
 };
 use windows_sys::Win32::{
@@ -20,6 +25,7 @@ pub enum Command {
     SaveShort,
     Mark,
     Screenshot,
+    Session,
     Toggle,
     Show(Option<String>),
     Quit,
@@ -72,7 +78,7 @@ pub fn send(cmd: &str) -> bool {
 }
 
 pub fn listen(tx: Sender<Command>, ctx: eframe::egui::Context) {
-    let events = ["save", "toggle", "show", "quit", "save-short", "mark", "screenshot"].map(|cmd| unsafe {
+    let events = ["save", "toggle", "show", "quit", "save-short", "mark", "screenshot", "session"].map(|cmd| unsafe {
         let e = CreateEventW(std::ptr::null(), 0, 0, name(cmd).as_ptr());
         assert!(!e.is_null(), "Failed to register {cmd} command");
         OwnedHandle::from_raw_handle(e)
@@ -88,6 +94,7 @@ pub fn listen(tx: Sender<Command>, ctx: eframe::egui::Context) {
                 4 => Command::SaveShort,
                 5 => Command::Mark,
                 6 => Command::Screenshot,
+                7 => Command::Session,
                 _ => break,
             };
             if tx.send(command).is_err() {
@@ -98,49 +105,86 @@ pub fn listen(tx: Sender<Command>, ctx: eframe::egui::Context) {
     });
 }
 
-pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context) -> Arc<Mutex<PortalState>> {
+const REBIND: u32 = WM_APP + 1;
+static WANTED: Mutex<Vec<(Action, String)>> = Mutex::new(Vec::new());
+static THREAD: AtomicU32 = AtomicU32::new(0);
+
+fn wanted(keys: &Hotkeys) -> Vec<(Action, String)> {
+    Action::ALL.into_iter().map(|a| (a, keys.get(a).clone())).filter(|(_, k)| !k.is_empty()).collect()
+}
+
+pub fn rebind(keys: Option<&Hotkeys>) {
+    if let Ok(mut w) = WANTED.lock() {
+        *w = keys.map_or_default(wanted);
+    }
+    unsafe {
+        PostThreadMessageW(THREAD.load(Ordering::Acquire), REBIND, 0, 0);
+    }
+}
+
+unsafe fn bind(count: &mut i32) -> (PortalState, Vec<Action>) {
+    for id in 0..*count {
+        unsafe { UnregisterHotKey(null_mut(), id) };
+    }
+    let list = WANTED.lock().map_or_default(|w| w.clone());
+    let (mut result, mut conflicts, mut actions) = (PortalState::default(), vec![], vec![]);
+    for (action, keys) in list {
+        let bound = crate::shortcut::windows_key(&keys)
+            .is_some_and(|(mods, vk)| unsafe { RegisterHotKey(null_mut(), actions.len() as i32, mods | MOD_NOREPEAT, vk) } != 0);
+        if bound {
+            result.bound.push((action.label().into(), keys));
+            actions.push(action);
+        } else {
+            conflicts.push(keys);
+        }
+    }
+    *count = actions.len() as i32;
+    result.ok = conflicts.is_empty();
+    result.status = if result.ok {
+        "Shortcuts work everywhere, also in games".into()
+    } else {
+        format!("Already used by another app: {}", conflicts.join(", "))
+    };
+    (result, actions)
+}
+
+pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &Hotkeys) -> Arc<Mutex<PortalState>> {
+    if let Ok(mut w) = WANTED.lock() {
+        *w = wanted(keys);
+    }
     let state = Arc::new(Mutex::new(PortalState::default()));
     let st = state.clone();
     thread::spawn(move || unsafe {
-        let mut result = PortalState::default();
-        let mut conflicts = vec![];
-        let shortcuts = [
-            (MOD_ALT, VK_F10, "Save clip", "Alt+F10", Command::Save),
-            (MOD_ALT | MOD_SHIFT, VK_F10, "Start / stop replay", "Alt+Shift+F10", Command::Toggle),
-            (MOD_ALT, VK_F9, "Save a short clip", "Alt+F9", Command::SaveShort),
-            (MOD_ALT, VK_F8, "Mark this moment", "Alt+F8", Command::Mark),
-            (0, VK_F7, "Take a screenshot", "F7", Command::Screenshot),
-        ];
-        for (id, &(mods, vk, label, key, _)) in shortcuts.iter().enumerate() {
-            if RegisterHotKey(null_mut(), id as i32, mods | MOD_NOREPEAT, vk as u32) != 0 {
-                result.bound.push((label.into(), key.into()));
-            } else {
-                conflicts.push(key);
-            }
-        }
-        result.ok = conflicts.is_empty();
-        result.status = if result.ok {
-            "Windows global shortcuts active".into()
-        } else {
-            format!("Unavailable or already in use: {}", conflicts.join(", "))
-        };
-        if result.ok {
-            let keys: Vec<&str> = result.bound.iter().map(|(_, key)| key.as_str()).collect();
-            crate::diagnostics::info("Hotkeys", format!("Registered {}", keys.join(", ")));
-        } else {
-            crate::diagnostics::warn("Hotkeys", &result.status);
-        }
-        *st.lock().unwrap() = result;
-        ctx.request_repaint();
         let mut msg = MSG::default();
+        PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        THREAD.store(GetCurrentThreadId(), Ordering::Release);
+        let mut count = 0;
+        let publish = |count: &mut i32| {
+            let (result, actions) = bind(count);
+            if result.ok {
+                crate::diagnostics::info("Hotkeys", format!("Registered {} shortcuts", actions.len()));
+            } else {
+                crate::diagnostics::warn("Hotkeys", "A shortcut is used by another app");
+            }
+            if let Ok(mut s) = st.lock() {
+                *s = result;
+            }
+            ctx.request_repaint();
+            actions
+        };
+        let mut actions = publish(&mut count);
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_HOTKEY {
-                let Some((_, _, _, _, command)) = shortcuts.get(msg.wParam) else { continue };
-                crate::diagnostics::detail("Hotkeys", "Shortcut pressed");
-                if tx.send(command.clone()).is_err() {
-                    break;
+            match msg.message {
+                REBIND => actions = publish(&mut count),
+                WM_HOTKEY => {
+                    let Some(action) = actions.get(msg.wParam) else { continue };
+                    crate::diagnostics::detail("Hotkeys", "Shortcut pressed");
+                    if tx.send(action.command()).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
                 }
-                ctx.request_repaint();
+                _ => {}
             }
         }
     });

@@ -1,4 +1,3 @@
-//! The Send to phone window: a QR code for a link on this computer's network.
 use super::*;
 use crate::config::PhoneSend;
 use crate::encoders::Codec;
@@ -11,7 +10,6 @@ pub(super) struct PhoneDialog {
     addresses: Vec<Ipv4Addr>,
     address: usize,
     qr: Option<(String, qrcodegen::QrCode)>,
-    /// Making the phone-friendly copy.
     prep: Option<export::Job>,
 }
 
@@ -28,7 +26,6 @@ fn copies_dir() -> PathBuf {
     crate::config::cache_dir().join("phone")
 }
 
-/// Phone-friendly copies only last while they're shared.
 pub(super) fn clear_copies() {
     if let Ok(files) = std::fs::read_dir(copies_dir()) {
         for f in files.flatten() {
@@ -37,13 +34,11 @@ pub(super) fn clear_copies() {
     }
 }
 
-/// A phone plays H.264 and HEVC with one audio track. Anything else gets a
-/// copy that it does play.
 fn phone_plays(p: &crate::media::Probe) -> bool {
     p.audio_streams <= 1 && matches!(p.vcodec.as_str(), "h264" | "hevc")
 }
 
-fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode, max: f32) {
+pub(super) fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode, max: f32) {
     const QUIET: i32 = 4;
     let total = qr.size() + QUIET * 2;
     let cell = (max / total as f32).floor().max(2.0);
@@ -66,8 +61,6 @@ impl App {
         self.share_to_phone(clip, std::net::Ipv4Addr::UNSPECIFIED);
     }
 
-    /// `listen` is where the link works: the whole network, or in debug
-    /// screenshots just this computer.
     pub(super) fn share_to_phone(&mut self, clip: &Clip, listen: Ipv4Addr) {
         self.phone = None;
         clear_copies();
@@ -83,7 +76,6 @@ impl App {
                 return;
             }
         };
-        // Phones show screenshots as they are.
         let copy = !clip.is_shot
             && match self.cfg.phone.send {
                 PhoneSend::Original => false,
@@ -99,47 +91,25 @@ impl App {
         self.phone = Some(PhoneDialog { share, addresses, address: 0, qr: None, prep });
     }
 
-    /// Starts an H.264 copy with all audio mixed into one track, 1080p at most.
     fn phone_copy(&mut self, clip: &Clip, share: &Share) -> Option<export::Job> {
-        let Some(probe) = clip.meta.probe.clone() else {
-            self.toast("Still reading this clip – try again in a second", PINK());
-            return None;
-        };
+        let (height, fps) = clip.meta.probe.as_ref().map_or((0, 0.0), |p| (p.height, p.fps));
         let s = ExportSettings {
-            denoise: self.mic_denoise(clip),
-            webcam: self.cam_layer(clip),
-            preset: Preset::High,
-            res: if probe.height > 1080 { Res::P1080 } else { Res::Source },
-            crop: None,
-            overlays: Vec::new(),
-            fps: if probe.fps > 61.0 { Fps::F60 } else { Fps::Source },
-            codec: Codec::H264,
-            encoder_key: String::new(),
+            res: if height > 1080 { Res::P1080 } else { Res::Source },
+            fps: if fps > 61.0 { Fps::F60 } else { Fps::Source },
             audio_kbps: 160,
-            name: clip.title(),
+            ..self.copy_settings(clip, Preset::High, Codec::H264)
         };
-        let segments = vec![(0.0, probe.duration, crate::media::Speed::Normal)];
-        let volumes = vec![1.0; probe.audio_streams];
-        let plan = export::plan(&s, &probe, clip.size, &segments, &volumes, s.codec.efficiency());
-        let fallback = self.encoders.iter().find(|e| e.name == "libx264").cloned();
-        let encoder = crate::encoders::best_for(&self.encoders, Codec::H264).cloned().or_else(|| fallback.clone());
-        if encoder.is_none() {
-            self.toast("No H.264 encoder found – see Settings › Encoders", RED());
-            return None;
-        }
-        if !self.has_room_for(plan.est_bytes, "the copy for your phone") {
-            return None;
-        }
         let _ = std::fs::create_dir_all(copies_dir());
         let out = copies_dir().join(format!("{}.mp4", share.token));
+        let job = self.start_copy(clip, &s, out, "the copy for your phone")?;
         share.update(|s| s.preparing = Some(0.0));
-        Some(export::start(export::JobInput { src: clip.path.clone(), out, plan, segments, volumes, encoder, fallback }, self.ctx.clone()))
+        Some(job)
     }
 
     pub(super) fn phone_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.phone else { return };
         if let Some(job) = &d.prep {
-            let st = job.status.lock().map(|s| (s.progress, s.done.clone())).unwrap_or((0.0, None));
+            let st = job.status.lock().map_or((0.0, None), |s| (s.progress, s.done.clone()));
             match st {
                 (p, None) => d.share.update(|s| s.preparing = Some(p)),
                 (_, Some(Ok((path, _)))) => {
@@ -245,6 +215,7 @@ mod tests {
             bitrate: 0,
             audio_streams: tracks,
             audio_titles: vec![],
+            hdr: None,
             rev: 1,
         };
         assert!(phone_plays(&p("h264", 1)));

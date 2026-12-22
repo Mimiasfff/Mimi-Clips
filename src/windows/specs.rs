@@ -1,5 +1,3 @@
-//! Optional, local-only report. Query only these fields, after a destination
-//! has been selected. Never write the resulting values into the session log.
 use super::clean;
 use std::fmt::Write;
 use windows_registry::LOCAL_MACHINE;
@@ -8,8 +6,6 @@ use windows_sys::Win32::{
     System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
 };
 
-// Common CPU strings contain " @ 3.60GHz" or "w/ Radeon". Normalize
-// those before applying the log's path and email exclusion rule.
 fn model_label(s: &str) -> String {
     clean(&s.trim().replace(" @ ", " at ").replace("w/ ", "with "))
 }
@@ -19,7 +15,7 @@ pub(super) fn collect() -> String {
     if let Ok(win) = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
         && let Some(build) = win.get_string("CurrentBuildNumber").ok().and_then(|s| s.parse::<u32>().ok())
     {
-        let rev = win.get_u32("UBR").map(|v| format!(".{v}")).unwrap_or_default();
+        let rev = win.get_u32("UBR").map_or_default(|v| format!(".{v}"));
         let _ = write!(report, "Windows build {build}{rev}\r\n");
     }
     if let Ok(cpu) = LOCAL_MACHINE.open(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
@@ -35,8 +31,6 @@ pub(super) fn collect() -> String {
         let _ = write!(report, "Usable RAM  {:.1} GiB\r\n", ram.ullTotalPhys as f64 / 1073741824.);
     }
 
-    // Match currently enumerated graphics adapters, skipping removed devices
-    // and unrelated registry entries. Never include device IDs or serials.
     let mut names = crate::desktop::gpu_names();
     names.sort();
     names.dedup();

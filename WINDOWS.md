@@ -17,7 +17,7 @@ Press **Alt+F9** for a shorter replay (15 seconds by default) or **Alt+F8** to m
 
 ## Log terminal and support reports
 
-1. Click **Log terminal** in the sidebar to open a separate live window. It can stay open while you use the main app. Closing the terminal leaves replay running.
+1. Click **Open log terminal** under **Settings > Advanced** to open a separate live window. **Settings > Appearance** can also show it in the sidebar. It can stay open while you use the main app. Closing the terminal leaves replay running.
 2. Reproduce the problem. Use **Pause** to read the screen, search for a source such as Replay or Audio, or select **Warnings and errors only**. **Copy view** copies the matching rows.
 3. Click **Export log**. Leave **Include system specs for this export** off for a standard log, or tick it to add a hardware section. Choose **Save as…** and a location. This exports the latest 4,096 events from this session, including hidden messages and events logged while paused. Review the file before sending it. MimiClip does not upload it.
 4. After a crash, use **Log folder** and look for **previous.log** before restarting again. The folder is also available under **Settings > Advanced**. MimiClip rotates current.log to previous.log on launch and when it reaches 1 MiB. Both files stay under the local cache.
@@ -28,7 +28,7 @@ The normal log records local times, capture resolution, settings, encoder probes
 
 ## Recording and sound
 
-- **Settings > Recording** selects the monitor, encoder, codec, buffer length, RAM or disk, and mouse cursor. Use **Apply & restart buffer** after changes. Try **Compatibility mode (GDI)** if Windows Graphics Capture fails. Both modes capture the selected monitor. This build has no individual-window picker.
+- **Settings > Recording** selects the monitor, quality, frame rate, replay length and mouse cursor. **More video options** holds the encoder, codec, and RAM or disk. Use **Apply & restart buffer** after changes. Try **Compatibility mode (GDI)** there if Windows Graphics Capture fails. Both modes capture the selected monitor. This build has no individual-window picker.
 - **Balanced** reduces replay overhead on NVIDIA, AMD and Intel. **Quality** uses the export encoder preset. The Quality row controls bitrate separately. Replay settings do not change export presets.
 - **Settings > Recording** shows the active encoder and frame path. Direct3D 11 passes GPU surfaces to NVENC, AMF or Intel Quick Sync. If GPU sharing fails at startup, the app retries with CPU conversion. Auto can then try other detected encoders for the selected codec. These retries end after the first video fragment.
 - Start with H.264 and Auto. FFmpeg probes available hardware encoders. Software encoding uses more CPU. If recording stutters, try 30 fps or a lower quality setting.
@@ -37,7 +37,13 @@ The normal log records local times, capture resolution, settings, encoder probes
 - Each track has a **Record from** list in **Settings > Audio**. Game, Chat and Music record their apps by default. Pick **Everything that plays on** a device to record that whole device instead, for example when an app plays through SteelSeries Sonar or another virtual device that hides it from per-app capture. MimiClip warns when a track can't capture its app, and may switch Game to everything you hear on your output device so the sound isn't lost.
 - **When to record** in **Settings > Recording** chooses between the full desktop whenever the buffer is on, and **Games only**, which starts the buffer when a game opens and stops it a while after the game closes.
 - The **Webcam layer** in **Settings > Recording** records a DirectShow camera through FFmpeg alongside the replay buffer. It's off by default. Choose 360p, 480p or 720p, and use **Timing** if the camera runs early or late. The camera's light stays on while the buffer runs.
+- **Record a session** in the sidebar records from start to stop next to the replay buffer, from the same encoded picture, so it adds almost no load. **Settings > Recording > Full session recording** has automatic recording for every game, a length limit, a new file every so often and the free space to keep. After a crash, MimiClip recovers what was recorded the next time it opens.
+- **Per-game settings** in **Settings > Games** change the replay length, short clip length, quality, frame rate, codec, resolution, mouse cursor or session recording for one game. A change to the picture, such as the frame rate, restarts the buffer when the game opens.
+- **HDR monitor** in **Settings > Recording** has three choices. **Make it look normal** converts to standard colours while recording. **Keep HDR** records HDR10 and needs HEVC or AV1. **Off** records as earlier versions did. It only does anything while Windows has HDR switched on for the recorded monitor. Conversion uses Vulkan through libplacebo. If that fails at startup, the recorder falls back to the normal path and tells you.
+- The **Button overlay** in **Settings > Recording** saves the keys and controller buttons you choose. It's off by default, only works while a game is in front, and stops after a chat key until you press Enter or Escape. Turn it off before typing a password inside a game.
+- **Settings > Automatic clips** saves a clip or adds a marker when something happens in Counter-Strike 2, Dota 2, Rocket League or League of Legends. It's off by default. Every event can save a clip, add a marker or do nothing. Restart a game once after turning it on. Dota 2 also needs the `-gamestateintegration` launch option in Steam. If a game isn't found, choose the folder it's installed in. It uses only the data these games officially share on this computer, and nothing is saved while the replay buffer is off.
 - Controller shortcuts in **Settings > Hotkeys** read XInput controllers, such as Xbox controllers. Other controllers need a tool that presents them as an Xbox controller.
+- **Settings > Sharing > Your setup** saves your theme, shortcuts and other choices to a `.mimiclip` file, and opens one after showing what it changes.
 - **Send to phone** listens on your local network. Windows Firewall may ask about MimiClip the first time. Allow private networks so your phone can connect.
 - **Settings → Games** lets you assign a name to an executable. Detection uses the foreground app and recognises Steam game folders. Switching to another app may change the label.
 - The popup uses a click-through window on your main monitor. Try borderless mode if a game hides it. You can switch to desktop notifications in **Settings → General**.
@@ -60,13 +66,26 @@ The package includes an older FFmpeg build for NVENC compatibility. MimiClip sel
 
 For each machine record the model, driver, encoder, display, preset and active frame path. Compare CPU, 3D and video-engine load after a full replay window at the intended resolution and frame rate. Save two clips, check duration, audio sync, colors and motion, then re-encode an export. Repeat on battery and external power for a laptop where possible. Automated tests simulate driver and codec differences. Real capture and quality still need validation on each GPU family.
 
+### What has been tested on real hardware
+
+| Checked | On |
+| --- | --- |
+| Replay, sessions, exports, GIFs, blur and zoom | Radeon RX 9060 XT, Windows 11, AMF and software encoders |
+| HDR conversion filters and timing | The same PC with generated HDR video. Recording a monitor with HDR switched on has not been tested |
+| NVIDIA and Intel command lines, fallback order | Simulated only |
+| Large clip library | The same PC with 1,200 generated clips |
+| Button overlay | Simulated key and controller input. Not yet tried in a game |
+| Webcam layer | Generated video. Not yet tried with a physical camera in this version |
+| Clip Together and accounts | A local test server. Not yet run on Cloudflare |
+| Automatic clips | Stand-ins that send what each of the four games documents, with the app saving real clips. Not yet tried with any of the real games |
+
 ## Files and commands
 
 Settings and library metadata live in `%APPDATA%\mimiclip`. The cache is in `%LOCALAPPDATA%\mimiclip`. Exports go to the library's `Exports` folder. The app sends deleted library clips to the Recycle Bin.
 
-Uninstall Setup builds in **Windows Settings → Apps → Installed apps**. For portable builds, disable launch at login, quit and remove the extracted folder. Keep your clips outside that folder. Uninstalling leaves your settings and saved media in place.
+Uninstall Setup builds in **Windows Settings → Apps → Installed apps**. For portable builds, disable launch at login, quit and remove the extracted folder. Keep your clips outside that folder. Uninstalling leaves your settings and saved media in place. If you use automatic clips, turn them off first so MimiClip takes its settings back out of your games. **Settings > Uninstall** in MimiClip does that for you.
 
-From PowerShell in the app folder, run `.\MimiClip.exe` with `save`, `save-short`, `mark`, `screenshot`, `toggle`, `show` or `quit`. For console output use `.\MimiClip.exe encoders | Out-String`.
+From PowerShell in the app folder, run `.\MimiClip.exe` with `save`, `save-short`, `mark`, `screenshot`, `toggle`, `session`, `show` or `quit`. For console output use `.\MimiClip.exe encoders | Out-String`.
 
 ## Build from the source checkout
 

@@ -1,7 +1,8 @@
 use crate::controller::Button;
 use crate::encoders::Codec;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
@@ -32,7 +33,7 @@ pub struct CustomGame {
 
 impl CustomGame {
     pub fn file_name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+        self.path.file_name().map_or_default(|n| n.to_string_lossy().to_lowercase())
     }
 }
 
@@ -133,17 +134,12 @@ pub struct AudioTrack {
     pub kind: TrackKind,
     pub enabled: bool,
     pub apps: Vec<String>,
-    /// The device this track records. Empty means apps: the ones listed for
-    /// Chat and Music, every other app for Game. Mic uses `default_input` for
-    /// the default microphone.
     pub device: String,
-    /// The device's name when it was picked, shown while it's unplugged.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device_name: String,
 }
 
 impl AudioTrack {
-    /// Game, Chat and Music record apps unless a device is picked for them.
     pub fn records_apps(&self) -> bool {
         self.kind != TrackKind::Mic && self.device.is_empty()
     }
@@ -202,16 +198,23 @@ pub struct Config {
     pub backend: Backend,
     pub autostart_buffer: bool,
     pub record_when: RecordWhen,
-    /// Games only: seconds to keep recording after the game closes.
     pub game_stop_delay: u32,
-    /// Games only: say when recording starts and stops.
     pub game_record_notify: bool,
     pub controller: ControllerSettings,
+    pub hotkeys: Hotkeys,
+    pub hdr: HdrSettings,
     pub import: ImportSettings,
     pub phone: PhoneSettings,
     pub post: PostSettings,
     pub mic_cleanup: MicCleanup,
+    pub ducking: Ducking,
+    pub gif: GifSettings,
+    pub editor: EditorDefaults,
+    pub batch: BatchSettings,
+    pub session: SessionSettings,
+    pub game_profiles: Vec<GameProfile>,
     pub webcam: WebcamSettings,
+    pub presses: PressSettings,
     pub replay_seconds: u32,
     pub short_save_seconds: u32,
     pub fps: u32,
@@ -223,7 +226,6 @@ pub struct Config {
     pub monitor: String,
     #[cfg(windows)]
     pub compatibility_capture: bool,
-    /// AMD recording preset, independent of the target bitrate and exports.
     #[cfg(windows)]
     pub amf_balanced: bool,
     #[cfg(windows)]
@@ -268,6 +270,9 @@ pub struct Config {
     pub bg_opacity: f32,
     pub ui_scale: f32,
     pub card_size: CardSize,
+    pub header: HeaderSize,
+    pub log_in_sidebar: bool,
+    pub full_explanations: bool,
 
     pub export_preset: usize,
     pub export_codec: Codec,
@@ -279,6 +284,7 @@ pub struct Config {
     pub cleanup_enabled: bool,
     pub cleanup_max_gb: f32,
     pub cleanup_max_days: u32,
+    pub cleanup_sessions: bool,
 
     pub discord_status: bool,
     pub overlay_presets: Vec<crate::image_overlay::OverlayPreset>,
@@ -288,10 +294,16 @@ pub struct Config {
     pub last_update_check: Option<i64>,
     pub skipped_version: Option<String>,
 
+    pub moments: MomentSettings,
+    pub account: AccountSettings,
+    pub together: TogetherSettings,
+
     pub debug_log: bool,
+    pub settings_from: String,
+    #[serde(skip)]
+    pub unknown: toml::Table,
 }
 
-/// Controller shortcuts. Off until the user turns them on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ControllerSettings {
@@ -301,9 +313,8 @@ pub struct ControllerSettings {
     pub mark: Vec<Button>,
     pub screenshot: Vec<Button>,
     pub toggle: Vec<Button>,
-    /// How long the buttons have to be held, in milliseconds.
+    pub session: Vec<Button>,
     pub hold_ms: u32,
-    /// Rumble when a clip, mark or screenshot is taken (Windows).
     pub rumble: bool,
 }
 
@@ -316,13 +327,138 @@ impl Default for ControllerSettings {
             mark: vec![],
             screenshot: vec![],
             toggle: vec![],
+            session: vec![],
             hold_ms: 300,
             rumble: true,
         }
     }
 }
 
-/// Which corner the webcam goes in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountSettings {
+    pub server: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Act {
+    #[default]
+    Off,
+    Mark,
+    Clip,
+}
+
+impl Act {
+    pub const ALL: [Act; 3] = [Act::Off, Act::Mark, Act::Clip];
+    pub fn label(self) -> &'static str {
+        match self {
+            Act::Off => "Nothing",
+            Act::Mark => "Mark it",
+            Act::Clip => "Save a clip",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameMoments {
+    pub on: bool,
+    pub acts: BTreeMap<String, Act>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MomentSettings {
+    pub enabled: bool,
+    pub before: u32,
+    pub after: u32,
+    pub skip_saved: bool,
+    pub name_clips: bool,
+    pub folder: String,
+    pub sound: bool,
+    pub auto_post: bool,
+    pub together: bool,
+    pub warmup: bool,
+    pub port: u16,
+    pub token: String,
+    pub files: Vec<PathBuf>,
+    pub edited: Vec<PathBuf>,
+    pub cs2: GameMoments,
+    pub dota2: GameMoments,
+    pub rocket_league: GameMoments,
+    pub league: GameMoments,
+}
+
+impl Default for MomentSettings {
+    fn default() -> Self {
+        MomentSettings {
+            enabled: false,
+            before: 15,
+            after: 5,
+            skip_saved: true,
+            name_clips: true,
+            folder: String::new(),
+            sound: true,
+            auto_post: false,
+            together: false,
+            warmup: false,
+            port: 47730,
+            token: String::new(),
+            files: vec![],
+            edited: vec![],
+            cs2: GameMoments::default(),
+            dota2: GameMoments::default(),
+            rocket_league: GameMoments::default(),
+            league: GameMoments::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipLength {
+    #[default]
+    Theirs,
+    Mine,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TogetherSettings {
+    pub enabled: bool,
+    pub group: String,
+    pub send: bool,
+    pub receive: bool,
+    pub only_in_game: bool,
+    pub length: ClipLength,
+    pub cooldown: u32,
+    pub muted: Vec<String>,
+    pub folder: String,
+    pub auto_post: bool,
+    pub notify: bool,
+}
+
+impl Default for TogetherSettings {
+    fn default() -> Self {
+        TogetherSettings {
+            enabled: false,
+            group: String::new(),
+            send: true,
+            receive: true,
+            only_in_game: false,
+            length: ClipLength::Theirs,
+            cooldown: 15,
+            muted: vec![],
+            folder: "Clip Together".into(),
+            auto_post: false,
+            notify: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Corner {
     TopLeft,
@@ -344,15 +480,12 @@ impl Corner {
     }
 }
 
-/// The webcam in one clip: where it goes and whether it shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebcamLayer {
     pub show: bool,
     pub corner: Corner,
-    /// Width, as a share of the video's.
     pub size: f32,
-    /// The camera's width over its height.
     pub aspect: f32,
 }
 
@@ -365,15 +498,10 @@ impl Default for WebcamLayer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebcamSettings {
-    /// Record the camera while the replay buffer runs.
     pub enabled: bool,
-    /// The camera: its name on Windows, its /dev/video path on Linux.
     pub device: String,
-    /// Recorded this many pixels tall.
     pub height: u32,
-    /// Where new clips put it.
     pub layer: WebcamLayer,
-    /// Moves the camera later (or earlier, below zero) to match the game.
     pub offset_ms: i32,
 }
 
@@ -383,7 +511,67 @@ impl Default for WebcamSettings {
     }
 }
 
-/// How hard Mic noise removal works.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PressLook {
+    pub show: bool,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub opacity: f32,
+    pub key: [u8; 3],
+    pub text: [u8; 3],
+    pub pressed: [u8; 3],
+    pub pressed_text: [u8; 3],
+    pub playstation: bool,
+}
+
+impl Default for PressLook {
+    fn default() -> Self {
+        PressLook {
+            show: true,
+            x: 0.02,
+            y: 0.97,
+            size: 0.2,
+            opacity: 0.9,
+            key: [24, 24, 32],
+            text: [240, 240, 248],
+            pressed: [255, 143, 196],
+            pressed_text: [30, 16, 28],
+            playstation: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PressSettings {
+    pub enabled: bool,
+    pub keyboard: bool,
+    pub controller: bool,
+    pub keys: Vec<String>,
+    pub chat_keys: Vec<String>,
+    pub resume_secs: u32,
+    pub offset_ms: i32,
+    pub look: PressLook,
+}
+
+impl Default for PressSettings {
+    fn default() -> Self {
+        let list = |s: &str| s.split(',').map(String::from).collect();
+        PressSettings {
+            enabled: false,
+            keyboard: true,
+            controller: true,
+            keys: list("Q,W,E,R,A,S,D,F,Shift,Ctrl,Space,Left click,Right click"),
+            chat_keys: list("Enter,T,Y,U,Slash"),
+            resume_secs: 10,
+            offset_ms: 0,
+            look: PressLook::default(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum NoiseLevel {
     Light,
@@ -406,28 +594,275 @@ impl NoiseLevel {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MicCleanup {
-    /// Take background noise out of the mic track in exports and shares.
     pub enabled: bool,
     pub level: NoiseLevel,
 }
 
-/// A Discord channel to post clips in, through a webhook made in Discord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Sensitivity {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Sensitivity {
+    pub const ALL: [Sensitivity; 3] = [Sensitivity::Low, Sensitivity::Medium, Sensitivity::High];
+    pub fn label(self) -> &'static str {
+        match self {
+            Sensitivity::Low => "Low: only loud talking",
+            Sensitivity::Medium => "Medium: normal talking",
+            Sensitivity::High => "High: quiet talking too",
+        }
+    }
+    pub fn threshold(self) -> f64 {
+        match self {
+            Sensitivity::Low => 0.02,
+            Sensitivity::Medium => 0.008,
+            Sensitivity::High => 0.003,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ducking {
+    pub enabled: bool,
+    pub voices: Vec<TrackKind>,
+    pub lowered: Vec<TrackKind>,
+    pub amount_db: u32,
+    pub sensitivity: Sensitivity,
+    pub attack_ms: u32,
+    pub release_ms: u32,
+}
+
+impl Default for Ducking {
+    fn default() -> Self {
+        Ducking {
+            enabled: false,
+            voices: vec![TrackKind::Mic, TrackKind::Chat],
+            lowered: vec![TrackKind::Game, TrackKind::Music],
+            amount_db: 12,
+            sensitivity: Sensitivity::Medium,
+            attack_ms: 60,
+            release_ms: 700,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GifDither {
+    None,
+    Pattern,
+    #[default]
+    Smooth,
+}
+
+impl GifDither {
+    pub const ALL: [GifDither; 3] = [GifDither::Smooth, GifDither::Pattern, GifDither::None];
+    pub fn label(self) -> &'static str {
+        match self {
+            GifDither::Smooth => "Smooth: best looking",
+            GifDither::Pattern => "Pattern: smaller file",
+            GifDither::None => "None: smallest file",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GifSettings {
+    pub width: u32,
+    pub fps: u32,
+    pub colors: u32,
+    pub dither: GifDither,
+    pub repeat: bool,
+    pub limit_mb: u32,
+}
+
+impl Default for GifSettings {
+    fn default() -> Self {
+        GifSettings { width: 480, fps: 15, colors: 256, dither: GifDither::Smooth, repeat: true, limit_mb: 10 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BatchSettings {
+    pub gif: bool,
+    pub preset: usize,
+    pub custom_mb: f64,
+    pub codec: Codec,
+    pub res: crate::export::Res,
+    pub fps: crate::export::Fps,
+    pub post: bool,
+    pub post_to: String,
+}
+
+impl Default for BatchSettings {
+    fn default() -> Self {
+        BatchSettings {
+            gif: false,
+            preset: 1,
+            custom_mb: 25.0,
+            codec: Codec::H264,
+            res: Default::default(),
+            fps: Default::default(),
+            post: false,
+            post_to: String::new(),
+        }
+    }
+}
+
+pub const SESSION_PREFIX: &str = "Session_";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionSettings {
+    pub include_replay: bool,
+    pub split_minutes: u32,
+    pub max_minutes: u32,
+    pub stop_with_game: bool,
+    pub every_game: bool,
+    pub min_free_gb: u32,
+    pub notify: bool,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        SessionSettings {
+            include_replay: false,
+            split_minutes: 0,
+            max_minutes: 0,
+            stop_with_game: true,
+            every_game: false,
+            min_free_gb: 5,
+            notify: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HdrMode {
+    Off,
+    #[default]
+    Normal,
+    Keep,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HdrSettings {
+    pub mode: HdrMode,
+    pub brightness: u32,
+    pub keep_in_exports: bool,
+}
+
+impl Default for HdrSettings {
+    fn default() -> Self {
+        HdrSettings { mode: HdrMode::Normal, brightness: 100, keep_in_exports: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub save: String,
+    pub save_short: String,
+    pub mark: String,
+    pub screenshot: String,
+    pub toggle: String,
+    pub session: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Hotkeys {
+            save: "Alt+F10".into(),
+            save_short: "Alt+F9".into(),
+            mark: "Alt+F8".into(),
+            screenshot: "F7".into(),
+            toggle: "Alt+Shift+F10".into(),
+            session: "Alt+Shift+F9".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameProfile {
+    pub game: String,
+    pub enabled: bool,
+    pub replay_seconds: Option<u32>,
+    pub short_save_seconds: Option<u32>,
+    pub fps: Option<u32>,
+    pub quality: Option<Quality>,
+    pub codec: Option<Codec>,
+    pub show_cursor: Option<bool>,
+    pub max_res: Option<MaxRes>,
+    pub record_session: Option<bool>,
+}
+
+impl GameProfile {
+    pub fn new(game: &str) -> Self {
+        GameProfile { game: game.into(), enabled: true, ..Default::default() }
+    }
+
+    pub fn apply(&self, cfg: &mut Config) {
+        fn set<T: Clone>(to: &mut T, from: &Option<T>) {
+            if let Some(v) = from {
+                to.clone_from(v);
+            }
+        }
+        if self.codec.is_some_and(|c| c != cfg.codec) {
+            cfg.ffmpeg_encoder = "auto".into();
+        }
+        set(&mut cfg.replay_seconds, &self.replay_seconds);
+        set(&mut cfg.short_save_seconds, &self.short_save_seconds);
+        set(&mut cfg.fps, &self.fps);
+        set(&mut cfg.quality, &self.quality);
+        set(&mut cfg.codec, &self.codec);
+        set(&mut cfg.show_cursor, &self.show_cursor);
+        set(&mut cfg.max_res, &self.max_res);
+        set(&mut cfg.session.every_game, &self.record_session);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorDefaults {
+    pub undo_steps: u32,
+    pub zoom_amount: f32,
+    pub zoom_ease: f32,
+    pub zoom_seconds: f32,
+    pub hide_style: crate::effects::HideStyle,
+    pub hide_strength: f32,
+    pub tabs: bool,
+}
+
+impl Default for EditorDefaults {
+    fn default() -> Self {
+        EditorDefaults {
+            undo_steps: 100,
+            zoom_amount: 2.0,
+            zoom_ease: 0.35,
+            zoom_seconds: 2.5,
+            hide_style: crate::effects::HideStyle::Blur,
+            hide_strength: 0.6,
+            tabs: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordChannel {
-    /// What MimiClip calls it.
     pub name: String,
-    /// The webhook link. Anyone with it can post in the channel.
     pub url: String,
-    /// The most Discord takes there per file, in MiB.
     pub limit_mb: u32,
-    /// What the post says, with {game}, {title}, {date} and {duration} filled in.
     pub message: String,
-    /// Post under this name instead of the webhook's own.
     pub username: String,
-    /// Post every new clip here.
     pub auto_post: bool,
-    /// Where it posts, for links to a post.
     pub guild_id: String,
     pub channel_id: String,
 }
@@ -450,12 +885,9 @@ impl Default for DiscordChannel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostSettings {
-    /// Offer Post to Discord on clips.
     pub enabled: bool,
     pub channels: Vec<DiscordChannel>,
-    /// The webhook last posted to, by its id.
     pub last: String,
-    /// Send H.264, which plays everywhere, when a clip is in something else.
     pub compatible: bool,
 }
 
@@ -465,26 +897,20 @@ impl Default for PostSettings {
     }
 }
 
-/// What Send to phone sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PhoneSend {
-    /// The clip itself when a phone plays it well, or else a copy that it does.
     #[default]
     Auto,
     Original,
-    /// H.264, all audio mixed into one track, 1080p at most.
     Friendly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PhoneSettings {
-    /// Offer Send to phone on clips.
     pub enabled: bool,
     pub send: PhoneSend,
-    /// The link stops working after this many minutes.
     pub minutes: u32,
-    /// 0 picks any free port.
     pub port: u16,
 }
 
@@ -494,7 +920,6 @@ impl Default for PhoneSettings {
     }
 }
 
-/// Copy imported clips, or move them out of the other app's folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ImportMode {
     #[default]
@@ -505,12 +930,9 @@ pub enum ImportMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImportSettings {
-    /// Point out clips from other apps in the library.
     pub suggest: bool,
     pub mode: ImportMode,
-    /// Put imported clips in a folder named after the app they came from.
     pub tag_folder: bool,
-    /// Auto-cleanup leaves imported clips alone.
     pub keep_from_cleanup: bool,
 }
 
@@ -520,14 +942,10 @@ impl Default for ImportSettings {
     }
 }
 
-/// When the replay buffer records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum RecordWhen {
-    /// The whole desktop, whenever the replay buffer is on.
     #[default]
     Always,
-    /// Only while a game runs: the buffer starts when MimiClip detects a game
-    /// and stops a while after the game closes.
     GamesOnly,
 }
 
@@ -536,6 +954,14 @@ pub enum CardSize {
     Small,
     #[default]
     Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HeaderSize {
+    Off,
+    #[default]
+    Small,
     Large,
 }
 
@@ -569,11 +995,20 @@ impl Default for Config {
             game_stop_delay: 120,
             game_record_notify: true,
             controller: ControllerSettings::default(),
+            hotkeys: Hotkeys::default(),
+            hdr: HdrSettings::default(),
             import: ImportSettings::default(),
             phone: PhoneSettings::default(),
             post: PostSettings::default(),
             mic_cleanup: MicCleanup::default(),
+            ducking: Ducking::default(),
+            gif: GifSettings::default(),
+            editor: EditorDefaults::default(),
+            batch: BatchSettings::default(),
+            session: SessionSettings::default(),
+            game_profiles: vec![],
             webcam: WebcamSettings::default(),
+            presses: PressSettings::default(),
             replay_seconds: 60,
             short_save_seconds: 15,
             fps: 60,
@@ -627,6 +1062,9 @@ impl Default for Config {
             bg_opacity: 0.18,
             ui_scale: 1.0,
             card_size: CardSize::Medium,
+            header: HeaderSize::Small,
+            log_in_sidebar: false,
+            full_explanations: false,
             export_preset: 1,
             export_codec: Codec::H264,
             export_audio_kbps: 160,
@@ -636,13 +1074,19 @@ impl Default for Config {
             cleanup_enabled: false,
             cleanup_max_gb: 50.0,
             cleanup_max_days: 0,
+            cleanup_sessions: false,
             discord_status: true,
             overlay_presets: Vec::new(),
             update_check: false,
             update_channel: UpdateChannel::Stable,
             last_update_check: None,
             skipped_version: None,
+            account: AccountSettings::default(),
+            together: TogetherSettings::default(),
+            moments: MomentSettings::default(),
             debug_log: false,
+            settings_from: String::new(),
+            unknown: toml::Table::new(),
         }
     }
 }
@@ -672,8 +1116,6 @@ pub fn cache_dir() -> PathBuf {
     }
     dirs::cache_dir().unwrap_or_default().join("mimiclip")
 }
-/// Where the control socket lives: `$XDG_RUNTIME_DIR`, or a private folder
-/// (mode 700) in the cache dir, never the shared /tmp.
 #[cfg(unix)]
 pub fn runtime_dir() -> PathBuf {
     dirs::runtime_dir().unwrap_or_else(|| {
@@ -685,18 +1127,91 @@ pub fn runtime_dir() -> PathBuf {
     })
 }
 
+pub fn table_of(cfg: &Config) -> Option<toml::Table> {
+    toml::Table::try_from(cfg).ok()
+}
+
+fn accept(root: &toml::Table, path: &mut Vec<String>, v: toml::Value, bad: &mut Vec<String>) -> toml::Table {
+    let with = |v: toml::Value| {
+        let mut trial = root.clone();
+        let mut at = &mut trial;
+        for k in &path[..path.len() - 1] {
+            at = at.entry(k).or_insert_with(|| toml::Value::Table(toml::Table::new())).as_table_mut()?;
+        }
+        at.insert(path.last()?.clone(), v);
+        trial.clone().try_into::<Config>().ok().map(|_| trial)
+    };
+    if let Some(good) = with(v.clone()) {
+        return good;
+    }
+    match v {
+        toml::Value::Table(inner) => {
+            let mut now = root.clone();
+            for (k, v) in inner {
+                path.push(k);
+                now = accept(&now, path, v, bad);
+                path.pop();
+            }
+            now
+        }
+        toml::Value::Array(list) if list.iter().any(toml::Value::is_table) => {
+            bad.push(path.join("."));
+            let good: Vec<toml::Value> = list.into_iter().filter(|v| with(toml::Value::Array(vec![v.clone()])).is_some()).collect();
+            with(toml::Value::Array(good)).unwrap_or_else(|| root.clone())
+        }
+        _ => {
+            bad.push(path.join("."));
+            root.clone()
+        }
+    }
+}
+
+const BACKUPS: usize = 5;
+
+fn back_up(file: &Path, version: &str) {
+    let (Some(dir), Some(stem), Some(ext)) = (file.parent(), file.file_stem(), file.extension()) else { return };
+    let backups = dir.join("backups");
+    let safe: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-".contains(*c)).take(24).collect();
+    let safe = if safe.is_empty() { "older".into() } else { safe };
+    let (stem, ext) = (stem.to_string_lossy(), ext.to_string_lossy());
+    let _ = std::fs::create_dir_all(&backups);
+    let _ = std::fs::copy(file, backups.join(format!("{stem}-{safe}.{ext}")));
+    let mut old: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&backups)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{stem}-")))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort();
+    for (_, p) in old.iter().take(old.len().saturating_sub(BACKUPS)) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 impl Config {
     pub fn load() -> (Config, Option<String>) {
         let p = config_dir().join("config.toml");
-        let Ok(text) = std::fs::read_to_string(&p) else { return (Config::default(), None) };
-        let (cfg, bad) = Config::parse_lenient(&text);
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            return (Config { settings_from: env!("CARGO_PKG_VERSION").into(), ..Config::default() }, None);
+        };
+        let (mut cfg, bad) = Config::parse_lenient(&text);
         #[cfg(windows)]
-        let cfg = Config { backend: Backend::Ffmpeg, ..cfg };
+        {
+            cfg.backend = Backend::Ffmpeg;
+        }
+        cfg.tidy();
+        if cfg.settings_from != env!("CARGO_PKG_VERSION") {
+            back_up(&p, &cfg.settings_from);
+            back_up(&data_dir().join("library.json"), &cfg.settings_from);
+            cfg.settings_from = env!("CARGO_PKG_VERSION").into();
+            cfg.save();
+        }
         if bad.is_empty() {
             return (cfg, None);
         }
         let backup = p.with_extension("toml.broken");
-        let _ = std::fs::copy(&p, &backup);
+        let _ = std::fs::write(&backup, &text);
         let what = if bad == ["*"] {
             "Your settings file couldn't be read".to_string()
         } else {
@@ -705,30 +1220,70 @@ impl Config {
         (cfg, Some(format!("{what}, so they were reset. The old file is saved as {}.", backup.display())))
     }
 
-    fn parse_lenient(text: &str) -> (Config, Vec<String>) {
-        if let Ok(c) = toml::from_str(text) {
-            return (c, vec![]);
+    pub fn parse_lenient(text: &str) -> (Config, Vec<String>) {
+        let broken = || (Config::default(), vec!["*".to_string()]);
+        let Ok(user) = text.parse::<toml::Table>() else { return broken() };
+        let known = table_of(&Config { accent_override: Some([0; 3]), accent2_override: Some([0; 3]), ..Config::default() });
+        let known = known.unwrap_or_default();
+        let optional = ["hero_image", "bg_image", "save_sound_file", "last_update_check", "skipped_version"];
+        let unknown: toml::Table = user
+            .iter()
+            .filter(|(k, _)| !known.contains_key(*k) && !optional.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if let Ok(c) = user.clone().try_into::<Config>() {
+            return (Config { unknown, ..c }, vec![]);
         }
-        let Ok(user) = text.parse::<toml::Table>() else { return (Config::default(), vec!["*".into()]) };
-        let Ok(toml::Value::Table(mut good)) = toml::Value::try_from(Config::default()) else {
-            return (Config::default(), vec!["*".into()]);
-        };
+        let Some(mut good) = table_of(&Config::default()) else { return broken() };
         let mut bad = vec![];
         for (k, v) in user {
-            let mut trial = good.clone();
-            trial.insert(k.clone(), v);
-            if toml::Value::Table(trial.clone()).try_into::<Config>().is_ok() {
-                good = trial;
-            } else {
-                bad.push(k);
-            }
+            good = accept(&good, &mut vec![k], v, &mut bad);
         }
-        (toml::Value::Table(good).try_into().unwrap_or_default(), bad)
+        let c: Config = good.try_into().unwrap_or_default();
+        (Config { unknown, ..c }, bad)
     }
+
+    pub fn tidy(&mut self) {
+        let fix = |v: &mut f32, low: f32, high: f32, usual: f32| *v = if v.is_finite() { v.clamp(low, high) } else { usual };
+        self.replay_seconds = self.replay_seconds.clamp(10, 600);
+        self.short_save_seconds = self.short_save_seconds.clamp(5, 600);
+        self.fps = self.fps.clamp(10, 240);
+        self.game_stop_delay = self.game_stop_delay.min(3600);
+        self.together.cooldown = self.together.cooldown.min(3600);
+        self.moments.before = self.moments.before.clamp(3, 600);
+        self.moments.after = self.moments.after.min(60);
+        self.moments.port = self.moments.port.max(1024);
+        self.export_audio_kbps = self.export_audio_kbps.clamp(32, 320);
+        self.controller.hold_ms = self.controller.hold_ms.min(5000);
+        self.hdr.brightness = self.hdr.brightness.clamp(25, 400);
+        self.session.split_minutes = self.session.split_minutes.min(24 * 60);
+        self.session.max_minutes = self.session.max_minutes.min(7 * 24 * 60);
+        self.editor.undo_steps = self.editor.undo_steps.clamp(1, 1000);
+        fix(&mut self.ui_scale, 0.6, 2.0, 1.0);
+        fix(&mut self.bg_opacity, 0.0, 1.0, 0.18);
+        fix(&mut self.deco_density, 0.0, 5.0, 1.0);
+        fix(&mut self.save_sound_volume, 0.0, 2.0, 1.0);
+        fix(&mut self.presses.look.size, 0.05, 0.6, 0.2);
+        fix(&mut self.webcam.layer.size, 0.05, 1.0, 0.25);
+        self.export_name_template = self.export_name_template.chars().take(200).collect();
+        for p in &mut self.game_profiles {
+            p.replay_seconds = p.replay_seconds.map(|s| s.clamp(10, 600));
+            p.short_save_seconds = p.short_save_seconds.map(|s| s.clamp(5, 600));
+            p.fps = p.fps.map(|f| f.clamp(10, 240));
+        }
+    }
+
     pub fn save(&self) {
         let dir = config_dir();
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(s) = toml::to_string_pretty(self) {
+        let Some(mut all) = table_of(self) else {
+            crate::diagnostics::error("Settings", "Save failed (settings couldn't be written out)");
+            return;
+        };
+        for (k, v) in &self.unknown {
+            all.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if let Ok(s) = toml::to_string_pretty(&all) {
             let tmp = dir.join("config.toml.tmp");
             if let Err(err) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(tmp, dir.join("config.toml"))) {
                 crate::diagnostics::error("Settings", format!("Save failed ({:?})", err.kind()));
@@ -749,5 +1304,75 @@ mod tests {
         let (c, bad) = Config::parse_lenient("this is not toml [");
         assert_eq!((bad, c), (vec!["*".to_string()], Config::default()));
         assert!(Config::parse_lenient("fps = 30\nsomething_old = 1\n").1.is_empty());
+    }
+
+    #[test]
+    fn one_bad_value_inside_a_group_keeps_the_rest() {
+        let text = "[webcam]\nenabled = true\nheight = \"tall\"\n[webcam.layer]\nsize = 0.4\ncorner = \"Middle\"\n\
+                    [[custom_games]]\nname = \"Good\"\npath = \"C:/good.exe\"\n[[custom_games]]\nname = 5\n";
+        let (c, bad) = Config::parse_lenient(text);
+        assert_eq!(bad, ["custom_games", "webcam.height", "webcam.layer.corner"]);
+        assert!(c.webcam.enabled && c.webcam.layer.size == 0.4);
+        assert_eq!(c.custom_games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Good"]);
+    }
+
+    #[test]
+    fn settings_from_every_older_version_still_load() {
+        let old = "clips_dir = \"D:/Clips\"\nreplay_seconds = 90\nfps = 120\ncodec = \"Hevc\"\ntheme = \"sakura\"\n\
+                   notifications = false\ncleanup_enabled = true\ncleanup_max_gb = 80.0\n[[audio_tracks]]\nkind = \"Game\"\nenabled = true\napps = []\ndevice = \"\"\n";
+        let (c, bad) = Config::parse_lenient(old);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!((c.replay_seconds, c.fps, c.codec, c.cleanup_max_gb), (90, 120, Codec::Hevc, 80.0));
+        assert_eq!((c.clips_dir, c.notifications), (PathBuf::from("D:/Clips"), false));
+        assert!(!c.presses.enabled && !c.webcam.enabled && c.settings_from.is_empty(), "new things start off");
+    }
+
+    #[test]
+    fn a_newer_versions_settings_are_kept() {
+        let (c, bad) = Config::parse_lenient("fps = 60\n[time_travel]\nenabled = true\n");
+        assert!(bad.is_empty());
+        assert!(c.unknown.contains_key("time_travel") && !c.unknown.contains_key("fps"));
+        let known = table_of(&Config::default()).unwrap();
+        let full = toml::to_string_pretty(&known).unwrap();
+        let (again, bad) = Config::parse_lenient(&full);
+        assert!(bad.is_empty() && again.unknown.is_empty());
+        assert_eq!(again, Config::default(), "saving and loading changes nothing");
+    }
+
+    #[test]
+    fn updating_backs_up_the_old_settings() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        for i in 0..8 {
+            std::fs::write(&file, format!("fps = {i}")).unwrap();
+            back_up(&file, &format!("0.{i}.0/../x"));
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let mut kept: Vec<String> =
+            std::fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        kept.sort();
+        assert_eq!(kept.len(), BACKUPS);
+        assert_eq!(kept.last().unwrap(), "config-0.7.0..x.toml");
+        assert_eq!(std::fs::read_to_string(dir.join("backups/config-0.7.0..x.toml")).unwrap(), "fps = 7");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "reads the settings file named in MIMICLIP_CHECK_SETTINGS"]
+    fn my_own_settings_load() {
+        let text = std::fs::read_to_string(std::env::var("MIMICLIP_CHECK_SETTINGS").unwrap()).unwrap();
+        let (c, bad) = Config::parse_lenient(&text);
+        assert!(bad.is_empty(), "these don't load: {bad:?}");
+        let before: toml::Table = text.parse().unwrap();
+        let mut after = table_of(&c).unwrap();
+        after.extend(c.unknown.clone());
+        for (k, v) in &before {
+            let close = |a: Option<f64>, b: Option<f64>| a.zip(b).is_some_and(|(a, b)| (a - b).abs() < 1e-5);
+            let now = after.get(k);
+            let same = now == Some(v) || close(now.and_then(toml::Value::as_float), v.as_float());
+            assert!(same || v.is_table() || v.is_array(), "{k} changed");
+        }
+        println!("{} settings kept, {} unknown", before.len(), c.unknown.len());
     }
 }

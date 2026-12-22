@@ -1,4 +1,3 @@
-//! Hand file drags to Windows OLE on the eframe window thread.
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,

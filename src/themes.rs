@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn theme_ids_unique_and_findable() {
         let mut ids: Vec<_> = THEMES.iter().map(|t| t.id).collect();
-        ids.sort();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), THEMES.len());
         for (i, t) in THEMES.iter().enumerate() {

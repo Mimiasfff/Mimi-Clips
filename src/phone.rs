@@ -1,7 +1,3 @@
-//! Send to phone: a link on this computer's network, shown as a QR code, that
-//! a phone opens to watch and save one clip. The link has a random part that
-//! can't be guessed, serves nothing else, and stops working when the window
-//! closes or the time runs out. Nothing leaves the local network.
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
@@ -9,16 +5,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What the phone sees.
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub title: String,
-    /// The file to send, once it's ready.
     pub file: Option<PathBuf>,
-    /// Making a phone-friendly copy, this far along.
     pub preparing: Option<f32>,
     pub failed: Option<String>,
-    /// Pages opened and bytes sent, to show that the phone connected.
     pub visits: u32,
     pub sent: u64,
 }
@@ -32,8 +24,6 @@ pub struct Share {
 }
 
 impl Share {
-    /// Listens on `ip`: every network, or just this computer for tests,
-    /// which needs no firewall rule.
     pub fn start(ip: Ipv4Addr, title: &str, port: u16, minutes: u32) -> std::io::Result<Share> {
         let listener = TcpListener::bind((ip, port))?;
         listener.set_nonblocking(true)?;
@@ -59,7 +49,7 @@ impl Share {
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+        self.state.lock().map_or_default(|s| s.clone())
     }
 
     pub fn stopped(&self) -> bool {
@@ -74,8 +64,7 @@ impl Drop for Share {
     }
 }
 
-/// 128 random bits from the system, as hex.
-fn token() -> std::io::Result<String> {
+pub fn token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
     #[cfg(windows)]
     {
@@ -91,8 +80,6 @@ fn token() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// This computer's addresses on its networks, home networks first. Asking
-/// the system which address it would use to reach a few places sends nothing.
 pub fn lan_addresses() -> Vec<Ipv4Addr> {
     let mut out: Vec<Ipv4Addr> = vec![];
     for target in ["8.8.8.8:80", "192.168.0.1:80", "192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
@@ -116,7 +103,6 @@ fn serve(listener: TcpListener, token: &str, state: &Arc<Mutex<State>>, stop: &A
     while !stop.load(Ordering::Relaxed) && Instant::now() < expires {
         match listener.accept() {
             Ok((stream, _)) => {
-                // A few at a time: a phone opens two or three while playing.
                 if active.load(Ordering::Relaxed) >= 8 {
                     continue;
                 }
@@ -173,13 +159,11 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, u16>> {
     Some(Ok(Request { head, path: path.to_string(), query: query.to_string(), range }))
 }
 
-/// Compares without stopping at the first difference.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn handle(mut stream: TcpStream, token: &str, state: &Mutex<State>) -> std::io::Result<()> {
-    // On Windows a connection starts out like the listener: non-blocking.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -195,7 +179,7 @@ fn handle(mut stream: TcpStream, token: &str, state: &Mutex<State>) -> std::io::
             write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
         Some("/") => {
-            let s = state.lock().map(|s| s.clone()).unwrap_or_default();
+            let s = state.lock().map_or_default(|s| s.clone());
             if let Ok(mut st) = state.lock() {
                 st.visits += 1;
             }
@@ -237,8 +221,6 @@ fn simple(stream: &mut TcpStream, code: u16, head: bool) -> std::io::Result<()> 
     Ok(())
 }
 
-/// A byte range of a file `size` long: `bytes=0-99`, `bytes=100-` or
-/// `bytes=-100`. None when it's outside the file.
 fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
     let spec = header.strip_prefix("bytes=")?.split(',').next()?.trim();
     let (a, b) = spec.split_once('-')?;
@@ -265,8 +247,6 @@ fn content_type(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// The name the phone saves it under: plain letters for old phones, the
-/// full name for the rest.
 fn disposition(title: &str, ext: &str) -> String {
     let plain: String = title.chars().map(|c| if c.is_ascii_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
     let full: String = format!("{title}.{ext}")
@@ -300,7 +280,7 @@ fn send_file(stream: &mut TcpStream, path: &std::path::Path, req: &Request, stat
         head += &format!("Content-Range: bytes {start}-{end}/{size}\r\n");
     }
     if req.query.split('&').any(|q| q == "download") {
-        let title = state.lock().map(|s| s.title.clone()).unwrap_or_default();
+        let title = state.lock().map_or_default(|s| s.title.clone());
         let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
         head += &format!("Content-Disposition: {}\r\n", disposition(&title, &ext));
     }
@@ -345,14 +325,9 @@ fn page(s: &State) -> String {
     let (refresh, body) = if let Some(e) = &s.failed {
         ("", format!("<p class=\"note\">Couldn't get the clip ready: {}</p>", escape(e)))
     } else if let Some(file) = &s.file {
-        let ext: String = file
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect();
-        let size = std::fs::metadata(file).map(|m| crate::media::human_size(m.len())).unwrap_or_default();
+        let ext: String =
+            file.extension().map_or_default(|e| e.to_string_lossy().to_lowercase()).chars().filter(char::is_ascii_alphanumeric).collect();
+        let size = std::fs::metadata(file).map_or_default(|m| crate::media::human_size(m.len()));
         let (shown, tip) = if content_type(file).starts_with("image/") {
             (
                 format!("<img src=\"clip.{ext}\" alt=\"{title}\">"),
@@ -366,7 +341,7 @@ fn page(s: &State) -> String {
         };
         ("", format!("{shown}<a class=\"btn\" href=\"clip.{ext}?download\">Save to this phone · {size}</a><p class=\"note\">{tip}</p>"))
     } else {
-        let pct = s.preparing.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
+        let pct = s.preparing.map_or_default(|p| format!(" {:.0}%", p * 100.0));
         ("<meta http-equiv=\"refresh\" content=\"2\">", format!("<p class=\"note\">Getting the clip ready for your phone…{pct}</p>"))
     };
     format!(
@@ -445,7 +420,6 @@ mod tests {
         assert!(head.contains("Content-Disposition: attachment; filename=\"Ace.mp4\""), "{head}");
         assert_eq!(body, b"0123456789");
 
-        // Nothing without the link, and nothing else with it.
         assert!(get(share.port, "/", "").0.starts_with("HTTP/1.1 404"));
         assert!(get(share.port, &format!("/{}/clip.mp4", "0".repeat(32)), "").0.starts_with("HTTP/1.1 404"));
         assert!(get(share.port, &format!("/{t}/../config.toml"), "").0.starts_with("HTTP/1.1 404"));

@@ -3,6 +3,24 @@ use crate::config::ShotFormat;
 
 pub(super) type ShotResult = Result<(PathBuf, String, bool), String>;
 
+#[cfg(windows)]
+fn hdr_picture(m: &crate::desktop::Monitor, white: u32, path: &Path) -> bool {
+    let grab = format!("gfxcapture=hmonitor={}:capture_cursor=0:output_fmt=16bit,hwdownload,format=rgbaf16le", m.handle);
+    let done = crate::process::command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-n"])
+        .args(crate::hdr::VULKAN)
+        .args(["-f", "lavfi", "-i", &grab, "-vf", &crate::hdr::live_to_normal(white, "rgb24")])
+        .args(["-frames:v", "1", "-update", "1", "-q:v", "2"])
+        .arg(path)
+        .output();
+    let ok = done.is_ok_and(|o| o.status.success()) && path.exists();
+    if !ok {
+        let _ = std::fs::remove_file(path);
+        log::warn("Screenshot", "HDR screenshot failed, taking a normal one");
+    }
+    ok
+}
+
 impl App {
     #[cfg(windows)]
     fn screenshot_target(&self) -> String {
@@ -41,6 +59,8 @@ impl App {
         let ext = self.cfg.screenshot_format.ext();
         let target = self.screenshot_target();
         let clipboard = self.cfg.screenshot_clipboard;
+        #[cfg(windows)]
+        let hdr = self.cfg.hdr.mode != crate::config::HdrMode::Off;
         let tx = self.shot_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -53,6 +73,13 @@ impl App {
                         .into_iter()
                         .find(|m| target == "screen" || target == m.name)
                         .ok_or("Screenshot monitor unavailable")?;
+                    let hdr = if hdr { crate::desktop::hdr_white(&m.name) } else { None };
+                    if let Some(white) = hdr
+                        && hdr_picture(&m, white, &path)
+                    {
+                        let copied = clipboard && copy_image(&path, ext);
+                        return Ok((path, game, copied));
+                    }
                     crate::process::command("ffmpeg")
                         .args([
                             "-v",
@@ -110,7 +137,7 @@ impl App {
                 let size = std::fs::metadata(&p).map_or(0, |m| m.len());
                 let copied = if copied { " · copied" } else { "" };
                 self.toast(format!("Screenshot saved · {}{copied}", human_size(size)), GREEN());
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = p.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
                 if !(self.cfg.ingame_popup
                     && !self.window_focused
                     && crate::overlay::show("Screenshot saved", &format!("{}{copied}", human_size(size))))
@@ -130,11 +157,8 @@ impl App {
         let monitors: Vec<(String, String)> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).cloned().collect();
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::section_title(ui, "Screenshots");
-            ui.label(
-                RichText::new("Press F7 or run `mimiclip screenshot`. Screenshots are saved in your clips folder under Screenshots.")
-                    .color(DIM()),
-            );
+            theme::card_title(ui, "Screenshots");
+            settings::note(ui, "Screenshots are saved in your clips folder, under Screenshots.");
             ui.add_space(6.0);
             egui::Grid::new("shots").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
                 ui.label("Format");
@@ -168,7 +192,7 @@ impl App {
 
                 ui.label("Clipboard");
                 ui.vertical(|ui| {
-                    ui.checkbox(&mut self.cfg.screenshot_clipboard, "Copy each screenshot, ready to paste");
+                    theme::switch(ui, &mut self.cfg.screenshot_clipboard, "Copy each screenshot, ready to paste");
                     #[cfg(unix)]
                     if self.cfg.screenshot_clipboard && clipboard_tool().is_none() {
                         let pkg = if crate::config::is_wayland() { "wl-clipboard" } else { "xclip" };
@@ -251,14 +275,13 @@ impl App {
         self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None });
     }
 
-    pub(super) fn shot_key(&self) -> String {
+    pub(super) fn shot_key(&self) -> Option<String> {
         let p = self.portal.lock().unwrap();
-        p.bound
-            .iter()
-            .find(|(d, _)| d.contains("screenshot"))
-            .map(|(_, t)| t.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "F7".into())
+        p.bound.iter().find(|(d, key)| d.contains("screenshot") && !key.is_empty()).map(|(_, key)| key.clone())
+    }
+
+    pub(super) fn shot_hint(&self) -> String {
+        self.shot_key().map_or_else(|| "No screenshot key set · Settings › Hotkeys".into(), |key| format!("{key} takes a screenshot"))
     }
 
     pub(super) fn viewer_overlay(&mut self, ctx: &egui::Context) {
@@ -457,11 +480,11 @@ impl App {
                 let f = !clip.meta.favorite;
                 self.lib.update_meta(&clip.path, |m| m.favorite = f);
             }
-            Some("copy") => self.copy_files(vec![clip.path.clone()]),
+            Some("copy") => self.copy_files(std::slice::from_ref(&clip.path)),
             Some("open") => open_external(&clip.path),
             Some("reveal") => reveal(&clip.path),
             Some("trash") => {
-                let after = next.clone().or(prev.clone());
+                let after = next.or(prev);
                 if let Some(v) = &mut self.viewer {
                     v.list.retain(|p| *p != clip.path);
                 }

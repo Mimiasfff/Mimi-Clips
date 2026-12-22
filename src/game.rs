@@ -3,10 +3,9 @@ use crate::gameicon::IconSrc;
 #[cfg(unix)]
 use std::collections::HashMap;
 use std::collections::HashSet;
-#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -230,18 +229,23 @@ fn environ(pid: u32) -> Vec<(String, String)> {
 }
 
 #[cfg(unix)]
-fn steam_roots() -> Vec<PathBuf> {
+fn steam_folders() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    let mut roots: Vec<PathBuf> = [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
-        .iter()
-        .map(|p| home.join(p))
-        .filter(|p| p.join("steamapps").is_dir())
-        .collect();
+    [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"].iter().map(|p| home.join(p)).collect()
+}
+
+#[cfg(windows)]
+fn steam_folders() -> Vec<PathBuf> {
+    crate::desktop::steam_folder().into_iter().collect()
+}
+
+pub fn steam_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = steam_folders().into_iter().filter(|p| p.join("steamapps").is_dir()).collect();
     for r in roots.clone() {
         if let Ok(vdf) = fs::read_to_string(r.join("steamapps/libraryfolders.vdf")) {
             for l in vdf.lines().map(str::trim).filter(|l| l.starts_with("\"path\"")) {
                 if let Some(p) = l.rsplit('"').nth(1) {
-                    let p = PathBuf::from(p.replace("\\\\", "/"));
+                    let p = PathBuf::from(p.replace("\\\\", std::path::MAIN_SEPARATOR_STR));
                     if !roots.contains(&p) {
                         roots.push(p);
                     }
@@ -274,8 +278,6 @@ fn acf_name(acf: &str) -> Option<String> {
 pub struct Found {
     pub name: String,
     pub icon: Option<IconSrc>,
-    /// Surely a game, as opposed to whatever app is in front, which Windows
-    /// clip names fall back to. Games only recording needs a sure one.
     pub sure: bool,
 }
 
@@ -476,16 +478,22 @@ const LINGER: Duration = Duration::from_secs(120);
 #[derive(Default)]
 struct WatchState {
     current: Option<String>,
-    /// `current` is surely a game.
     sure: bool,
     last: Option<(String, Instant)>,
-    /// The last time a sure game was seen.
     last_game: Option<(String, Instant)>,
     custom: Vec<CustomGame>,
     icons: u64,
 }
 
+pub fn in_front(game: u32) -> bool {
+    #[cfg(windows)]
+    return game != 0 && crate::desktop::front_pid() == game;
+    #[cfg(unix)]
+    return game != 0;
+}
+
 pub struct Watch {
+    pub playing: Arc<AtomicU32>,
     state: Arc<Mutex<WatchState>>,
     active: Arc<AtomicBool>,
     thread: std::thread::Thread,
@@ -496,6 +504,8 @@ impl Watch {
         let state: Arc<Mutex<WatchState>> = Arc::default();
         let active = Arc::new(AtomicBool::new(false));
         let (s, a) = (state.clone(), active.clone());
+        let playing_now = Arc::new(AtomicU32::new(0));
+        let game_pid = playing_now.clone();
         let handle = std::thread::Builder::new()
             .name("game-watch".into())
             .spawn(move || {
@@ -508,7 +518,6 @@ impl Watch {
                 let mut prev_at = Instant::now();
                 #[cfg(unix)]
                 let mut cycle: u32 = 0;
-                // The last game in front: its process, program and name.
                 #[cfg(windows)]
                 let mut playing: Option<(u32, PathBuf, String)> = None;
                 loop {
@@ -523,6 +532,7 @@ impl Watch {
                             st.current = None;
                             st.sure = false;
                         }
+                        game_pid.store(0, Ordering::Relaxed);
                         std::thread::park();
                         #[cfg(unix)]
                         {
@@ -530,7 +540,7 @@ impl Watch {
                         }
                         continue;
                     }
-                    let custom = s.lock().map(|st| st.custom.clone()).unwrap_or_default();
+                    let custom = s.lock().map_or_default(|st| st.custom.clone());
                     let now = Instant::now();
                     #[cfg(windows)]
                     let (hit, first) = {
@@ -569,7 +579,6 @@ impl Watch {
                     }
                     let sure = hit.as_ref().is_some_and(|f| f.sure);
                     let game = hit.map(|f| f.name);
-                    // A game the player switched away from still runs.
                     #[cfg(windows)]
                     let background = if sure {
                         None
@@ -579,6 +588,10 @@ impl Watch {
                     };
                     #[cfg(unix)]
                     let background: Option<String> = None;
+                    #[cfg(windows)]
+                    game_pid.store(playing.as_ref().map_or(0, |(pid, ..)| *pid), Ordering::Relaxed);
+                    #[cfg(unix)]
+                    game_pid.store(u32::from(sure), Ordering::Relaxed);
                     if let Ok(mut st) = s.lock() {
                         if st.current != game || st.sure != sure || new_icon {
                             ctx.request_repaint();
@@ -602,7 +615,7 @@ impl Watch {
                 }
             })
             .expect("spawn game watcher");
-        Watch { state, active, thread: handle.thread().clone() }
+        Watch { playing: playing_now, state, active, thread: handle.thread().clone() }
     }
 
     pub fn set_active(&self, on: bool) {
@@ -620,43 +633,34 @@ impl Watch {
     }
 
     pub fn icon_generation(&self) -> u64 {
-        self.state.lock().map(|s| s.icons).unwrap_or(0)
+        self.state.lock().map_or(0, |s| s.icons)
     }
 
     pub fn current(&self) -> Option<String> {
         self.state.lock().ok()?.current.clone()
     }
 
-    /// What's being clipped, for the Discord status: the game, or the desktop.
-    /// A game you alt-tab out of keeps the name for a while, the same as clip
-    /// names. Cheap enough to call every frame: it only reads what the
-    /// watcher found.
     pub fn clipping(&self) -> String {
         self.seen_within(LINGER).unwrap_or_else(|| DESKTOP.into())
     }
 
-    /// The game or app running now, or the last one seen within `within`.
     fn seen_within(&self, within: Duration) -> Option<String> {
         let st = self.state.lock().ok()?;
         let lingering = st.last.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g);
         st.current.as_ref().or(lingering).cloned()
     }
 
-    /// The game running now, only when it's surely a game: on Windows the
-    /// app in front can be anything.
     pub fn game_now(&self) -> Option<String> {
         let st = self.state.lock().ok()?;
         st.current.clone().filter(|_| st.sure)
     }
 
-    /// The game running now, or the last one seen within `within`.
     pub fn game_within(&self, within: Duration) -> Option<String> {
         let st = self.state.lock().ok()?;
         let now = st.current.as_ref().filter(|_| st.sure);
         now.or_else(|| st.last_game.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g)).cloned()
     }
 
-    /// How long ago a game was last seen, if one was.
     pub fn game_last_seen(&self) -> Option<Duration> {
         let st = self.state.lock().ok()?;
         if st.sure && st.current.is_some() {

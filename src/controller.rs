@@ -1,7 +1,3 @@
-//! Controller shortcuts: hold buttons together, like View + RB, to save a clip
-//! or take a screenshot while playing. Windows reads Xbox controllers and
-//! controllers that act like one (XInput). Linux reads every gamepad through
-//! evdev. Off until the user turns it on.
 use crate::config::ControllerSettings;
 use crate::hotkeys::Command;
 use eframe::egui::Context;
@@ -32,7 +28,6 @@ pub enum Button {
 }
 
 impl Button {
-    /// In the order combos are written: View + RB, LB + RB + A.
     pub const ALL: [Button; 16] = [
         Button::Back,
         Button::Start,
@@ -61,8 +56,6 @@ impl Button {
         match (family, self) {
             (Family::PlayStation, A) => "Cross",
             (Family::PlayStation, B) => "Circle",
-            // Linux drivers send the top button of a PlayStation controller
-            // where Xbox controllers send X.
             (Family::PlayStation, X) => "Triangle",
             (Family::PlayStation, Y) => "Square",
             (Family::PlayStation, LB) => "L1",
@@ -105,12 +98,10 @@ pub fn combo_label(buttons: &[Button], family: Family) -> String {
     buttons.iter().map(|b| b.label(family)).collect::<Vec<_>>().join(" + ")
 }
 
-/// Which names to show for the buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Family {
     #[default]
     Xbox,
-    // Windows only sees Xbox controllers.
     #[cfg_attr(windows, allow(dead_code))]
     PlayStation,
 }
@@ -122,10 +113,13 @@ pub enum Action {
     Mark,
     Screenshot,
     Toggle,
+    Session,
 }
 
+const ACTIONS: usize = 6;
+
 impl Action {
-    pub const ALL: [Action; 5] = [Action::Save, Action::SaveShort, Action::Mark, Action::Screenshot, Action::Toggle];
+    pub const ALL: [Action; ACTIONS] = [Action::Save, Action::SaveShort, Action::Mark, Action::Screenshot, Action::Toggle, Action::Session];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -134,16 +128,18 @@ impl Action {
             Action::Mark => "Mark this moment",
             Action::Screenshot => "Take a screenshot",
             Action::Toggle => "Start / stop the buffer",
+            Action::Session => "Start / stop recording a session",
         }
     }
 
-    fn command(self) -> Command {
+    pub fn command(self) -> Command {
         match self {
             Action::Save => Command::Save,
             Action::SaveShort => Command::SaveShort,
             Action::Mark => Command::Mark,
             Action::Screenshot => Command::Screenshot,
             Action::Toggle => Command::Toggle,
+            Action::Session => Command::Session,
         }
     }
 }
@@ -156,6 +152,7 @@ impl ControllerSettings {
             Action::Mark => &self.mark,
             Action::Screenshot => &self.screenshot,
             Action::Toggle => &self.toggle,
+            Action::Session => &self.session,
         }
     }
 
@@ -166,30 +163,27 @@ impl ControllerSettings {
             Action::Mark => &mut self.mark,
             Action::Screenshot => &mut self.screenshot,
             Action::Toggle => &mut self.toggle,
+            Action::Session => &mut self.session,
         }
     }
 
-    fn masks(&self) -> [u32; 5] {
+    fn masks(&self) -> [u32; ACTIONS] {
         Action::ALL.map(|a| mask(self.combo(a)))
     }
 }
 
-/// Fires an action once its buttons have been held long enough, and again
-/// only after they're let go.
 #[derive(Default)]
 struct Combos {
-    since: [Option<Instant>; 5],
-    fired: [bool; 5],
+    since: [Option<Instant>; ACTIONS],
+    fired: [bool; ACTIONS],
 }
 
 impl Combos {
-    fn update(&mut self, held: u32, now: Instant, combos: [u32; 5], hold: Duration) -> Vec<Action> {
+    fn update(&mut self, held: u32, now: Instant, combos: [u32; ACTIONS], hold: Duration) -> Vec<Action> {
         let down = combos.map(|m| m != 0 && held & m == m);
         let mut out = vec![];
-        for i in 0..5 {
-            // A longer combo that's held wins over one inside it, so View + RB
-            // doesn't also fire for View + RB + LB.
-            let beaten = (0..5).any(|j| down[j] && combos[j] != combos[i] && combos[j] & combos[i] == combos[i]);
+        for i in 0..ACTIONS {
+            let beaten = (0..ACTIONS).any(|j| down[j] && combos[j] != combos[i] && combos[j] & combos[i] == combos[i]);
             if !down[i] || beaten {
                 (self.since[i], self.fired[i]) = (None, false);
                 continue;
@@ -203,7 +197,6 @@ impl Combos {
         out
     }
 
-    /// When the next held combo will have been held long enough.
     fn due(&self, hold: Duration) -> Option<Instant> {
         self.since.iter().zip(self.fired).filter(|(_, fired)| !fired).filter_map(|(s, _)| s.map(|s| s + hold)).min()
     }
@@ -213,20 +206,16 @@ impl Combos {
 pub struct Pad {
     pub name: String,
     pub family: Family,
-    /// Linux: the system lets MimiClip read it.
     pub readable: bool,
 }
 
 struct Shared {
     settings: Mutex<ControllerSettings>,
-    /// Buttons held right now, on any controller.
     held: AtomicU32,
     pads: Mutex<Vec<Pad>>,
-    /// The settings page is waiting for the buttons of a new combo, so
-    /// combos don't fire.
     capturing: AtomicBool,
-    /// Every button held since capturing started.
     captured: AtomicU32,
+    watched: AtomicBool,
 }
 
 pub struct Controller {
@@ -242,6 +231,7 @@ impl Controller {
             pads: Mutex::default(),
             capturing: AtomicBool::new(false),
             captured: AtomicU32::new(0),
+            watched: AtomicBool::new(false),
         });
         let s = shared.clone();
         let handle =
@@ -260,17 +250,26 @@ impl Controller {
         self.shared.held.load(Ordering::Relaxed)
     }
 
-    pub fn pads(&self) -> Vec<Pad> {
-        self.shared.pads.lock().map(|p| p.clone()).unwrap_or_default()
+    pub fn reader(&self) -> impl Fn() -> u32 + Send + 'static {
+        let shared = self.shared.clone();
+        move || shared.held.load(Ordering::Relaxed)
     }
 
-    /// Starts or stops waiting for the buttons of a new combo.
+    pub fn watch(&self, on: bool) {
+        if self.shared.watched.swap(on, Ordering::Relaxed) != on {
+            self.thread.unpark();
+        }
+    }
+
+    pub fn pads(&self) -> Vec<Pad> {
+        self.shared.pads.lock().map_or_default(|p| p.clone())
+    }
+
     pub fn capture(&self, on: bool) {
         self.shared.captured.store(0, Ordering::Relaxed);
         self.shared.capturing.store(on, Ordering::Relaxed);
     }
 
-    /// Every button held since `capture(true)`.
     pub fn captured(&self) -> u32 {
         self.shared.captured.load(Ordering::Relaxed)
     }
@@ -281,8 +280,8 @@ fn run(s: &Shared, tx: &Sender<Command>, ctx: &Context) {
     let mut combos = Combos::default();
     let mut rumble_until: Option<Instant> = None;
     loop {
-        let settings = s.settings.lock().map(|g| g.clone()).unwrap_or_default();
-        if !settings.enabled {
+        let settings = s.settings.lock().map_or_default(|g| g.clone());
+        if !settings.enabled && !s.watched.load(Ordering::Relaxed) {
             if rumble_until.take().is_some() {
                 pads.rumble(false);
             }
@@ -317,14 +316,14 @@ fn run(s: &Shared, tx: &Sender<Command>, ctx: &Context) {
         if s.capturing.load(Ordering::Relaxed) {
             s.captured.fetch_or(held, Ordering::Relaxed);
             combos = Combos::default();
-        } else {
+        } else if settings.enabled {
             for a in combos.update(held, now, settings.masks(), hold) {
                 crate::diagnostics::info("Controller", format!("{} ({})", a.label(), combo_label(settings.combo(a), Family::Xbox)));
                 if tx.send(a.command()).is_err() {
                     return;
                 }
                 ctx.request_repaint();
-                if settings.rumble && a != Action::Toggle {
+                if settings.rumble && !matches!(a, Action::Toggle | Action::Session) {
                     pads.rumble(true);
                     rumble_until = Some(now + Duration::from_millis(140));
                 }
@@ -361,8 +360,6 @@ mod backend {
         (XINPUT_GAMEPAD_DPAD_RIGHT, Button::Right),
     ];
 
-    /// The four XInput slots. Asking an empty slot is slow, so those are
-    /// checked every couple of seconds.
     #[derive(Default)]
     pub struct Pads {
         connected: [bool; SLOTS],
@@ -460,17 +457,13 @@ mod backend {
         })
     }
 
-    /// A gamepad listed in /proc/bus/input/devices.
     #[derive(Debug, PartialEq)]
     pub(super) struct Found {
         pub name: String,
         pub event: String,
-        /// Its triggers are analog axes rather than buttons.
         pub analog_triggers: bool,
     }
 
-    /// Whether a bitmap from /proc/bus/input/devices has `bit` set. The
-    /// kernel prints it as hex words, the highest first.
     pub(super) fn has_bit(bitmap: &str, bit: usize) -> bool {
         let words: Vec<&str> = bitmap.split_whitespace().collect();
         let width = usize::BITS as usize;
@@ -497,8 +490,6 @@ mod backend {
                 && has_bit(keys, BTN_SOUTH)
             {
                 let digital = has_bit(keys, BTN_TL2 as usize);
-                // Without trigger buttons, Z and RZ are the triggers when the
-                // right stick has its own axes.
                 let analog_triggers = !digital && has_bit(abs, ABS_RX) && has_bit(abs, ABS_Z as usize);
                 out.push(Found { name: name.to_string(), event: event.to_string(), analog_triggers });
             }
@@ -515,9 +506,7 @@ mod backend {
         }
     }
 
-    /// The middle of an axis: past it, an analog trigger counts as pressed.
     fn trigger_point(file: &File, axis: u16) -> i32 {
-        // EVIOCGABS(axis): _IOR('E', 0x40 + axis, struct input_absinfo).
         let request = 0x8018_4540u64 + u64::from(axis);
         let mut info = [0i32; 6];
         let ok = unsafe { libc::ioctl(file.as_raw_fd(), request as _, info.as_mut_ptr()) } >= 0;
@@ -529,7 +518,6 @@ mod backend {
         name: String,
         file: Option<File>,
         held: u32,
-        /// Where each analog trigger counts as pressed.
         triggers: Option<(i32, i32)>,
     }
 
@@ -577,12 +565,10 @@ mod backend {
             }
         }
 
-        /// Reads what's waiting. False once the controller is gone.
         fn read(&mut self) -> bool {
             const EV: usize = size_of::<libc::input_event>();
             let mut buf = [0u8; EV * 64];
             loop {
-                // The file is only borrowed for the read, so the events can update the buttons.
                 let Some(file) = &mut self.file else { return true };
                 let n = match file.read(&mut buf) {
                     Ok(0) => return false,
@@ -592,7 +578,6 @@ mod backend {
                     Err(_) => return false,
                 };
                 for c in buf[..n].as_chunks::<EV>().0 {
-                    // SAFETY: the chunk holds exactly one input_event, which is plain data.
                     let e: libc::input_event = unsafe { std::ptr::read_unaligned(c.as_ptr().cast()) };
                     self.apply(e.type_, e.code, e.value);
                 }
@@ -638,7 +623,6 @@ mod backend {
             self.devs.iter().map(|d| Pad { name: d.name.clone(), family: family(&d.name), readable: d.file.is_some() }).collect()
         }
 
-        /// Rumble isn't supported on Linux yet.
         pub fn rumble(&self, _on: bool) {}
 
         pub fn wait(&self, until: Option<Instant>) {
@@ -675,7 +659,6 @@ mod tests {
         assert!(c.update(both, t, s.masks(), HOLD).is_empty());
         assert_eq!(c.due(HOLD), Some(t + HOLD));
         assert_eq!(c.update(both, t + HOLD, s.masks(), HOLD), vec![Action::Save]);
-        // Still held: nothing more until the buttons are let go.
         assert!(c.update(both, t + HOLD * 3, s.masks(), HOLD).is_empty());
         assert_eq!(c.due(HOLD), None);
         assert!(c.update(0, t + HOLD * 4, s.masks(), HOLD).is_empty());
