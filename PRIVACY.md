@@ -1,15 +1,16 @@
 # Privacy policy
 
-_Last updated 21 December 2026_
+_Last updated 22 December 2026_
 
 This policy is also published at <https://mimiasfff.xyz/privacy>.
 
 ## The short version
 
 - MimiClip has no accounts, no ads, no analytics, no tracking and no telemetry.
-- Your clips, screenshots, settings and logs stay on your computer. MimiClip never uploads them.
-- The app only goes online if you turn on update checks or click **Check for updates**. It then asks GitHub for the list of releases and nothing else. If you then click **Download and install**, it downloads that release from GitHub.
-- If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
+- Your clips, screenshots, settings and logs stay on your computer. MimiClip only sends a clip somewhere when you choose to: to your phone over your own network, or to a Discord channel you’ve added.
+- The app only goes online to post a clip to Discord, or if you turn on update checks or click **Check for updates**. An update check asks GitHub for the list of releases and nothing else. If you then click **Download and install**, it downloads that release from GitHub.
+- If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with what you’re clipping, such as the game, and links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
+- The webcam layer is off by default. If you turn it on, MimiClip records your webcam while the replay buffer runs, on your computer only.
 - The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
 
 This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip app for Linux and Windows. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
@@ -38,8 +39,18 @@ MimiClip records your screen and the audio sources you choose, such as game audi
 - **On Wayland**, your desktop asks your permission before screen capture starts.
 - **On a new Windows profile**, replay starts after the first encoder check and captures your main display, app audio and default microphone. Review **Settings → Audio** before playing, or turn off automatic recording in **Settings → General**.
 - **Game detection** looks at the names of running programs on your computer to tell which game you’re playing, so clips can be sorted by game. This happens on your computer and is never sent anywhere.
+- **When to record.** By default the replay buffer records the whole desktop whenever it’s on. If you choose **Games only** in **Settings → Recording**, it starts when MimiClip detects a game and stops a while after the game closes.
+- **Controller shortcuts** are off by default. If you turn them on in **Settings → Hotkeys**, MimiClip reads your controller’s buttons to spot your shortcuts. Button presses aren’t stored or sent anywhere.
 
 Screen recordings can capture anything on screen, including notifications, messages and other private information. Review a clip before you share it.
+
+### Webcam layer
+
+The webcam layer is **off by default**. If you turn on **Record my webcam with my clips** in **Settings → Recording** and choose a camera, MimiClip records that camera, without sound, whenever the replay buffer is running. The camera’s light stays on while it records. MimiClip never records the camera at any other time.
+
+- **While it records**, MimiClip keeps only the most recent camera video, a little longer than your replay, in the `webcam` folder in its cache folder, and keeps overwriting it. That folder is deleted about 20 seconds after the replay buffer stops, and when MimiClip closes.
+- **When you save a clip**, the matching part of the camera video is saved next to it, in a file with the same name ending in `.webcam`. Renaming or deleting the clip in MimiClip does the same to its webcam file.
+- **When you share or post a clip**, the webcam is only in it if it’s shown on that clip. You can hide it or move it in the editor.
 
 ### Where your data is stored
 
@@ -47,10 +58,10 @@ Everything MimiClip creates stays on your computer:
 
 | What | Linux | Windows |
 | --- | --- | --- |
-| Clips, screenshots and exports | `~/Videos/MimiClip/` | **Videos → MimiClip** |
-| Settings | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
+| Clips, screenshots and exports, and the webcam files saved with clips | `~/Videos/MimiClip/` | **Videos → MimiClip** |
+| Settings, including any Discord webhook links you add | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
 | Library details, such as favourites and markers, and pictures you add to clips | `~/.local/share/mimiclip/` | `%APPDATA%\mimiclip` |
-| Thumbnails, cache and replay buffer | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
+| Thumbnails, cache, the replay and webcam buffers, and short-lived copies made for your phone or Discord | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
 | Logs | `~/.cache/mimiclip/logs/` | `%LOCALAPPDATA%\mimiclip\logs` |
 
 I can’t see, access or recover any of it. To delete your data, use **Settings → Uninstall**, which removes MimiClip and its folders and can also delete your clips, or delete these folders yourself. Uninstalling with Setup’s own uninstaller leaves your clips and settings in place.
@@ -59,8 +70,8 @@ I can’t see, access or recover any of it. To delete your data, use **Settings 
 
 MimiClip keeps a log of what the app does, so problems can be tracked down. It’s written to `current.log` in the logs folder above. On each launch, and whenever it reaches 1 MB, the old log becomes `previous.log` and the one before that is deleted.
 
-- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, whether saves and exports worked, error types and, while recording, buffer size and CPU use. Encoder names can show your GPU brand.
-- **What’s left out:** captured video and audio, game titles, clip names and paths, window titles and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
+- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, whether saves, exports, imports and Discord posts worked, error types and, while recording, buffer size and CPU use. Encoder names can show your GPU brand.
+- **What’s left out:** captured video and audio, webcam video, game titles, clip names and paths, window titles, network addresses, Discord webhook links and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
 - **Exporting:** **Export log** in the log terminal saves a copy wherever you choose. On Windows you can tick **Include system specs for this export** to add your Windows version, CPU, RAM, graphics cards, driver versions and display modes to that one file. It never includes your account name, computer name, serial numbers or network address, and the box is unticked again next time.
 
 MimiClip never uploads a log. If you share one, for example in a GitHub issue, read it first.
@@ -75,15 +86,45 @@ If you click **Download and install**, MimiClip downloads the new version's file
 
 ### Discord status
 
-This is **on by default**. When the Discord app is running on your computer, MimiClip asks it to show “Playing MimiClip” in your status. The status says whether you’re browsing clips, clipping gameplay or editing a clip, shows how long MimiClip has been open, and has buttons to the MimiClip website and GitHub.
+This is **on by default**. When the Discord app is running on your computer, MimiClip asks it to show “Playing MimiClip” in your status. The status says whether you’re browsing clips, clipping or editing a clip. While the replay buffer runs, it names what MimiClip is clipping: the game it detects, such as “Clipping VALORANT”, or “Clipping Desktop” when it doesn’t detect one. The status also shows how long MimiClip has been open, and has buttons to the MimiClip website and GitHub.
 
-MimiClip sends this only to the Discord app on your own computer, not over the internet itself. Discord then shows it to people who can see your status, under Discord’s [privacy policy](https://discord.com/privacy). MimiClip doesn’t tell Discord about your clips, the games you play or anything else.
+MimiClip sends this only to the Discord app on your own computer, not over the internet itself. Discord then shows it to people who can see your status, under Discord’s [privacy policy](https://discord.com/privacy). Apart from the name of the game you’re clipping, MimiClip doesn’t tell Discord anything about your clips, your games or anything else.
 
 To stop it, turn off **Show “Playing MimiClip” in my Discord status** in **Settings → General**. The status disappears straight away, and also whenever you quit MimiClip.
 
 ### Sharing clips
 
-MimiClip doesn’t upload or post anything for you. **Make a Discord copy**, copying and drag and drop all create files on your computer. Once you send a clip to Discord, a browser or anywhere else, that service’s privacy policy covers it.
+**Make a Discord copy**, copying and drag and drop all create files on your computer. Once you send a clip to Discord, a browser or anywhere else yourself, that service’s privacy policy covers it.
+
+If **Mic noise removal** is on, MimiClip cleans up the mic track on your computer while it makes a copy. Nothing is sent anywhere for it.
+
+### Send to phone
+
+**Send to phone** shows a QR code for a link on your own network. Your phone loads the clip straight from your computer over Wi-Fi or a cable, so nothing goes through the internet or any other company.
+
+- **One clip, for a short time.** The link only works for the clip you chose, contains a long random code that can’t be guessed, and stops working when you close the window or after 15 minutes. You can change the time in **Settings → Sharing**.
+- **Anyone on the same network who has the link** can watch and download the clip while it works, so only use it on networks you trust.
+- **Phone-friendly copies.** If a phone can’t play the clip as it is, MimiClip makes a copy in its cache folder and deletes it when the window closes.
+- **Finding the address.** MimiClip asks your computer which network address it uses, to put it in the link. This sends nothing.
+- **On Windows**, Windows Firewall may ask whether MimiClip can use your network the first time. Your phone can only connect if you allow it.
+
+To hide it, turn off **Offer “Send to phone” on clips** in **Settings → Sharing**.
+
+### Post to Discord
+
+Posting to Discord is the only feature that sends clips over the internet, and only to channels you add yourself.
+
+- **Adding a channel.** You paste a webhook link that you create in Discord, under **Server Settings → Integrations → Webhooks**. MimiClip only accepts links to Discord, and asks Discord about the link once to show which channel it posts to.
+- **What a post sends.** The video, the message you set, which is the clip’s title unless you change it and can also include the game, date and length, and the name to post under if you set one. Posts never ping anyone. If the clip is too big for the channel, or in a format some people can’t play, MimiClip first makes a suitable copy in its cache folder, and deletes it after posting.
+- **Automatic posting** is off for every channel. If you turn on **Post every new clip here automatically**, each new clip you save is posted to that channel without asking.
+- **Who sees it.** Discord receives your IP address and a label saying the request comes from MimiClip. It shows the post to everyone who can see that channel, under Discord’s [privacy policy](https://discord.com/privacy). To remove a post, delete it in Discord.
+- **The webhook link** is stored in your settings file. Anyone who has it can post in that channel, so don’t share your settings file. MimiClip never writes the link to its logs. To remove it, delete the channel in **Settings → Sharing**, and delete the webhook in Discord if you no longer need it.
+
+### Importing clips from other apps
+
+**Settings → Import** brings in clips from other clipping apps on your computer, such as Medal, SteelSeries Moments, NVIDIA, AMD and OBS Studio. To find them, MimiClip looks in the folders those apps save to by default, reads the recording folder from OBS Studio’s profile settings, and looks in any folder you add. Importing copies clips into your MimiClip folder and leaves the originals where they are, unless you choose to move them.
+
+**Tell me in the library when clips from other apps are found** is on by default. It makes MimiClip look in those folders when it starts, and only tells you what it found. All of this happens on your computer, and nothing is sent anywhere.
 
 ## Children
 
