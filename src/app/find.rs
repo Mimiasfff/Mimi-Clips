@@ -25,6 +25,7 @@ const ENTRIES: &[Entry] = &[
     e(Appearance, "Size & layout", "Interface size", "zoom scale text font bigger smaller"),
     e(Appearance, "Size & layout", "Clip card size", "thumbnails grid bigger smaller"),
     e(Appearance, "Size & layout", "Clips page header", "banner top hide small large"),
+    e(Appearance, "Size & layout", "Recording choices on the Clips page", "home games only full desktop session tiles hide"),
     e(Appearance, "Size & layout", "Log terminal in the sidebar", "logs menu"),
     e(Appearance, "Size & layout", "Full explanations", "help text hints more"),
     e(Appearance, "Decorations", "Decorations and animations", "paws hearts petals stars flag ribbon moving"),
@@ -37,12 +38,20 @@ const ENTRIES: &[Entry] = &[
     e(Hotkeys, "Command line", "Command line", "stream deck script mimiclip save"),
     e(Recording, "Video", "Monitor", "screen display capture desktop"),
     e(Recording, "Video", "Video quality", "bitrate size sharp"),
+    #[cfg(windows)]
+    e(Recording, "Video", "Picture size", "resolution 1080p 1440p 720p 4k native scale smaller gpu"),
+    #[cfg(windows)]
+    e(Recording, "Video", "Graphics card use", "gpu usage percent limit load lag performance fps drops light"),
     e(Recording, "Video", "Frame rate", "fps 60 120 144 240 smooth"),
     e(Recording, "Video", "Replay length", "seconds minutes buffer how long clip"),
     e(Recording, "Video", "Mouse cursor", "pointer show hide"),
     e(Recording, "More video options", "Encoder and codec", "h264 hevc h265 av1 nvenc amf quick sync gpu cpu preset"),
     e(Recording, "More video options", "HDR", "brightness washed out colours"),
     e(Recording, "More video options", "Keep the buffer in RAM or on disk", "memory ssd"),
+    #[cfg(windows)]
+    e(Recording, "More video options", "Encoder effort", "preset light balanced quality gpu usage nvenc amf quick sync"),
+    #[cfg(windows)]
+    e(Recording, "More video options", "Frame timing", "steady constant variable frame rate vfr cfr premiere davinci resolve"),
     #[cfg(windows)]
     e(Recording, "More video options", "Compatibility mode", "gdi black screen capture fails"),
     #[cfg(unix)]
@@ -67,7 +76,7 @@ const ENTRIES: &[Entry] = &[
     e(Export, "GIFs", "GIFs", "size loop width"),
     e(Export, "Editor", "Editor defaults", "zoom blur undo steps tabs"),
     e(Export, "After exporting", "Show the file after exporting", "folder explorer open"),
-    e(Sharing, "Post to Discord", "Post to Discord", "webhook channel upload automatic"),
+    e(Sharing, "Post to Discord", "Post to Discord", "webhook channel upload automatic slowly game smooth"),
     e(Sharing, "Discord copies", "Discord size limit", "10 mb nitro shrink compress small"),
     e(Sharing, "Send to phone", "Send to phone", "qr code mobile wifi"),
     e(Sharing, "Your setup", "Share your settings", "setup friends file backup import export"),

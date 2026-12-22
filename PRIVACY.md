@@ -40,10 +40,11 @@ MimiClip records your screen and the audio sources you choose, such as game audi
 - **On Wayland**, your desktop asks your permission before screen capture starts.
 - **On a new Windows profile**, replay starts after the first encoder check and captures your main display, app audio and default microphone. Review **Settings → Audio** before playing, or turn off automatic recording in **Settings → General**.
 - **Game detection** looks at the names of running programs on your computer to tell which game you’re playing, so clips can be sorted by game. This happens on your computer and is never sent anywhere.
-- **When to record.** By default the replay buffer records the whole desktop whenever it’s on. If you choose **Games only** in **Settings → Recording**, it starts when MimiClip detects a game and stops a while after the game closes.
-- **Full session recording** runs from when you press **Record a session** until you stop it, or it reaches a limit you set. If you turn on **Record every game from start to finish**, it starts by itself with each game. The recording is saved with your clips.
+- **When to record.** By default the replay buffer records the whole desktop whenever it’s on. If you choose **Clip games only** on the Clips page, or **Games only** in **Settings → Recording**, it starts when MimiClip detects a game and stops a while after the game closes.
+- **Full session recording** runs from when you press **Record full session** until you stop it, or it reaches a limit you set. If you turn on **Every game** next to it, it starts by itself with each game. The recording is saved with your clips.
 - **Controller shortcuts** are off by default. If you turn them on in **Settings → Hotkeys**, MimiClip reads your controller’s buttons to spot your shortcuts. For this, button presses aren’t stored or sent anywhere.
 - **HDR monitors.** Clips recorded while your monitor is in HDR note how bright its normal white was, so their colours can be converted properly. Nothing else about your monitor is saved in them.
+- **A note in each clip.** On Windows, clips say in their file details that they were recorded with MimiClip, and at how many frames a second, so they play and export properly.
 
 Screen recordings can capture anything on screen, including notifications, messages and other private information. Review a clip before you share it.
 
@@ -92,7 +93,7 @@ I can’t see, access or recover any of it. To delete your data, use **Settings 
 
 MimiClip keeps a log of what the app does, so problems can be tracked down. It’s written to `current.log` in the logs folder above. On each launch, and whenever it reaches 1 MB, the old log becomes `previous.log` and the one before that is deleted.
 
-- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether saves, exports, imports and Discord posts worked, error types and, while recording, buffer size and CPU use. Encoder names can show your GPU brand.
+- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether saves, exports, imports and Discord posts worked, error types and, while recording, buffer size and how much of your CPU and graphics card MimiClip uses. Encoder names can show your GPU brand.
 - **What’s left out:** captured video and audio, webcam video, game titles, clip names and paths, window titles, network addresses, Discord webhook links, account and group names, button presses and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
 - **Exporting:** **Export log** in the log terminal saves a copy wherever you choose. On Windows you can tick **Include system specs for this export** to add your Windows version, CPU, RAM, graphics cards, driver versions and display modes to that one file. It never includes your account name, computer name, serial numbers or network address, and the box is unticked again next time.
 

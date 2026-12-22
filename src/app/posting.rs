@@ -196,6 +196,7 @@ impl App {
             }
             return;
         };
+        let gentle = req.message.is_none() && self.cfg.post.gentle && self.games.game_now().is_some();
         let message = req.message.unwrap_or_else(|| message_for(&ch.message, &clip));
         let copy = needs_copy(&clip, &ch, self.cfg.post.compatible).is_some();
         let ext = if copy { "mp4".to_string() } else { clip.path.extension().map_or_default(|e| e.to_string_lossy().into_owned()) };
@@ -205,7 +206,7 @@ impl App {
         let (title, channel, guild) = (clip.title(), ch.name.clone(), ch.guild_id.clone());
         log::info("Discord", format!("Posting a clip | {} | copy={copy}", human_size(clip.size)));
         if copy {
-            let Some((job, out)) = self.fit_for_discord(&clip, ch.limit_mb) else { return };
+            let Some((job, out)) = self.fit_for_discord(&clip, ch.limit_mb, gentle) else { return };
             let stage = Stage::Fitting { job, hook, payload, name };
             self.posts.active = Some(Active { title, channel, guild, cancel, temp: Some(out), stage });
         } else {
@@ -224,8 +225,8 @@ impl App {
         }
     }
 
-    fn fit_for_discord(&mut self, clip: &Clip, mb: u32) -> Option<(export::Job, PathBuf)> {
-        let s = self.copy_settings(clip, Preset::Target(f64::from(mb)), Codec::H264);
+    fn fit_for_discord(&mut self, clip: &Clip, mb: u32, gentle: bool) -> Option<(export::Job, PathBuf)> {
+        let s = export::ExportSettings { gentle, ..self.copy_settings(clip, Preset::Target(f64::from(mb)), Codec::H264) };
         let _ = std::fs::create_dir_all(copies_dir());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let out = copies_dir().join(format!("{stamp}.mp4"));
@@ -400,6 +401,11 @@ impl App {
             self.add_channel_ui(ui);
             ui.add_space(4.0);
             theme::switch(ui, &mut self.cfg.post.compatible, "Make sure everyone can play it: send H.264 when a clip is in another format");
+            theme::switch(
+                ui,
+                &mut self.cfg.post.gentle,
+                "While a game is open, make copies for automatic posts slowly, so your game stays smooth",
+            );
             settings::hint(
                 ui,
                 "Clips bigger than a channel takes go as a smaller copy, and separate audio tracks are mixed into one, since Discord plays only one. Copies are deleted once they're posted. Clips go straight to Discord and nowhere else.",
@@ -556,6 +562,7 @@ mod tests {
             audio_streams: tracks,
             audio_titles: vec![],
             hdr: None,
+            only_changes: false,
             rev: 1,
         };
         Clip {

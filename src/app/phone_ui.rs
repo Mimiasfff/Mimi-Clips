@@ -216,6 +216,7 @@ mod tests {
             audio_streams: tracks,
             audio_titles: vec![],
             hdr: None,
+            only_changes: false,
             rev: 1,
         };
         assert!(phone_plays(&p("h264", 1)));

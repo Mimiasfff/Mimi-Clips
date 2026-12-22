@@ -369,6 +369,30 @@ fn rnd(seed: u32) -> f32 {
     (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
+#[derive(Default)]
+pub struct Motion {
+    pub time: f64,
+    pub on: bool,
+    seen: f64,
+    touched: f64,
+}
+
+impl Motion {
+    const REST: f64 = 20.0;
+
+    pub fn tick(&mut self, now: f64, focused: bool, touched: bool) {
+        if touched {
+            self.touched = now;
+        }
+        let step = (now - self.seen).clamp(0.0, 0.1);
+        self.seen = now;
+        self.on = focused && now - self.touched < Self::REST;
+        if self.on {
+            self.time += step;
+        }
+    }
+}
+
 pub struct DecoOpts {
     pub time: f32,
     pub animate: bool,
@@ -667,5 +691,27 @@ mod tests {
             assert!(!t.flag.is_empty());
         }
         assert_eq!(find("no-such-theme"), 0);
+    }
+
+    #[test]
+    fn decorations_rest_when_nobody_is_there_and_carry_on_where_they_stopped() {
+        let mut m = Motion::default();
+        let mut now = 0.0;
+        let mut run = |m: &mut Motion, secs: f64, focused: bool| {
+            for _ in 0..(secs * 25.0) as usize {
+                now += 0.04;
+                m.tick(now, focused, false);
+            }
+            now
+        };
+        run(&mut m, 10.0, true);
+        assert!(m.on && (m.time - 10.0).abs() < 0.1);
+        let at = run(&mut m, 60.0, true);
+        assert!(!m.on && (m.time - 20.0).abs() < 0.1, "{}", m.time);
+        let stopped = m.time;
+        m.tick(at + 500.0, true, true);
+        assert!(m.on && m.time - stopped < 0.11, "no jump: {} after {stopped}", m.time);
+        m.tick(at + 500.04, false, false);
+        assert!(!m.on);
     }
 }

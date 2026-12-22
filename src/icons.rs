@@ -14,6 +14,9 @@ pub enum Icon {
     Refresh,
     Share,
     Picture,
+    Gamepad,
+    Monitor,
+    Record,
 }
 
 pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
@@ -115,6 +118,25 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.line_segment([Pos2::new(r.left() + s * 0.65, r.center().y - s * 0.05), Pos2::new(r.left() + s * 1.05, base - s * 0.35)], st);
             p.line_segment([Pos2::new(r.left() + s * 0.95, base - s * 0.25), Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25)], st);
             p.line_segment([Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25), Pos2::new(r.right() - w, base - s * 0.15)], st);
+        }
+        Icon::Gamepad => {
+            let body = Rect::from_center_size(c, Vec2::new(s * 2.0, s * 1.3));
+            p.rect_stroke(body, CornerRadius::same((s * 0.6) as u8), st, eframe::egui::StrokeKind::Middle);
+            let pad = c + Vec2::new(-s * 0.45, 0.0);
+            p.line_segment([pad + Vec2::new(-s * 0.26, 0.0), pad + Vec2::new(s * 0.26, 0.0)], st);
+            p.line_segment([pad + Vec2::new(0.0, -s * 0.26), pad + Vec2::new(0.0, s * 0.26)], st);
+            p.circle_filled(c + Vec2::new(s * 0.32, s * 0.18), s * 0.14, col);
+            p.circle_filled(c + Vec2::new(s * 0.62, -s * 0.14), s * 0.14, col);
+        }
+        Icon::Monitor => {
+            let screen = Rect::from_center_size(c - Vec2::new(0.0, s * 0.2), Vec2::new(s * 2.0, s * 1.3));
+            p.rect_stroke(screen, CornerRadius::same(2), st, eframe::egui::StrokeKind::Middle);
+            p.line_segment([c + Vec2::new(0.0, s * 0.45), c + Vec2::new(0.0, s * 0.85)], st);
+            p.line_segment([c + Vec2::new(-s * 0.45, s * 0.85), c + Vec2::new(s * 0.45, s * 0.85)], st);
+        }
+        Icon::Record => {
+            p.circle_stroke(c, s * 0.9, st);
+            p.circle_filled(c, s * 0.48, col);
         }
         Icon::Refresh => {
             let r = s * 0.7;

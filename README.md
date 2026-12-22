@@ -69,7 +69,7 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 ## First clip
 
 1. Open **Settings → Recording** and choose a capture source. On Windows, start with **Auto** and **H.264**. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
-2. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
+2. On the **Clips** page, choose **Clip games only** to record just while a game is open, or **Full desktop capture** to record everything. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
 3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
 4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it.
 5. Open the **Export** tab and pick a preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
@@ -79,13 +79,15 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 
 To hide a name or zoom in, pause where it should start and use **Blur an area** or **Zoom in here** on the **Edit** tab beside the preview. Drag it into place on the picture, and drag its bar under the timeline to change when it shows. <kbd>Ctrl</kbd> + <kbd>Z</kbd> takes a change back and <kbd>Ctrl</kbd> + <kbd>Y</kbd> puts it back. The original clip is never changed.
 
-To record a whole match, click **Record a session** in the sidebar. The replay buffer keeps working while it runs. Set a length limit, a new file every so often, or automatic recording for every game in **Settings → Recording**.
+To record a whole match, use **Record full session** on the Clips page or in the sidebar. The replay buffer keeps working while it runs. Turn on **Every game** to record each game by itself. Set a length limit or a new file every so often in **Settings → Recording**.
+
+On Windows, recording aims to use less than 10 % of your graphics card. For that, screens bigger than 1080p are usually recorded in 1080p. To keep every pixel, choose **Same as screen** in **Settings → Recording**.
 
 To export several clips at once, point at a clip and click its circle to select it, pick the others the same way, and choose **Export**. Pick a video preset or GIF, and optionally a Discord channel to post them to.
 
 To get a clip onto your phone, right-click it and choose **Send to phone**, then scan the QR code with a phone on the same network. The link works for that clip only and stops after 15 minutes or when you close the window.
 
-To post clips straight to a Discord channel, create a webhook in Discord under **Server Settings → Integrations → Webhooks**, paste its link in **Settings → Sharing**, then right-click a clip and choose **Post to Discord…**. MimiClip makes a smaller copy if the clip is over the channel's upload limit. You can also have every new clip posted to a channel automatically.
+To post clips straight to a Discord channel, create a webhook in Discord under **Server Settings → Integrations → Webhooks**, paste its link in **Settings → Sharing**, then right-click a clip and choose **Post to Discord…**. MimiClip makes a smaller copy if the clip is over the channel's upload limit. You can also have every new clip posted to a channel automatically. While a game is open, copies for those posts are made slowly, so your game stays smooth.
 
 Clips from another app can come along too. Open **Settings → Import** to see what MimiClip found. It copies clips by default, so the other app keeps its own.
 
@@ -109,7 +111,7 @@ Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, cl
 | <kbd>Alt</kbd> + <kbd>F8</kbd> | Mark a moment | `mimiclip mark` |
 | <kbd>F7</kbd> | Take a screenshot | `mimiclip screenshot` |
 | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Start or stop the buffer | `mimiclip toggle` |
-| <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Start or stop recording a session | `mimiclip session` |
+| <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Start or stop recording a full session | `mimiclip session` |
 
 By default, closing the window keeps an active recording running in the background. Use `mimiclip show` to bring it back. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer.
 

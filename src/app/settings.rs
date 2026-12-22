@@ -557,6 +557,7 @@ impl App {
                 });
                 ui.end_row();
             });
+            theme::switch(ui, &mut self.cfg.recording_choices, "Show the recording choices on the Clips page");
             theme::switch(ui, &mut self.cfg.full_explanations, "Always show full explanations in Settings");
             theme::switch(ui, &mut self.cfg.log_in_sidebar, "Show the log terminal in the sidebar");
         });
@@ -576,7 +577,7 @@ impl App {
                     );
                 });
                 theme::switch(ui, &mut self.cfg.animations, "Animate them (falling petals, twinkling stars)");
-                hint(ui, "Animations only run while the MimiClip window is focused, so they never cost anything while you play.");
+                hint(ui, "Animations only run while you're using the MimiClip window, so they never cost anything while you play.");
             });
             theme::switch(ui, &mut self.cfg.flag_ribbon, "Flag ribbon along the top of the window");
         });

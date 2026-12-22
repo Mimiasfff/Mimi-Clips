@@ -29,6 +29,7 @@ pub const SECTIONS: [Section; 7] = [
             "ui_scale",
             "card_size",
             "header",
+            "recording_choices",
             "log_in_sidebar",
             "full_explanations",
         ],
@@ -47,6 +48,14 @@ pub const SECTIONS: [Section; 7] = [
             "replay_in_ram",
             "resource_saver",
             "max_res",
+            #[cfg(windows)]
+            "auto_size",
+            #[cfg(windows)]
+            "gpu_limit",
+            #[cfg(windows)]
+            "effort",
+            #[cfg(windows)]
+            "steady_fps",
             "record_when",
             "game_stop_delay",
             "game_record_notify",

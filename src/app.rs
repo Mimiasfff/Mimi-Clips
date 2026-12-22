@@ -5,7 +5,10 @@ mod buttons;
 mod cam;
 mod find;
 mod games;
+#[cfg(windows)]
+mod graphics;
 pub(crate) mod health;
+mod home;
 mod importing;
 mod keys;
 mod moments;
@@ -149,6 +152,7 @@ pub struct App {
     settings_ui: settings::SettingsUi,
     health: health::Health,
     window_focused: bool,
+    motion: crate::themes::Motion,
     ctx: egui::Context,
     discord_jobs: Vec<share::DiscordJob>,
     marks: Vec<Instant>,
@@ -352,6 +356,7 @@ impl App {
             settings_ui: Default::default(),
             health: Default::default(),
             window_focused: true,
+            motion: Default::default(),
             ctx: cc.egui_ctx.clone(),
             discord_jobs: Vec::new(),
             marks: Vec::new(),
@@ -738,6 +743,12 @@ impl App {
                     });
                 }
                 #[cfg(windows)]
+                RecEvent::Resized => {
+                    let (w, h) = self.rec.size().unwrap_or_default();
+                    let limit = self.cfg.gpu_limit;
+                    self.toast(format!("Recording at {w}×{h} now, to keep your graphics card under {limit} %"), BLUE());
+                }
+                #[cfg(windows)]
                 RecEvent::Notice { title, body } => {
                     log::warn("Audio", "A source can't be recorded on its own track, so a notice was shown");
                     self.toast(format!("{title} · see Settings › Audio"), PINK());
@@ -825,6 +836,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.window_focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        let (now, touched) = ctx.input(|i| (i.time, !i.events.is_empty()));
+        self.motion.tick(now, self.window_focused, touched);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background && self.rec.is_running() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -888,10 +901,10 @@ impl App {
             return;
         }
         let theme = crate::themes::current_theme();
-        let animate = self.cfg.animations && ui.ctx().input(|i| i.focused) && crate::themes::has_motion(theme);
-        let o = crate::themes::DecoOpts { time: ui.ctx().input(|i| i.time) as f32, animate, density: self.cfg.deco_density, strength };
+        let animate = self.cfg.animations && crate::themes::has_motion(theme);
+        let o = crate::themes::DecoOpts { time: self.motion.time as f32, animate, density: self.cfg.deco_density, strength };
         crate::themes::scatter(&ui.painter_at(rect), rect, theme, &o, seed);
-        if animate {
+        if animate && self.motion.on {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         }
     }
@@ -1199,7 +1212,8 @@ impl App {
         self.recorder_card(ui);
         self.card_h = ui.cursor().top() - top;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} on disk", human_size(self.lib.total_size()))).font(font(11.5)).color(FAINT()));
+            ui.label(RichText::new(format!("Clips: {}", human_size(self.lib.total_size()))).font(font(11.5)).color(FAINT()))
+                .on_hover_text("The size of all your saved clips. The replay buffer isn't part of it.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("Quit").font(font_semi(11.5)).color(DIM())).frame(false)).clicked() {
                     self.quitting = true;
@@ -1211,7 +1225,7 @@ impl App {
 
     fn recorder_card(&mut self, ui: &mut egui::Ui) {
         let running = self.rec.is_running();
-        let t = ui.input(|i| i.time);
+        let lively = self.cfg.decorations && self.cfg.animations;
         egui::Frame::new()
             .fill(BG2())
             .stroke(Stroke::new(1.0, if running { PINK().gamma_multiply(0.5) } else { LINE() }))
@@ -1222,17 +1236,14 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                        let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
-                        if running && focused {
-                            let pulse = (((t * 2.2).sin() + 1.0) / 2.0) as f32;
+                        if running && lively {
+                            let pulse = (((self.motion.time * 2.2).sin() + 1.0) / 2.0) as f32;
                             ui.painter().circle_filled(r.center(), 4.0 + pulse * 3.0, PINK().gamma_multiply(0.25));
-                            ui.painter().circle_filled(r.center(), 4.0, PINK());
-                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-                        } else if running {
-                            ui.painter().circle_filled(r.center(), 4.0, PINK());
-                        } else {
-                            ui.painter().circle_filled(r.center(), 4.0, FAINT());
+                            if self.motion.on {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                            }
                         }
+                        ui.painter().circle_filled(r.center(), 4.0, if running { PINK() } else { FAINT() });
                         let label = match &self.rec.state {
                             RecState::Running { .. } => "Replay buffer on",
                             RecState::Idle if self.games_only() && self.engine_ready() => "Waiting for a game",
@@ -1249,12 +1260,9 @@ impl App {
                         });
                     });
                     let sub = match &self.rec.state {
-                        RecState::Running { since } => format!(
-                            "Last {} s · {} fps · up {}",
-                            self.replay_secs(),
-                            self.recording_fps(),
-                            media::clock(since.elapsed().as_secs_f64())
-                        ),
+                        RecState::Running { since } => {
+                            format!("{} · {}", kept(since.elapsed().as_secs(), self.replay_secs()), self.recording_shape())
+                        }
                         RecState::Failed(_) => "Check Settings › Recording".into(),
                         RecState::Idle if !self.engine_ready() && (self.gsr_rx.is_some() || self.enc_rx.is_some()) => {
                             "Checking your system…".into()
@@ -1266,7 +1274,14 @@ impl App {
                         },
                         RecState::Idle => format!("Keeps the last {} seconds", self.cfg.replay_seconds),
                     };
-                    ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
+                    let line = ui.label(RichText::new(sub).font(font(11.5)).color(DIM()));
+                    if let RecState::Running { since } = &self.rec.state {
+                        line.on_hover_text(format!(
+                            "On for {}. The oldest second is thrown away every second, so the buffer never holds more than {} s.",
+                            media::clock(since.elapsed().as_secs_f64()),
+                            self.replay_secs()
+                        ));
+                    }
                     self.now_playing(ui);
                     ui.add_space(6.0);
                     let w = ui.available_width();
@@ -1301,6 +1316,10 @@ impl App {
     fn save_hint(&self) -> String {
         self.save_key().map_or_else(|| "No save key set · Settings › Hotkeys".into(), |key| format!("{key} saves a clip"))
     }
+}
+
+fn kept(up: u64, keep: u32) -> String {
+    if up < u64::from(keep) { format!("{up} of {keep} s kept") } else { format!("Last {keep} s kept") }
 }
 
 fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, sub: bool, count: Option<usize>) -> bool {
@@ -1377,6 +1396,9 @@ impl App {
                 ui.add_space(16.0);
             }
         }
+        self.recording_choices(ui);
+        #[cfg(windows)]
+        self.size_banner(ui);
         self.low_space_banner(ui);
         self.import_banner(ui);
         self.discord_progress(ui);
@@ -1644,10 +1666,9 @@ impl App {
         p.rect_filled(rect, CornerRadius::same(R_LG), BG1());
         if self.cfg.decorations {
             let theme = crate::themes::current_theme();
-            let animate = self.cfg.animations && ui.ctx().input(|i| i.focused);
             let o = crate::themes::DecoOpts {
-                time: ui.ctx().input(|i| i.time) as f32,
-                animate,
+                time: self.motion.time as f32,
+                animate: self.cfg.animations,
                 density: self.cfg.deco_density * 1.4,
                 strength: 0.22,
             };
@@ -2357,6 +2378,9 @@ impl App {
                 });
                 ui.end_row();
 
+                #[cfg(windows)]
+                self.size_rows(ui);
+
                 ui.label("Frame rate");
                 ui.horizontal(|ui| {
                     for f in [30, 60, 120, 144, 165, 240] {
@@ -2436,24 +2460,7 @@ impl App {
                     ui.end_row();
 
                     #[cfg(windows)]
-                    if let Some(enc) = crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec) {
-                        use encoders::Api;
-                        let preset = match enc.api {
-                            Api::Amf => Some(("AMD preset", &mut self.cfg.amf_balanced)),
-                            Api::Nvenc => Some(("NVIDIA preset", &mut self.cfg.nvenc_balanced)),
-                            Api::Qsv => Some(("Intel preset", &mut self.cfg.qsv_balanced)),
-                            _ => None,
-                        };
-                        if let Some((label, balanced)) = preset {
-                            ui.label(label);
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(balanced, true, "Balanced")
-                                    .on_hover_text("Reduce recording overhead at the selected bitrate.");
-                                ui.selectable_value(balanced, false, "Quality").on_hover_text("Use the export encoder preset for recording.");
-                            });
-                            ui.end_row();
-                        }
-                    }
+                    self.effort_rows(ui);
 
                     ui.label("Buffer in");
                     ui.horizontal(|ui| {
@@ -2489,9 +2496,7 @@ impl App {
             });
             #[cfg(windows)]
             {
-                if let Some(active) = self.rec.active_path() {
-                    ui.label(RichText::new(format!("Recording with {active}")).color(BLUE()));
-                }
+                self.graphics_line(ui);
                 if self.enc_rx.is_none() && self.encoders.is_empty() {
                     ui.label(RichText::new("No encoder found. Install FFmpeg with ffprobe and restart MimiClip.").color(RED()));
                 }
@@ -2560,13 +2565,6 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
-    fn record_size(&self) -> (f64, f64) {
-        crate::desktop::monitors()
-            .into_iter()
-            .find(|m| self.cfg.monitor.is_empty() || self.cfg.monitor == m.name)
-            .map_or((1920., 1080.), |m| (m.width as f64, m.height as f64))
-    }
     #[cfg(unix)]
     fn record_size(&self) -> (f64, f64) {
         let parse = |v: &str| {
@@ -2981,5 +2979,13 @@ mod grid_tests {
             assert!(g.visible(c.y_range(), 98).contains(&at), "card {at} is drawn whenever any of it can be seen");
         }
         assert_eq!(Grid::fit(100.0, 230.0).cols, 1);
+    }
+
+    #[test]
+    fn the_buffer_says_how_much_it_holds() {
+        assert_eq!(kept(0, 60), "0 of 60 s kept");
+        assert_eq!(kept(59, 60), "59 of 60 s kept");
+        assert_eq!(kept(60, 60), "Last 60 s kept");
+        assert_eq!(kept(86_400, 60), "Last 60 s kept");
     }
 }

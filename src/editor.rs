@@ -289,6 +289,7 @@ impl Editor {
                 },
                 gif: None,
                 keep_hdr: cfg.hdr.keep_in_exports,
+                gentle: false,
                 preset: preset_list[preset_ix].1,
                 res: Res::Source,
                 fps: Fps::Source,

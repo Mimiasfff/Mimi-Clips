@@ -49,10 +49,20 @@ impl MaxRes {
     pub const ALL: [MaxRes; 4] = [MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P720];
     pub fn label(self) -> &'static str {
         match self {
+            MaxRes::Native if cfg!(windows) => "Same as screen",
             MaxRes::Native => "Native",
             MaxRes::P1440 => "1440p",
             MaxRes::P1080 => "1080p",
             MaxRes::P720 => "720p",
+        }
+    }
+    #[cfg(windows)]
+    pub fn short_side(self) -> Option<u32> {
+        match self {
+            MaxRes::Native => None,
+            MaxRes::P1440 => Some(1440),
+            MaxRes::P1080 => Some(1080),
+            MaxRes::P720 => Some(720),
         }
     }
     #[cfg(unix)]
@@ -62,6 +72,26 @@ impl MaxRes {
             MaxRes::P1440 => Some("2560x1440"),
             MaxRes::P1080 => Some("1920x1080"),
             MaxRes::P720 => Some("1280x720"),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Effort {
+    Light,
+    Balanced,
+    Quality,
+}
+
+#[cfg(windows)]
+impl Effort {
+    pub const ALL: [Effort; 3] = [Effort::Light, Effort::Balanced, Effort::Quality];
+    pub fn label(self) -> &'static str {
+        match self {
+            Effort::Light => "Light",
+            Effort::Balanced => "Balanced",
+            Effort::Quality => "Quality",
         }
     }
 }
@@ -227,11 +257,15 @@ pub struct Config {
     #[cfg(windows)]
     pub compatibility_capture: bool,
     #[cfg(windows)]
-    pub amf_balanced: bool,
+    pub effort: Effort,
     #[cfg(windows)]
-    pub nvenc_balanced: bool,
+    pub auto_size: bool,
     #[cfg(windows)]
-    pub qsv_balanced: bool,
+    pub gpu_limit: u32,
+    #[cfg(windows)]
+    pub size_note: bool,
+    #[cfg(windows)]
+    pub steady_fps: bool,
     pub show_cursor: bool,
     pub replay_in_ram: bool,
     pub resource_saver: bool,
@@ -271,6 +305,7 @@ pub struct Config {
     pub ui_scale: f32,
     pub card_size: CardSize,
     pub header: HeaderSize,
+    pub recording_choices: bool,
     pub log_in_sidebar: bool,
     pub full_explanations: bool,
 
@@ -824,6 +859,10 @@ impl GameProfile {
         set(&mut cfg.codec, &self.codec);
         set(&mut cfg.show_cursor, &self.show_cursor);
         set(&mut cfg.max_res, &self.max_res);
+        #[cfg(windows)]
+        {
+            cfg.auto_size &= self.max_res.is_none();
+        }
         set(&mut cfg.session.every_game, &self.record_session);
     }
 }
@@ -889,11 +928,12 @@ pub struct PostSettings {
     pub channels: Vec<DiscordChannel>,
     pub last: String,
     pub compatible: bool,
+    pub gentle: bool,
 }
 
 impl Default for PostSettings {
     fn default() -> Self {
-        PostSettings { enabled: true, channels: Vec::new(), last: String::new(), compatible: true }
+        PostSettings { enabled: true, channels: Vec::new(), last: String::new(), compatible: true, gentle: true }
     }
 }
 
@@ -1021,11 +1061,15 @@ impl Default for Config {
             #[cfg(windows)]
             compatibility_capture: false,
             #[cfg(windows)]
-            amf_balanced: true,
+            effort: Effort::Light,
             #[cfg(windows)]
-            nvenc_balanced: true,
+            auto_size: true,
             #[cfg(windows)]
-            qsv_balanced: true,
+            gpu_limit: 10,
+            #[cfg(windows)]
+            size_note: false,
+            #[cfg(windows)]
+            steady_fps: false,
             show_cursor: true,
             replay_in_ram: true,
             ffmpeg_encoder: "auto".into(),
@@ -1063,6 +1107,7 @@ impl Default for Config {
             ui_scale: 1.0,
             card_size: CardSize::Medium,
             header: HeaderSize::Small,
+            recording_choices: true,
             log_in_sidebar: false,
             full_explanations: false,
             export_preset: 1,
@@ -1199,6 +1244,7 @@ impl Config {
         #[cfg(windows)]
         {
             cfg.backend = Backend::Ffmpeg;
+            cfg.size_note |= text.parse::<toml::Table>().is_ok_and(|t| !t.contains_key("auto_size"));
         }
         cfg.tidy();
         if cfg.settings_from != env!("CARGO_PKG_VERSION") {
@@ -1259,6 +1305,15 @@ impl Config {
         self.session.split_minutes = self.session.split_minutes.min(24 * 60);
         self.session.max_minutes = self.session.max_minutes.min(7 * 24 * 60);
         self.editor.undo_steps = self.editor.undo_steps.clamp(1, 1000);
+        #[cfg(windows)]
+        {
+            self.gpu_limit = self.gpu_limit.clamp(3, 90);
+            for old in ["amf_balanced", "nvenc_balanced", "qsv_balanced"] {
+                if self.unknown.remove(old) == Some(toml::Value::Boolean(false)) {
+                    self.effort = Effort::Quality;
+                }
+            }
+        }
         fix(&mut self.ui_scale, 0.6, 2.0, 1.0);
         fix(&mut self.bg_opacity, 0.0, 1.0, 0.18);
         fix(&mut self.deco_density, 0.0, 5.0, 1.0);

@@ -60,6 +60,7 @@ pub struct Monitor {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub refresh: u32,
 }
 
 pub fn monitors() -> Vec<Monitor> {
@@ -68,6 +69,8 @@ pub fn monitors() -> Vec<Monitor> {
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         if unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) } != 0 {
             let r = info.monitorInfo.rcMonitor;
+            let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+            unsafe { EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) };
             let v = unsafe { &mut *(data as *mut Vec<Monitor>) };
             v.push(Monitor {
                 name: string(&info.szDevice),
@@ -76,6 +79,7 @@ pub fn monitors() -> Vec<Monitor> {
                 y: r.top,
                 width: (r.right - r.left) as u32,
                 height: (r.bottom - r.top) as u32,
+                refresh: if mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 },
             });
         }
         1

@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
 };
 
+const SECOND: u64 = 90_000;
+
 enum Storage {
     Memory(Vec<u8>),
     Disk(tempfile::TempPath),
@@ -13,6 +15,8 @@ enum Storage {
 pub struct Fragment {
     bytes: usize,
     start: u64,
+    length: u64,
+    pictures: u32,
     data: Storage,
 }
 pub struct Ring {
@@ -42,18 +46,40 @@ fn append_box(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<[u8; 4]> 
     Ok(head[4..].try_into().unwrap())
 }
 
-fn box_payload<'a>(mut data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    while data.len() >= 8 {
-        let size = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
-        if size < 8 || size > data.len() {
-            return None;
-        }
-        if &data[4..8] == tag {
-            return Some(&data[8..size]);
-        }
+fn word(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let size = word(data, 0)? as usize;
+        let found = (data.get(4..8)?, data.get(8..size)?);
         data = &data[size..];
+        Some(found)
+    })
+}
+
+fn box_payload<'a>(data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    boxes(data).find(|(t, _)| t == tag).map(|(_, payload)| payload)
+}
+
+fn pictures(moof: &[u8]) -> Option<(u32, u64)> {
+    let track = box_payload(moof.get(8..)?, b"traf")?;
+    let head = box_payload(track, b"tfhd")?;
+    let flags = word(head, 0)?;
+    let usual = if flags & 8 != 0 { word(head, 8 + if flags & 1 != 0 { 8 } else { 0 } + if flags & 2 != 0 { 4 } else { 0 })? } else { 0 };
+    let (mut count, mut length) = (0, 0);
+    for (_, run) in boxes(track).filter(|(t, _)| t == b"trun") {
+        let flags = word(run, 0)?;
+        let pictures = word(run, 4)?;
+        let first = 8 + 4 * (flags & 0b101).count_ones() as usize;
+        let step = 4 * (flags >> 8 & 0xf).count_ones() as usize;
+        for i in 0..pictures as usize {
+            length += u64::from(if flags & 0x100 != 0 { word(run, first + i * step)? } else { usual });
+        }
+        count += pictures;
     }
-    None
+    Some((count, length))
 }
 fn decode_time(moof: &[u8]) -> Option<u64> {
     let tfdt = box_payload(box_payload(moof.get(8..)?, b"traf")?, b"tfdt")?;
@@ -64,13 +90,22 @@ fn decode_time(moof: &[u8]) -> Option<u64> {
     }
 }
 
-#[derive(Default)]
 pub struct Clock {
+    origin: f64,
     arrived: Option<f64>,
     bounds: VecDeque<f64>,
+    usual: Option<f64>,
 }
 
 impl Clock {
+    pub fn new(origin: f64) -> Self {
+        Self { origin, arrived: None, bounds: VecDeque::new(), usual: None }
+    }
+
+    fn lowest(&self) -> Option<f64> {
+        self.bounds.iter().copied().reduce(f64::min)
+    }
+
     pub fn arrived(&mut self, start: f64, now: f64) {
         if let Some(prev) = self.arrived {
             self.bounds.push_back(prev - start);
@@ -79,10 +114,14 @@ impl Clock {
             }
         }
         self.arrived = Some(now);
+        if self.usual.is_none() && self.bounds.len() >= 60 {
+            self.usual = self.lowest();
+        }
     }
 
-    pub fn real(&self, t: f64) -> Option<f64> {
-        self.bounds.iter().copied().reduce(f64::min).map(|c| c + t)
+    pub fn real(&self, t: f64) -> f64 {
+        let drift = self.usual.zip(self.lowest()).map_or(0.0, |(before, now)| now - before);
+        self.origin + drift + t
     }
 }
 
@@ -101,6 +140,7 @@ impl Ring {
                         return Err(io::Error::other("Missing video data"));
                     }
                     let bytes = data.len();
+                    let (pictures, length) = pictures(&data).unwrap_or((0, SECOND));
                     let data = if let Some(dir) = &self.disk {
                         let mut file = tempfile::NamedTempFile::new_in(dir)?;
                         file.write_all(&data)?;
@@ -108,7 +148,7 @@ impl Ring {
                     } else {
                         Storage::Memory(data)
                     };
-                    self.fragments.push_back(Arc::new(Fragment { bytes, start, data }));
+                    self.fragments.push_back(Arc::new(Fragment { bytes, start, length, pictures, data }));
                     self.trim();
                     return Ok(());
                 }
@@ -128,8 +168,8 @@ impl Ring {
         self.trim();
     }
     fn trim(&mut self) {
-        let Some(newest) = self.fragments.back().map(|f| f.start) else { return };
-        while self.fragments.get(1).is_some_and(|f| f.start + 90_000 * self.seconds <= newest + 90_000) {
+        let Some(end) = self.fragments.back().map(|f| f.start + f.length) else { return };
+        while self.fragments.get(1).is_some_and(|f| f.start + SECOND * self.seconds <= end) {
             self.fragments.pop_front();
         }
     }
@@ -137,8 +177,8 @@ impl Ring {
         (self.fragments.len(), self.fragments.iter().map(|f| f.bytes).sum())
     }
     pub fn snapshot(&self, seconds: u32) -> Option<Snapshot> {
-        let end = self.fragments.back()?.start + 90_000;
-        let start = end.saturating_sub(u64::from(seconds.max(1)) * 90_000);
+        let end = self.fragments.back().map(|f| f.start + f.length)?;
+        let start = end.saturating_sub(u64::from(seconds.max(1)) * SECOND);
         let first = self.fragments.iter().rposition(|f| f.start <= start).unwrap_or(0);
         Some(Snapshot { header: self.header.clone(), fragments: self.fragments.range(first..).cloned().collect() })
     }
@@ -147,6 +187,12 @@ impl Ring {
 impl Fragment {
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+    pub fn pictures(&self) -> u32 {
+        self.pictures
+    }
+    pub fn seconds(&self) -> f64 {
+        self.length as f64 / SECOND as f64
     }
     pub fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
         match &self.data {

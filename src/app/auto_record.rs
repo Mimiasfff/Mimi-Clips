@@ -79,6 +79,16 @@ impl App {
         Duration::from_secs(u64::from(self.cfg.game_stop_delay))
     }
 
+    pub(super) fn record_when(&mut self, when: RecordWhen) {
+        self.cfg.record_when = when;
+        self.cfg.save();
+        self.auto = AutoRecord { started: self.games_only() && self.rec.is_running(), held: None };
+        if when == RecordWhen::Always && self.buffer_autostarted && !self.rec.is_running() {
+            self.reset_crashes();
+            self.start_buffer();
+        }
+    }
+
     pub(super) fn buffer_toggled_by_hand(&mut self, started: bool) {
         if !self.games_only() {
             self.auto = AutoRecord::default();
@@ -132,11 +142,11 @@ impl App {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::card_title(ui, "When to record");
-            let before = self.cfg.record_when;
-            ui.radio_value(&mut self.cfg.record_when, RecordWhen::Always, "Full desktop: whenever the replay buffer is on");
-            ui.radio_value(&mut self.cfg.record_when, RecordWhen::GamesOnly, "Games only: start when a game opens, stop after it closes");
-            if before != self.cfg.record_when {
-                self.auto = AutoRecord { started: self.games_only() && self.rec.is_running(), held: None };
+            let mut when = self.cfg.record_when;
+            ui.radio_value(&mut when, RecordWhen::GamesOnly, "Games only: start when a game opens, stop after it closes");
+            ui.radio_value(&mut when, RecordWhen::Always, "Full desktop: whenever the replay buffer is on");
+            if when != self.cfg.record_when {
+                self.record_when(when);
             }
             if !self.games_only() {
                 settings::hint(ui, "Full desktop records everything on screen, games or not, from when the buffer starts until you stop it.");

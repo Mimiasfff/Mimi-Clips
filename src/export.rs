@@ -237,6 +237,7 @@ pub struct ExportSettings {
     pub name: String,
     pub gif: Option<GifSettings>,
     pub keep_hdr: bool,
+    pub gentle: bool,
 }
 
 impl ExportSettings {
@@ -264,6 +265,7 @@ pub struct Plan {
     pub duration: f64,
     pub est_bytes: u64,
     pub limit_bytes: Option<u64>,
+    pub gentle: bool,
 }
 
 impl Plan {
@@ -337,6 +339,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &Segmen
         duration,
         est_bytes: 0,
         limit_bytes: None,
+        gentle: s.gentle,
     };
 
     if let Some(gif) = &s.gif {
@@ -869,6 +872,9 @@ impl Run {
             cmd.args(["-ss", &format!("{from:.3}"), "-t", &format!("{:.3}", to - from)]);
         };
         window(cmd);
+        if plan.gentle {
+            cmd.args(["-readrate", "1"]);
+        }
         cmd.arg("-i").arg(&self.input.src);
         for overlay in &plan.look.overlays {
             cmd.arg("-i").arg(&overlay.image);
@@ -923,7 +929,7 @@ impl Run {
             if *pass == Some(1) {
                 cmd.args(["-f", "null", "-"]);
             } else {
-                cmd.args(["-movflags", "+faststart"]).arg(&self.input.out);
+                cmd.args(["-metadata", "description=", "-movflags", "+faststart"]).arg(&self.input.out);
             }
             result = self.ffmpeg(cmd, plan.duration, pi as f32 / count, (pi + 1) as f32 / count);
             if result.is_err() {

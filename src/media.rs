@@ -18,10 +18,24 @@ pub struct Probe {
     #[serde(default)]
     pub hdr: Option<u32>,
     #[serde(default)]
+    pub only_changes: bool,
+    #[serde(default)]
     pub rev: u32,
 }
 
 pub const PROBE_REV: u32 = 2;
+
+const RATE_NOTE: &str = "Recorded with MimiClip at ";
+
+#[cfg_attr(unix, allow(dead_code))]
+pub fn rate_note(fps: u32) -> String {
+    format!("{RATE_NOTE}{fps} fps")
+}
+
+fn noted_rate(description: &str) -> Option<f64> {
+    let fps = description.strip_prefix(RATE_NOTE)?.strip_suffix(" fps")?.parse().ok()?;
+    (1.0..=240.0).contains(&fps).then_some(fps)
+}
 
 pub fn probe(path: &Path) -> Option<Probe> {
     let out = crate::process::command("ffprobe")
@@ -33,6 +47,8 @@ pub fn probe(path: &Path) -> Option<Probe> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let mut p = Probe { rev: PROBE_REV, ..Probe::default() };
     let fmt = &v["format"];
+    let noted = noted_rate(fmt["tags"]["description"].as_str().unwrap_or(""));
+    p.only_changes = noted.is_some();
     p.duration = fmt["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     p.bitrate = fmt["bit_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
     for s in v["streams"].as_array()? {
@@ -46,7 +62,9 @@ pub fn probe(path: &Path) -> Option<Probe> {
                 p.vcodec = s["codec_name"].as_str().unwrap_or("").to_string();
                 let avg = parse_rate(s["avg_frame_rate"].as_str().unwrap_or("0/1"));
                 let r = parse_rate(s["r_frame_rate"].as_str().unwrap_or("0/1"));
-                p.fps = if r > 0.0 && (avg - r).abs() < r * 0.01 {
+                p.fps = if let Some(fps) = noted {
+                    fps
+                } else if r > 0.0 && (avg - r).abs() < r * 0.01 {
                     snap_rate(r)
                 } else {
                     recorded_rate(path).or((avg > 0.0).then_some(avg)).or((r > 0.0).then_some(r)).unwrap_or(60.0)
@@ -562,7 +580,7 @@ pub struct Analysis {
 pub fn analyze(path: &Path, probe: &Probe) -> Analysis {
     let tracks: Vec<usize> = (0..probe.audio_streams).collect();
     thread::scope(|s| {
-        let drops = s.spawn(|| frame_drops(path, probe.fps));
+        let drops = s.spawn(|| if probe.only_changes { vec![] } else { frame_drops(path, probe.fps) });
         let peaks = waveforms(path, &tracks, probe.duration).unwrap_or_else(|| {
             let alone = |t: &usize| waveforms(path, &[*t], probe.duration).and_then(|mut w| w.pop());
             tracks.iter().map(|t| alone(t).unwrap_or_default()).collect()

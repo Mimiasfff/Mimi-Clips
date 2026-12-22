@@ -33,6 +33,7 @@ fn settings(preset: Preset) -> ExportSettings {
         look: Look::default(),
         gif: None,
         keep_hdr: false,
+        gentle: false,
         preset,
         res: Res::Source,
         fps: Fps::Source,
@@ -358,6 +359,7 @@ fn noise_comes_out_of_the_mic_track_only() {
         audio_streams: 2,
         audio_titles: vec![],
         hdr: None,
+        only_changes: false,
         rev: 1,
     };
     let segs = [(0.0, 10.0, crate::media::Speed::Normal)];
@@ -572,6 +574,33 @@ fn hidden_areas_are_unreadable_only_while_they_should_be() {
         assert!(during < 4.0 && after_cut < 4.0, "{style:?} hides, across the cut too");
         assert!(outside(1.2) > 30.0, "{style:?} leaves the rest sharp");
     }
+}
+
+#[test]
+fn a_clip_of_a_still_screen_keeps_the_rate_it_was_recorded_at() {
+    let source = "testsrc2=size=640x360:rate=60:duration=4,select='lt(t,1)+not(mod(n,12))'";
+    let note = format!("description={}", crate::media::rate_note(60));
+    let Some(bench) = Bench::new("still", &["-f", "lavfi", "-i", source, "-fps_mode", "vfr", "-metadata", &note]) else { return };
+    assert!(bench.probe.only_changes && bench.probe.fps == 60.0, "{:?}", bench.probe);
+    assert!(crate::media::analyze(&bench.src, &bench.probe).drops.is_empty(), "a still screen isn't a slow PC");
+    let whole = [(0.0, bench.probe.duration, Speed::Normal)];
+    for (fps, wanted) in [(Fps::Source, 60.0), (Fps::F30, 30.0)] {
+        let (out, _) = bench.run(&ExportSettings { fps, ..settings(Preset::High) }, &whole, &[], &format!("{wanted}.mp4")).unwrap();
+        let made = crate::media::probe(&out).unwrap();
+        assert!(made.fps == wanted && !made.only_changes, "exports have every frame: {made:?}");
+        assert!((made.duration - bench.probe.duration).abs() < 0.1, "{made:?}");
+    }
+}
+
+#[test]
+fn a_gentle_copy_is_made_no_faster_than_it_plays() {
+    let Some(bench) = Bench::new("gentle", &["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=3"]) else { return };
+    let started = Instant::now();
+    let slow = ExportSettings { gentle: true, ..settings(Preset::High) };
+    let (out, _) = bench.run(&slow, &[(0.0, bench.probe.duration, Speed::Normal)], &[], "slow.mp4").unwrap();
+    assert!(started.elapsed().as_secs_f64() > 2.0, "{:?}", started.elapsed());
+    let made = crate::media::probe(&out).unwrap();
+    assert!((made.duration - 3.0).abs() < 0.1, "{made:?}");
 }
 
 #[test]

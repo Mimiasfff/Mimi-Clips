@@ -19,6 +19,8 @@ enum Change {
 
 fn change(old: &Config, new: &Config) -> Change {
     let shape = |c: &Config| (c.fps, c.quality, c.codec, c.show_cursor, c.max_res);
+    #[cfg(windows)]
+    let shape = |c: &Config| (shape(c), c.auto_size);
     if shape(old) != shape(new) {
         Change::Restart
     } else if old.replay_seconds != new.replay_seconds {
@@ -56,6 +58,15 @@ impl App {
 
     pub(super) fn recording_fps(&self) -> u32 {
         self.profiles.active.as_ref().and_then(|p| p.fps).unwrap_or(self.cfg.fps)
+    }
+
+    pub(super) fn recording_shape(&self) -> String {
+        let fps = self.recording_fps();
+        #[cfg(windows)]
+        if let Some((w, h)) = self.rec.size() {
+            return format!("{}p{fps}", w.min(h));
+        }
+        format!("{fps} fps")
     }
 
     pub(super) fn records_every_game(&self) -> bool {
@@ -224,8 +235,9 @@ fn profile_options(ui: &mut egui::Ui, i: usize, p: &mut GameProfile, base: &Conf
                 }
             });
         });
-        if base.backend == Backend::Gsr {
-            choice(ui, "Max resolution", &mut p.max_res, &base.max_res, |ui, v| {
+        if cfg!(windows) || base.backend == Backend::Gsr {
+            let name = if cfg!(windows) { "Picture size" } else { "Max resolution" };
+            choice(ui, name, &mut p.max_res, &base.max_res, |ui, v| {
                 ui.horizontal(|ui| {
                     for r in MaxRes::ALL {
                         ui.selectable_value(v, r, r.label());
@@ -263,5 +275,11 @@ mod tests {
         assert_eq!(sharp.ffmpeg_encoder, "auto", "the picked encoder can't make the new codec");
         let same = with(&GameProfile { codec: Some(base.codec), ..GameProfile::new("VALORANT") });
         assert_eq!(same.ffmpeg_encoder, "h264_amf");
+        #[cfg(windows)]
+        {
+            let full = with(&GameProfile { max_res: Some(base.max_res), ..GameProfile::new("VALORANT") });
+            assert!(base.auto_size && !full.auto_size, "a size picked for a game stays put");
+            assert_eq!(change(&base, &full), Change::Restart);
+        }
     }
 }

@@ -64,6 +64,10 @@ impl App {
         self.session.since.is_some()
     }
 
+    pub(super) fn session_length(&self) -> Option<f64> {
+        self.session.since.map(|s| s.elapsed().as_secs_f64())
+    }
+
     pub(super) fn toggle_session(&mut self) {
         if self.in_session() {
             self.session.held = self.games.game_now();
@@ -111,8 +115,12 @@ impl App {
         log::info("Session", "Recording stopping");
         self.rec.finish_recording();
         self.toast("Finishing the recording…", BLUE());
-        if std::mem::take(&mut self.session.started_buffer) && !self.cfg.autostart_buffer && !self.games_only() {
-            self.rec.stop();
+        if std::mem::take(&mut self.session.started_buffer) {
+            if self.games_only() {
+                self.auto.started = true;
+            } else if !self.cfg.autostart_buffer {
+                self.rec.stop();
+            }
         }
     }
 
@@ -223,11 +231,9 @@ impl App {
 
     pub(super) fn session_button(&mut self, ui: &mut egui::Ui, width: f32) {
         let on = self.in_session();
-        let text = match self.session.since {
-            Some(since) => {
-                format!("Stop recording · {} · {}", media::clock(since.elapsed().as_secs_f64()), human_size(self.rec.recorded_bytes()))
-            }
-            None => "Record a session".into(),
+        let text = match self.session_length() {
+            Some(secs) => format!("Stop · {} · {}", media::clock(secs), human_size(self.rec.recorded_bytes())),
+            None => "Record full session".into(),
         };
         let (fill, color) = if on { (PINK(), BG0()) } else { (BG3(), TEXT()) };
         let button =

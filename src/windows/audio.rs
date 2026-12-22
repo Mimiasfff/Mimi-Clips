@@ -569,7 +569,17 @@ impl Capture<'_> {
     }
 }
 
-pub fn capture(mut pipe: impl Write, tracks: &[AudioTrack], log: impl Fn(String), notice: impl Fn(String, String)) -> Result<()> {
+pub fn blocks(time: Duration) -> usize {
+    (time.as_millis() / BLOCK.as_millis()) as usize
+}
+
+pub fn capture(
+    mut pipe: impl Write,
+    tracks: &[AudioTrack],
+    began: Instant,
+    log: impl Fn(String),
+    notice: impl Fn(String, String),
+) -> Result<()> {
     initialize_mta().ok()?;
     let mut cap = Capture {
         devs: DeviceEnumerator::new()?,
@@ -592,7 +602,7 @@ pub fn capture(mut pipe: impl Write, tracks: &[AudioTrack], log: impl Fn(String)
     let stride = tracks.len() * 2;
     let mut pcm = vec![0f32; FRAMES * stride];
     let mut bytes = Vec::with_capacity(pcm.len() * 4);
-    let mut next = Instant::now();
+    let mut next = began;
     let mut refresh = next;
     let mut last_sources = None;
     let mut block = 0u32;
@@ -784,7 +794,8 @@ mod tests {
         let mut sink = Sink { pcm: vec![], blocks: secs * 100 };
         let start = Instant::now();
         let stamp = move || format!("{:>5.1}s", start.elapsed().as_secs_f32());
-        capture(&mut sink, &tracks, |s| println!("{} log: {s}", stamp()), |t, b| println!("{} NOTICE: {t}\n        {b}", stamp())).unwrap();
+        capture(&mut sink, &tracks, start, |s| println!("{} log: {s}", stamp()), |t, b| println!("{} NOTICE: {t}\n        {b}", stamp()))
+            .unwrap();
         let stride = tracks.len() * 2;
         let db = |v: f32| if v > 0.0 { 20.0 * v.log10() } else { -999.0 };
         println!("  sec {}", tracks.iter().map(|t| format!("{:>10}", t.kind.label())).collect::<String>());

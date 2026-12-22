@@ -1,10 +1,7 @@
 use super::clean;
 use std::fmt::Write;
 use windows_registry::LOCAL_MACHINE;
-use windows_sys::Win32::{
-    Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
-    System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 fn model_label(s: &str) -> String {
     clean(&s.trim().replace(" @ ", " at ").replace("w/ ", "with "))
@@ -61,14 +58,7 @@ pub(super) fn collect() -> String {
         report.push_str("\r\n");
     }
     for (i, m) in crate::desktop::monitors().iter().enumerate() {
-        let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-        let _ = write!(report, "Display {}  {} x {}", i + 1, m.width, m.height);
-        if unsafe { EnumDisplaySettingsW(crate::desktop::wide(&m.name).as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) } != 0
-            && mode.dmDisplayFrequency > 1
-        {
-            let _ = write!(report, " | {} Hz", mode.dmDisplayFrequency);
-        }
-        report.push_str("\r\n");
+        let _ = write!(report, "Display {}  {} x {} | {} Hz\r\n", i + 1, m.width, m.height, m.refresh);
     }
     report
 }

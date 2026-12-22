@@ -23,6 +23,8 @@ Use a clean checkout of the proposed release commit. Record the distribution, co
 - [ ] Record a four-track clip, mute chat, split a section, change its speed and check lip sync across a cut. Test software fallback and a hardware encoder.
 - [ ] Export landscape and portrait clips. Check dimensions, audio, duration and file size. Test an impossible size limit.
 - [ ] Try drag, copy and paste into a local folder and a Discord draft without sending. Verify a Discord copy remains accessible if clipboard access fails.
+- [ ] On the Clips page, switch between **Clip games only** and **Full desktop capture** with a game open and closed. Confirm the buffer starts and stops as they say.
+- [ ] On Windows, open the log terminal with a moving picture on screen, then a still one for half a minute, then lock the screen for two. Confirm the graphics figures stay around the limit, also when the picture moves again, and that a clip saved afterwards is in step with its sound.
 - [ ] Record a session across a file split, save a clip while it runs, and stop it. Kill MimiClip during another and check it's recovered on the next launch.
 - [ ] With HDR switched on, record with each HDR choice and compare the clips with the screen, in MimiClip and in another player.
 - [ ] Turn on the button overlay in a game. Check timing, then type in chat and confirm nothing typed shows on the clip.

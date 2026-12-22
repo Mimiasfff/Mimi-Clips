@@ -43,6 +43,7 @@ impl App {
             look: self.clip_look(clip),
             gif: None,
             keep_hdr: false,
+            gentle: false,
             preset,
             res: Res::Source,
             fps: Fps::Source,

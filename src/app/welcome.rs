@@ -103,7 +103,7 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         Page::Buffer => (
             "The replay buffer is always rolling".into(),
             format!(
-                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. Turn it on and off with the switch at the bottom left. You can also have it run only while a game is open, in Settings › Recording.",
+                "While it runs, MimiClip keeps only the last {} seconds and lets the rest go. On the Clips page you pick whether it records your full desktop or only while a game is open. The switch at the bottom left turns it on and off.",
                 f.secs
             ),
         ),
@@ -117,7 +117,7 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         Page::Auto => (
             "Or let MimiClip do it for you".into(),
             format!(
-                "Automatic clips save your best moments by themselves in {}. Want the whole match? Press Record a session and get it as one long video. Both are up to you: turn on the first one in Settings › Automatic clips.",
+                "Automatic clips save your best moments by themselves in {}. Want the whole match? Press Record full session and get it as one long video. Both are up to you: turn on the first one in Settings › Automatic clips.",
                 importing::and_list(&crate::moments::Game::ALL.iter().map(|g| g.name().to_string()).collect::<Vec<_>>())
             ),
         ),
