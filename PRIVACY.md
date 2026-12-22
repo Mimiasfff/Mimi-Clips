@@ -67,11 +67,11 @@ The button overlay is **off by default**. If you turn on **Save the buttons I pr
 
 ### Automatic clips
 
-Automatic clips are **off by default**. If you turn them on in **Settings → Automatic clips** and pick a game, MimiClip saves a clip or adds a marker when something happens in it, like a goal or an ace. It only uses what Counter-Strike 2, Dota 2, Rocket League and League of Legends officially share with apps on your own computer.
+Automatic clips are **off by default**. If you turn them on in **Settings → Automatic clips** and pick a game, MimiClip saves a clip or adds a marker when something happens in it, like a goal or an ace. It only uses what Counter-Strike 2, Dota 2 and Rocket League officially share with apps on your own computer.
 
 - **It stays on your computer.** The game tells MimiClip over a connection that other devices can’t reach. Nothing about your matches is sent over the internet. An automatic clip is only posted to Discord, or announced to your Clip Together friends, if you turn that on too.
-- **What it reads:** things like kills, deaths, goals, round and match results, and which player is you. In Rocket League and League of Legends this includes the names of the players in your match, which are only used to tell what you and your team did. None of it is kept. Only the clip or marker is, along with the clip’s title, such as “Ace”.
-- **What it changes in your games.** For Counter-Strike 2 and Dota 2 it adds one small settings file to the game’s folder, with MimiClip’s address on your computer and a random code, which stops websites and other devices sending it made-up events. For Rocket League it turns on the game’s own stats setting. Turning the game off in MimiClip, or using **Settings → Uninstall**, undoes this. League of Legends needs no change.
+- **What it reads:** things like kills, deaths, goals, round and match results, and which player is you. In Rocket League this includes the names of the players in your match, which are only used to tell what you and your team did. None of it is kept. Only the clip or marker is, along with the clip’s title, such as “Ace”.
+- **What it changes in your games.** For Counter-Strike 2 and Dota 2 it adds one small settings file to the game’s folder, with MimiClip’s address on your computer and a random code, which stops websites and other devices sending it made-up events. For Rocket League it turns on the game’s own stats setting. Turning the game off in MimiClip, or using **Settings → Uninstall**, undoes this.
 - **Your Rocket League name** is only stored, in your settings file, if you type it in.
 
 ### Where your data is stored
