@@ -4,10 +4,25 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.1.7",
+        &[
+            "On AMD cards, recording in 1080p now shows about half as much graphics card use in Windows",
+            "Settings › Recording on Windows has Encoder speed for AMD cards, a 900p picture, and the smallest size Auto may pick",
+            "Every theme has a clearer name and a fresh look, sorted into Classic, Nature, Gaming, Cute and Pride",
+            "24 new themes, such as Ocean, Northern Lights, Volcano, Arcade and Honey Bee",
+            "Finds many more games on Windows, from Epic, GOG, EA, Ubisoft, Xbox and the Microsoft Store to every game Windows itself knows",
+            "Settings › Games has a Not a game button for anything that was mistaken for one",
+            "Updates on Windows wait for files that are in use, and tell you if one didn't work",
+            "Exporting a few short sections from a long recording is much faster",
+            "Pressing Delete or Undo while dragging in the editor no longer crashes MimiClip",
+            "Long recordings and your settings are safer when something goes wrong halfway",
+        ],
+    ),
+    (
         "0.1.6",
         &[
-            "Recording on Windows uses much less of your graphics card, without the spikes after a still screen",
-            "On Windows, screens bigger than 1080p are now recorded in 1080p to keep that low. Settings › Recording has Same as screen for every pixel",
+            "Recording on Windows no longer saves a rush of copies after a still screen",
+            "On Windows, screens bigger than 1080p are now recorded in 1080p by default. Settings › Recording has Same as screen for every pixel",
             "Choose between games only and your full desktop right on the Clips page",
             "Record full session is on the Clips page too, with a switch for every game",
             "Picture size, a limit for graphics card use, encoder effort and frame timing, all in Settings › Recording on Windows",
