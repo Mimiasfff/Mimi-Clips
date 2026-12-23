@@ -8,7 +8,7 @@ pub const CHANGELOG: &[(&str, &[&str])] = &[
         &[
             "On AMD cards, recording in 1080p now shows about half as much graphics card use in Windows",
             "Settings › Recording on Windows has Encoder speed for AMD cards, a 900p picture, and the smallest size Auto may pick",
-            "Every theme has a clearer name and a fresh look, sorted into Classic, Nature, Gaming, Cute and Pride",
+            "The themes have clearer names and a fresh look, sorted into Classic, Nature, Gaming, Cute and Pride",
             "24 new themes, such as Ocean, Northern Lights, Volcano, Arcade and Honey Bee",
             "Finds many more games on Windows, from Epic, GOG, EA, Ubisoft, Xbox and the Microsoft Store to every game Windows itself knows",
             "Settings › Games has a Not a game button for anything that was mistaken for one",

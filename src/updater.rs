@@ -530,22 +530,15 @@ fn hand_over(f: &Finish) -> Result<(), String> {
 
 #[cfg(windows)]
 fn run_helper(mode: &str, package: &Path, dir: &Path, wait_for: u32, patience: u32) -> std::io::Result<Child> {
-    use std::os::windows::process::CommandExt;
     let script = package.with_file_name("install-update.ps1");
     std::fs::write(&script, WINDOWS_HELPER)?;
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-        .arg(&script)
+    crate::process::powershell(&script)
         .args(["-WaitPid", &wait_for.to_string(), "-Patience", &patience.to_string(), "-Mode", mode])
         .args(["-Sign", &crate::hotkeys::updating_sign()])
         .arg("-Package")
         .arg(package)
         .arg("-AppDir")
         .arg(dir)
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .spawn()
 }
 
@@ -701,6 +694,7 @@ mod tests {
             let package = work.join("update.zip");
             let zipped = std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-Command", "Compress-Archive -LiteralPath $env:FROM -DestinationPath $env:TO"])
+                .env_remove("PSModulePath")
                 .env("FROM", &new)
                 .env("TO", &package)
                 .status()

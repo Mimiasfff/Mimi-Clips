@@ -199,20 +199,13 @@ pub fn start(steps: &[Step]) -> Result<(), String> {
     let pid = std::process::id().to_string();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let script = work.join("uninstall.ps1");
         std::fs::write(&script, WINDOWS_HELPER).map_err(|e| e.to_string())?;
-        std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-            .arg(&script)
+        crate::process::powershell(&script)
             .arg("-WaitPid")
             .arg(&pid)
             .arg("-List")
             .arg(&list)
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
             .spawn()
             .map(drop)
             .map_err(|e| format!("Couldn't start the uninstaller: {e}"))
@@ -397,13 +390,7 @@ mod tests {
         let status = {
             let script = base.join("work").join("uninstall.ps1");
             std::fs::write(&script, WINDOWS_HELPER).unwrap();
-            std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&script)
-                .args(["-WaitPid", &pid, "-List"])
-                .arg(&list)
-                .status()
-                .unwrap()
+            crate::process::powershell(&script).args(["-WaitPid", &pid, "-List"]).arg(&list).status().unwrap()
         };
         #[cfg(unix)]
         let status = {

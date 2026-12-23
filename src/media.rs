@@ -464,7 +464,7 @@ impl Player {
             *self.audio_at.lock().unwrap() = Some(now);
         }
         let (t0, p0) = (*clock)?;
-        let start_audio = self.audio_at.lock().unwrap().is_some_and(|t| now >= t);
+        let start_audio = self.audio_at.lock().unwrap().take_if(|t| now >= *t).is_some();
         #[cfg(unix)]
         if start_audio
             && let Some(mut cmd) = self.audio_cmd.lock().unwrap().take()
@@ -474,13 +474,10 @@ impl Player {
             *self.audio.lock().unwrap() = Some(child);
         }
         #[cfg(windows)]
-        if start_audio {
-            self.audio_at.lock().unwrap().take();
-            if let Some(child) = self.audio.lock().unwrap().as_mut() {
-                self.mixer.lock().unwrap().stdin = child.stdin.take();
-                if let Some(pcm) = child.stdout.take() {
-                    thread::spawn(move || crate::audio::play(pcm));
-                }
+        if start_audio && let Some(child) = self.audio.lock().unwrap().as_mut() {
+            self.mixer.lock().unwrap().stdin = child.stdin.take();
+            if let Some(pcm) = child.stdout.take() {
+                thread::spawn(move || crate::audio::play(pcm));
             }
         }
         if now < t0 {

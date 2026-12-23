@@ -1,7 +1,5 @@
 use std::io::{BufRead, BufReader, Read};
-use std::process::Command;
-#[cfg(unix)]
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 pub fn lines(from: impl Read) -> impl Iterator<Item = String> {
     BufReader::new(from).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string())
@@ -47,6 +45,17 @@ pub fn spawn_detached(cmd: &mut Command) -> bool {
         }
         Err(_) => false,
     }
+}
+
+#[cfg(windows)]
+pub fn powershell(script: &std::path::Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("powershell.exe");
+    cmd.env_remove("PSModulePath");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(script);
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
 }
 
 #[cfg(windows)]
