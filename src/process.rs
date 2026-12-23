@@ -1,6 +1,17 @@
+use std::io::{BufRead, BufReader, Read};
 use std::process::Command;
 #[cfg(unix)]
 use std::process::Stdio;
+
+pub fn lines(from: impl Read) -> impl Iterator<Item = String> {
+    BufReader::new(from).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string())
+}
+
+pub fn everything(mut from: impl Read) -> String {
+    let mut all = vec![];
+    let _ = from.read_to_end(&mut all);
+    String::from_utf8_lossy(&all).into_owned()
+}
 
 #[cfg(unix)]
 pub fn command(program: &str) -> Command {
@@ -49,4 +60,13 @@ pub fn compat_command() -> Command {
     let mut cmd = Command::new(compat_path());
     cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_strange_letter_does_not_end_the_reading() {
+        let text: &[u8] = b"first\r\nna\xEFve\nlast";
+        assert_eq!(super::lines(text).collect::<Vec<_>>(), ["first", "na\u{FFFD}ve", "last"]);
+    }
 }

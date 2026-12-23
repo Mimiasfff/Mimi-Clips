@@ -53,6 +53,10 @@ pub const SECTIONS: [Section; 7] = [
             #[cfg(windows)]
             "gpu_limit",
             #[cfg(windows)]
+            "smallest_size",
+            #[cfg(windows)]
+            "full_speed",
+            #[cfg(windows)]
             "effort",
             #[cfg(windows)]
             "steady_fps",

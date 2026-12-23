@@ -41,11 +41,28 @@ pub fn show_request() -> String {
     "show".into()
 }
 
-fn name(cmd: &str) -> Vec<u16> {
+fn label(cmd: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     crate::config::config_dir().hash(&mut h);
-    wide(format!(r"Local\{APP_ID}.{}.{cmd}", h.finish()))
+    format!(r"Local\{APP_ID}.{}.{cmd}", h.finish())
+}
+
+fn name(cmd: &str) -> Vec<u16> {
+    wide(label(cmd))
+}
+
+pub fn updating_sign() -> String {
+    label("updating")
+}
+
+pub fn updating() -> bool {
+    held(&updating_sign())
+}
+
+fn held(sign: &str) -> bool {
+    let sign = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(sign).as_ptr()) };
+    !sign.is_null() && unsafe { CloseHandle(sign) } != 0
 }
 
 pub fn claim_instance() -> Option<OwnedHandle> {
@@ -189,4 +206,31 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &H
         }
     });
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    #[test]
+    fn an_update_in_progress_is_noticed() {
+        let sign = label("updating.test");
+        assert!(!held(&sign));
+        let mut helper = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command"])
+            .arg("$m = New-Object System.Threading.Mutex($false, $env:SIGN); 'ready'; $null = [Console]::In.ReadLine(); $m.Dispose()")
+            .env("SIGN", &sign)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(helper.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        let noticed = held(&sign);
+        drop(helper.stdin.take());
+        helper.wait().unwrap();
+        assert!(said.starts_with("ready") && noticed && !held(&sign));
+    }
 }

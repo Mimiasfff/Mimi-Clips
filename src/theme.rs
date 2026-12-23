@@ -130,8 +130,8 @@ pub fn apply_style(ctx: &egui::Context) {
     });
 }
 
-pub fn flag_bands(p: &egui::Painter, rect: Rect, rounding: CornerRadius) {
-    let cols = current_theme().flag;
+pub fn ribbon_bands(p: &egui::Painter, rect: Rect, rounding: CornerRadius) {
+    let cols = current_theme().ribbon;
     let n = cols.len();
     let h = rect.height() / n as f32;
     for (i, c) in cols.iter().enumerate() {
@@ -149,8 +149,8 @@ pub fn flag_bands(p: &egui::Painter, rect: Rect, rounding: CornerRadius) {
     }
 }
 
-pub fn flag_bar(p: &egui::Painter, rect: Rect) {
-    let cols = current_theme().flag;
+pub fn ribbon_bar(p: &egui::Painter, rect: Rect) {
+    let cols = current_theme().ribbon;
     let h = rect.height() / cols.len() as f32;
     for (i, c) in cols.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + h * i as f32), Vec2::new(rect.width(), h + 0.5));

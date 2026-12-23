@@ -81,7 +81,7 @@ To hide a name or zoom in, pause where it should start and use **Blur an area** 
 
 To record a whole match, use **Record full session** on the Clips page or in the sidebar. The replay buffer keeps working while it runs. Turn on **Every game** to record each game by itself. Set a length limit or a new file every so often in **Settings → Recording**.
 
-On Windows, recording aims to use less than 10 % of your graphics card. For that, screens bigger than 1080p are usually recorded in 1080p. To keep every pixel, choose **Same as screen** in **Settings → Recording**.
+On Windows, recording aims to use about 10 % of your graphics card or less. For that, screens bigger than 1080p are usually recorded in 1080p, and slower cards can go down to 900p. To keep every pixel, choose **Same as screen** in **Settings → Recording**. The limit and the smallest size are there too.
 
 To export several clips at once, point at a clip and click its circle to select it, pick the others the same way, and choose **Export**. Pick a video preset or GIF, and optionally a Discord channel to post them to.
 
@@ -182,7 +182,7 @@ MimiClip checks running processes locally to identify games. Screen capture can 
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots, exports and session recordings are excluded. You can include session recordings.
 
-**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
+**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. If another program is using MimiClip's files, it waits up to a minute. If that doesn't help, you keep the version you have and MimiClip tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
 
 </details>
 

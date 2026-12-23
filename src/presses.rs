@@ -417,22 +417,26 @@ impl Board {
     }
 }
 
+const REEL_BYTES: usize = 128 << 20;
+
 pub struct Reel<'a> {
     log: &'a PressLog,
     look: &'a PressLook,
     board: Board,
     canvas: Canvas,
     done: HashMap<(u64, u32), Vec<u8>>,
+    most: usize,
 }
 
 impl<'a> Reel<'a> {
     pub fn new(log: &'a PressLog, look: &'a PressLook, w: u32, h: u32) -> Reel<'a> {
-        Reel { log, look, board: log.board(), canvas: Canvas::new(Vec2::new(w as f32, h as f32), 1.0), done: HashMap::new() }
+        let most = (REEL_BYTES / (w as usize * h as usize * 4).max(1)).clamp(8, 400);
+        Reel { log, look, board: log.board(), canvas: Canvas::new(Vec2::new(w as f32, h as f32), 1.0), done: HashMap::new(), most }
     }
 
     pub fn frame(&mut self, t: f64) -> &[u8] {
         let held = self.log.at(t);
-        if self.done.len() > 400 && !self.done.contains_key(&held) {
+        if self.done.len() >= self.most && !self.done.contains_key(&held) {
             self.done.clear();
         }
         let (canvas, board, look) = (&mut self.canvas, &self.board, self.look);

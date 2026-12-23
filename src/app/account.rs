@@ -248,7 +248,9 @@ impl App {
             return;
         };
         if self.account().is_some() {
-            self.refresh_account(false);
+            if self.accounts.panel == Panel::Home {
+                self.refresh_account(false);
+            }
             self.signed_in_cards(ui);
         } else {
             settings::card(ui, "Account", |ui| self.sign_in_card(ui, &at));

@@ -2,6 +2,8 @@ use super::*;
 use crate::export::{self, ExportSettings, Fps, Look, Preset, Res};
 
 pub struct DiscordJob {
+    pub clip: PathBuf,
+    pub out: PathBuf,
     pub title: String,
     pub job: export::Job,
 }
@@ -78,7 +80,7 @@ impl App {
     }
 
     pub(super) fn start_discord_copy(&mut self, clip: &Clip) {
-        if self.discord_jobs.iter().any(|j| j.title == clip.title()) {
+        if self.discord_jobs.iter().any(|j| j.clip == clip.path) {
             return;
         }
         let mb = self.cfg.discord_mb;
@@ -87,10 +89,15 @@ impl App {
             name: format!("{} (Discord)", clip.title()),
             ..self.copy_settings(clip, Preset::Target(mb), self.cfg.export_codec)
         };
-        let out = export::output_path(&self.cfg.clips_dir, &s.name, "mp4");
-        let Some(job) = self.start_copy(clip, &s, out, "the Discord copy") else { return };
+        let mut out = export::output_path(&self.cfg.clips_dir, &s.name, "mp4");
+        let mut n = 2;
+        while self.discord_jobs.iter().any(|j| j.out == out) {
+            out = export::output_path(&self.cfg.clips_dir, &format!("{} {n}", s.name), "mp4");
+            n += 1;
+        }
+        let Some(job) = self.start_copy(clip, &s, out.clone(), "the Discord copy") else { return };
         self.toast(format!("Making a {mb:.0} MB copy for Discord…"), BLUE());
-        self.discord_jobs.push(DiscordJob { title: clip.title(), job });
+        self.discord_jobs.push(DiscordJob { clip: clip.path.clone(), out, title: clip.title(), job });
     }
 
     pub(super) fn poll_discord(&mut self) {

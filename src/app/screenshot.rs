@@ -240,12 +240,10 @@ fn clipboard_tool() -> Option<&'static str> {
 
 #[cfg(unix)]
 fn copy_image(path: &Path, ext: &str) -> bool {
-    if clipboard_tool().is_none() {
-        return false;
-    }
+    let Some(tool) = clipboard_tool() else { return false };
     let mime = if ext == "png" { "image/png" } else { "image/jpeg" };
     let Ok(file) = std::fs::File::open(path) else { return false };
-    let mut cmd = if clipboard_tool() == Some("wl-copy") {
+    let mut cmd = if tool == "wl-copy" {
         let mut c = std::process::Command::new("wl-copy");
         c.args(["--type", mime]);
         c
@@ -268,11 +266,12 @@ pub struct Viewer {
     list: Vec<PathBuf>,
     tex: Option<(PathBuf, TextureHandle)>,
     loading: Option<(PathBuf, Receiver<Option<egui::ColorImage>>)>,
+    broken: Option<PathBuf>,
 }
 
 impl App {
     pub(super) fn open_viewer(&mut self, path: PathBuf, list: Vec<PathBuf>) {
-        self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None });
+        self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None, broken: None });
     }
 
     pub(super) fn shot_key(&self) -> Option<String> {
@@ -305,7 +304,18 @@ impl App {
                 }
             }
         }
-        if v.tex.as_ref().is_none_or(|(p, _)| *p != v.path) && v.loading.as_ref().is_none_or(|(p, _)| *p != v.path) {
+        let here = |p: &PathBuf| self.lib.clips.iter().any(|c| c.path == *p);
+        if !here(&v.path) {
+            let at = v.list.iter().position(|p| *p == v.path).unwrap_or(0);
+            v.list.retain(here);
+            let Some(near) = v.list.get(at).or(v.list.last()) else {
+                self.viewer = None;
+                return;
+            };
+            (v.path, v.edit) = (near.clone(), None);
+        }
+        let ready = |p: Option<&PathBuf>| p == Some(&v.path);
+        if !ready(v.tex.as_ref().map(|t| &t.0)) && !ready(v.loading.as_ref().map(|l| &l.0)) && !ready(v.broken.as_ref()) {
             let (tx, rx) = channel();
             let path = v.path.clone();
             let c = ctx.clone();
@@ -313,7 +323,7 @@ impl App {
                 let img = image::open(&path).ok().map(|i| {
                     let i = if i.width() > 3840 { i.resize(3840, 3840, image::imageops::FilterType::Triangle) } else { i };
                     let rgba = i.to_rgba8();
-                    egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
+                    media::pixels(&rgba)
                 });
                 let _ = tx.send(img);
                 c.request_repaint();
@@ -326,6 +336,8 @@ impl App {
             if let Some(img) = img {
                 let t = ctx.load_texture(format!("viewer:{}", p.display()), img, egui::TextureOptions::LINEAR);
                 v.tex = Some((p.clone(), t));
+            } else {
+                v.broken = Some(p.clone());
             }
             v.loading = None;
         }
@@ -338,6 +350,8 @@ impl App {
         let prev = idx.and_then(|i| i.checked_sub(1)).and_then(|i| v.list.get(i)).cloned();
         let next = idx.and_then(|i| v.list.get(i + 1)).cloned();
         let tex = v.tex.as_ref().filter(|(p, _)| *p == v.path).map(|(_, t)| t.clone());
+
+        let waiting = if v.broken.as_ref() == Some(&v.path) { "This picture couldn't be opened" } else { "Loading…" };
 
         let mut go: Option<PathBuf> = None;
         let mut close = false;
@@ -445,7 +459,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", font(15.0), DIM());
+                    ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, waiting, font(15.0), DIM());
                 }
             }
             if v.edit.is_some() {
@@ -483,19 +497,7 @@ impl App {
             Some("copy") => self.copy_files(std::slice::from_ref(&clip.path)),
             Some("open") => open_external(&clip.path),
             Some("reveal") => reveal(&clip.path),
-            Some("trash") => {
-                let after = next.or(prev);
-                if let Some(v) = &mut self.viewer {
-                    v.list.retain(|p| *p != clip.path);
-                }
-                self.ask_trash(vec![clip.path.clone()]);
-                if !self.lib.clips.iter().any(|c| c.path == clip.path) || self.confirm_trash.is_some() {
-                    go = after;
-                    if go.is_none() && self.confirm_trash.is_none() {
-                        close = true;
-                    }
-                }
-            }
+            Some("trash") => self.ask_trash(vec![clip.path.clone()]),
             _ => {}
         }
         if close {
@@ -519,8 +521,8 @@ impl ShotEdit {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.selectable_value(&mut self.pen, false, "Crop");
         ui.selectable_value(&mut self.pen, true, "Pen");
-        for &color in theme::current_theme().flag {
-            let selected = self.pen && self.color.unwrap_or(theme::current_theme().flag[0]) == color;
+        for &color in theme::current_theme().ribbon {
+            let selected = self.pen && self.color.unwrap_or(theme::current_theme().ribbon[0]) == color;
             let stroke = Stroke::new(if selected { 2.5 } else { 1. }, if selected { WHITE() } else { LINE() });
             if ui.add(egui::Button::new("").min_size(Vec2::splat(23.)).fill(color).stroke(stroke)).clicked() {
                 self.color = Some(color);
@@ -547,7 +549,7 @@ impl ShotEdit {
                 let start = space.inverse().transform_pos_clamped(ui.input(|i| i.pointer.press_origin()).unwrap_or(pos));
                 self.anchor = Some(start);
                 if self.pen {
-                    self.lines.push((self.color.unwrap_or(theme::current_theme().flag[0]), vec![start]));
+                    self.lines.push((self.color.unwrap_or(theme::current_theme().ribbon[0]), vec![start]));
                 }
             }
             if self.pen {

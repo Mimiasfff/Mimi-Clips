@@ -263,15 +263,15 @@ fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
     }
     roots.iter().find_map(|r| {
         let acf = fs::read_to_string(r.join(format!("steamapps/appmanifest_{appid}.acf"))).ok()?;
-        acf_name(&acf)
+        acf_value(&acf, "name")
     })
 }
 
-#[cfg(unix)]
-fn acf_name(acf: &str) -> Option<String> {
-    let l = acf.lines().map(str::trim).find(|l| l.starts_with("\"name\""))?;
-    let name = l.rsplit('"').nth(1)?.trim();
-    (!name.is_empty()).then(|| name.to_string())
+fn acf_value(acf: &str, key: &str) -> Option<String> {
+    let line =
+        acf.lines().map(str::trim).find(|l| l.strip_prefix('"').and_then(|l| l.strip_prefix(key)).is_some_and(|l| l.starts_with('"')))?;
+    let value = line.rsplit('"').nth(1)?.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -472,17 +472,37 @@ pub fn sanitize(s: &str) -> String {
     if t.is_empty() { "Clip".into() } else { t }
 }
 
-const EVERY: Duration = Duration::from_secs(5);
+const EVERY: Duration = Duration::from_secs(if cfg!(windows) { 1 } else { 5 });
+#[cfg(windows)]
+const LOOK_AROUND: Duration = Duration::from_secs(5);
 const LINGER: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 struct WatchState {
     current: Option<String>,
     sure: bool,
+    open: Option<String>,
     last: Option<(String, Instant)>,
     last_game: Option<(String, Instant)>,
-    custom: Vec<CustomGame>,
+    rules: Arc<Rules>,
     icons: u64,
+}
+
+#[derive(Default, PartialEq)]
+pub struct Rules {
+    pub custom: Vec<CustomGame>,
+    pub ignored: Vec<String>,
+    pub used: HashSet<String>,
+}
+
+impl Rules {
+    fn ignores(&self, name: &str) -> bool {
+        self.ignored.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    fn is_custom(&self, name: &str) -> bool {
+        self.custom.iter().any(|g| g.name == name)
+    }
 }
 
 pub fn in_front(game: u32) -> bool {
@@ -520,6 +540,8 @@ impl Watch {
                 let mut cycle: u32 = 0;
                 #[cfg(windows)]
                 let mut playing: Option<(u32, PathBuf, String)> = None;
+                #[cfg(windows)]
+                let (mut scout, mut looked) = (windows::Scout::default(), None::<Instant>);
                 loop {
                     if !a.load(Ordering::Relaxed) {
                         #[cfg(unix)]
@@ -527,10 +549,12 @@ impl Watch {
                         #[cfg(windows)]
                         {
                             playing = None;
+                            looked = None;
                         }
                         if let Ok(mut st) = s.lock() {
                             st.current = None;
                             st.sure = false;
+                            st.open = None;
                         }
                         game_pid.store(0, Ordering::Relaxed);
                         std::thread::park();
@@ -540,12 +564,21 @@ impl Watch {
                         }
                         continue;
                     }
-                    let custom = s.lock().map_or_default(|st| st.custom.clone());
+                    let rules = s.lock().map_or_default(|st| st.rules.clone());
                     let now = Instant::now();
                     #[cfg(windows)]
                     let (hit, first) = {
-                        let front = windows::foreground(&custom);
-                        if let Some((Found { name, icon: Some(IconSrc::Exe(exe)), sure: true }, pid)) = &front {
+                        let front = scout.front(&rules);
+                        let in_front = front.as_ref().is_some_and(|(f, _)| f.sure);
+                        if !in_front {
+                            playing.take_if(|(pid, exe, _)| !windows::still_running(*pid, exe));
+                        }
+                        let mut around = None;
+                        if !in_front && playing.is_none() && looked.is_none_or(|at| at.elapsed() >= LOOK_AROUND) {
+                            looked = Some(now);
+                            around = scout.open(&rules);
+                        }
+                        if let Some((Found { name, icon: Some(IconSrc::Exe(exe)), sure: true }, pid)) = around.as_ref().or(front.as_ref()) {
                             playing = Some((*pid, exe.clone(), name.clone()));
                         }
                         (front.map(|(f, _)| f), false)
@@ -568,7 +601,8 @@ impl Watch {
                         }
                         let first = prev.is_empty();
                         (prev, prev_at) = (next, now);
-                        let hit = if first { custom_match(&procs, &custom) } else { pick(&procs, &share, &steam, &custom) };
+                        let hit = if first { custom_match(&procs, &rules.custom) } else { pick(&procs, &share, &steam, &rules.custom) };
+                        let hit = hit.filter(|f| rules.is_custom(&f.name) || !rules.ignores(&f.name));
                         (hit, first)
                     };
                     let mut new_icon = false;
@@ -580,20 +614,15 @@ impl Watch {
                     let sure = hit.as_ref().is_some_and(|f| f.sure);
                     let game = hit.map(|f| f.name);
                     #[cfg(windows)]
-                    let background = if sure {
-                        None
-                    } else {
-                        playing.take_if(|(pid, exe, _)| !windows::still_running(*pid, exe));
-                        playing.as_ref().map(|(_, _, name)| name.clone())
-                    };
+                    let open = playing.as_ref().map(|(_, _, name)| name.clone());
                     #[cfg(unix)]
-                    let background: Option<String> = None;
+                    let open = game.clone().filter(|_| sure);
                     #[cfg(windows)]
                     game_pid.store(playing.as_ref().map_or(0, |(pid, ..)| *pid), Ordering::Relaxed);
                     #[cfg(unix)]
                     game_pid.store(u32::from(sure), Ordering::Relaxed);
                     if let Ok(mut st) = s.lock() {
-                        if st.current != game || st.sure != sure || new_icon {
+                        if st.current != game || st.sure != sure || st.open != open || new_icon {
                             ctx.request_repaint();
                         }
                         if new_icon {
@@ -601,13 +630,11 @@ impl Watch {
                         }
                         if let Some(g) = &game {
                             st.last = Some((g.clone(), now));
-                            if sure {
-                                st.last_game = Some((g.clone(), now));
-                            }
                         }
-                        if let Some(g) = background {
-                            st.last_game = Some((g, now));
+                        if let Some(g) = &open {
+                            st.last_game = Some((g.clone(), now));
                         }
+                        st.open = open;
                         st.current = game;
                         st.sure = sure;
                     }
@@ -624,11 +651,12 @@ impl Watch {
         }
     }
 
-    pub fn set_custom(&self, games: &[CustomGame]) {
+    pub fn set_rules(&self, rules: Rules) {
         if let Ok(mut st) = self.state.lock()
-            && st.custom != games
+            && *st.rules != rules
         {
-            st.custom = games.to_vec();
+            st.rules = Arc::new(rules);
+            self.thread.unpark();
         }
     }
 
@@ -647,23 +675,21 @@ impl Watch {
     fn seen_within(&self, within: Duration) -> Option<String> {
         let st = self.state.lock().ok()?;
         let lingering = st.last.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g);
-        st.current.as_ref().or(lingering).cloned()
+        st.open.as_ref().or(st.current.as_ref()).or(lingering).cloned()
     }
 
     pub fn game_now(&self) -> Option<String> {
-        let st = self.state.lock().ok()?;
-        st.current.clone().filter(|_| st.sure)
+        self.state.lock().ok()?.open.clone()
     }
 
     pub fn game_within(&self, within: Duration) -> Option<String> {
         let st = self.state.lock().ok()?;
-        let now = st.current.as_ref().filter(|_| st.sure);
-        now.or_else(|| st.last_game.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g)).cloned()
+        st.open.as_ref().or_else(|| st.last_game.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g)).cloned()
     }
 
     pub fn game_last_seen(&self) -> Option<Duration> {
         let st = self.state.lock().ok()?;
-        if st.sure && st.current.is_some() {
+        if st.open.is_some() {
             return Some(Duration::ZERO);
         }
         st.last_game.as_ref().map(|(_, at)| at.elapsed())
@@ -671,17 +697,13 @@ impl Watch {
 
     pub fn for_clip(&self) -> String {
         #[cfg(unix)]
-        let mut custom = Vec::new();
+        let mut rules = Arc::<Rules>::default();
         if let Ok(st) = self.state.lock() {
             #[cfg(unix)]
             {
-                custom = st.custom.clone();
+                rules = st.rules.clone();
             }
-            #[cfg(windows)]
-            if let Some((hit, _)) = windows::foreground(&st.custom) {
-                return hit.name;
-            }
-            if let Some(g) = &st.current {
+            if let Some(g) = st.open.as_ref().or(st.current.as_ref()) {
                 return g.clone();
             }
             if let Some((g, at)) = &st.last
@@ -695,7 +717,7 @@ impl Watch {
             DESKTOP.into()
         }
         #[cfg(unix)]
-        detect(&custom)
+        detect(&rules.custom)
     }
 }
 

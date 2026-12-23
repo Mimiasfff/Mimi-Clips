@@ -1,6 +1,6 @@
 use crate::updates::{Asset, Release};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,15 +85,17 @@ pub fn linux_plan(rel: &Release, exe: &Path, writable: bool, flatpak: bool, carg
 }
 
 #[cfg_attr(unix, allow(dead_code))]
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    plain(a) == plain(b)
+}
+
+#[cfg_attr(unix, allow(dead_code))]
 pub fn windows_plan(rel: &Release, exe: &Path, installed: Option<&Path>, writable: bool) -> Plan {
     let dir = PathBuf::from(exe.to_string_lossy().rsplit_once(['\\', '/']).map_or("", |(d, _)| d));
     let sums = rel.asset(SUMS).cloned();
-    let same = |a: &Path, b: &Path| {
-        let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
-        norm(a) == norm(b)
-    };
     let none = || Plan::Manual("This release has no Windows download yet. Open the release page to see what's there.".into());
-    if installed.is_some_and(|i| same(i, &dir)) {
+    if installed.is_some_and(|i| same_folder(i, &dir)) {
         return match (rel.asset(&windows_setup_asset(&rel.version)).cloned(), sums) {
             (Some(setup), Some(sums)) => Plan::WindowsSetup { setup, sums, dir },
             _ => none(),
@@ -226,10 +228,11 @@ fn run(plan: &Plan, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -
 }
 
 fn fetch_verified(asset: &Asset, sums: &Asset, work: &Path, set: Set, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    let needed = asset.size.saturating_mul(2).saturating_add(200 << 20);
     if let Some((free, _)) = crate::app::health::disk_space(work)
-        && free < asset.size.saturating_mul(2) + (200 << 20)
+        && free < needed
     {
-        return Err(format!("Not enough free space to download the update ({} needed).", crate::media::human_size(asset.size * 2)));
+        return Err(format!("Not enough free space to download the update ({} needed).", crate::media::human_size(needed)));
     }
     let list = fetch_text(&sums.url)?;
     let Some(expected) = checksum_for(&list, &asset.name) else {
@@ -306,7 +309,7 @@ fn build_from_source(tag: &str, version: &str, cargo: &Path, work: &Path, set: S
         let compiled = compiled.clone();
         std::thread::spawn(move || {
             let mut lines = vec![];
-            for l in BufReader::new(err).lines().map_while(Result::ok) {
+            for l in crate::process::lines(err) {
                 if l.trim_start().starts_with("Compiling ") {
                     compiled.fetch_add(1, Ordering::Relaxed);
                 }
@@ -464,7 +467,43 @@ fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     })
 }
 
-pub fn finish(f: &Finish) -> Result<(), String> {
+fn pending() -> PathBuf {
+    crate::config::cache_dir().join("installing.txt")
+}
+
+fn verdict(wanted: &str, log: &str) -> Result<String, String> {
+    if wanted == crate::updates::CURRENT {
+        return Ok(wanted.into());
+    }
+    let why = log.lines().filter_map(|l| l.trim().strip_prefix("Update failed: ")).next_back();
+    Err(format!(
+        "MimiClip {wanted} didn't install, so you still have {}. {}",
+        crate::updates::CURRENT,
+        why.unwrap_or("It stopped before it was done. Please try again.")
+    ))
+}
+
+pub fn outcome() -> Option<Result<String, String>> {
+    let wanted = std::fs::read_to_string(pending()).ok()?;
+    let _ = std::fs::remove_file(pending());
+    let work = crate::config::cache_dir().join("updates");
+    let log = std::fs::read(work.join("update.log")).unwrap_or_default();
+    for file in std::fs::read_dir(&work).into_iter().flatten().flatten().map(|e| e.path()) {
+        if file.extension().is_some_and(|e| e == "exe" || e == "zip") {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    Some(verdict(wanted.trim(), &String::from_utf8_lossy(&log)))
+}
+
+pub fn finish(f: &Finish, version: &str) -> Result<(), String> {
+    let _ = std::fs::write(pending(), version);
+    hand_over(f).inspect_err(|_| {
+        let _ = std::fs::remove_file(pending());
+    })
+}
+
+fn hand_over(f: &Finish) -> Result<(), String> {
     #[cfg(unix)]
     {
         let Finish::Restart(exe) = f else { return Err("Not a Linux update.".into()) };
@@ -480,64 +519,90 @@ pub fn finish(f: &Finish) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let (mode, package, dir) = match f {
             Finish::Setup { package, dir } => ("setup", package, dir),
             Finish::Portable { package, dir } => ("portable", package, dir),
             Finish::Restart(_) => return Err("Not a Windows update.".into()),
         };
-        let script = package.with_file_name("install-update.ps1");
-        std::fs::write(&script, WINDOWS_HELPER).map_err(|e| e.to_string())?;
-        std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-            .arg(&script)
-            .arg("-WaitPid")
-            .arg(std::process::id().to_string())
-            .arg("-Mode")
-            .arg(mode)
-            .arg("-Package")
-            .arg(package)
-            .arg("-AppDir")
-            .arg(dir)
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(drop)
-            .map_err(|e| format!("Couldn't start the installer: {e}"))
+        run_helper(mode, package, dir, std::process::id(), 60).map(drop).map_err(|e| format!("Couldn't start the installer: {e}"))
     }
 }
 
+#[cfg(windows)]
+fn run_helper(mode: &str, package: &Path, dir: &Path, wait_for: u32, patience: u32) -> std::io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    let script = package.with_file_name("install-update.ps1");
+    std::fs::write(&script, WINDOWS_HELPER)?;
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+        .arg(&script)
+        .args(["-WaitPid", &wait_for.to_string(), "-Patience", &patience.to_string(), "-Mode", mode])
+        .args(["-Sign", &crate::hotkeys::updating_sign()])
+        .arg("-Package")
+        .arg(package)
+        .arg("-AppDir")
+        .arg(dir)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 #[cfg_attr(unix, allow(dead_code))]
-pub const WINDOWS_HELPER: &str = r#"param([int]$WaitPid, [string]$Mode, [string]$Package, [string]$AppDir)
+pub const WINDOWS_HELPER: &str = r#"param([int]$WaitPid, [string]$Mode, [string]$Package, [string]$AppDir, [string]$Sign, [int]$Patience = 60)
 $ErrorActionPreference = 'Stop'
+try { $busy = New-Object System.Threading.Mutex($false, $Sign) } catch { $busy = $null }
 $log = Join-Path (Split-Path -Parent $Package) 'update.log'
-Start-Transcript -LiteralPath $log -Force | Out-Null
+try { Start-Transcript -LiteralPath $log -Force | Out-Null } catch { }
+$programs = 'MimiClip.exe', 'ffmpeg.exe', 'ffmpeg-nvenc.exe', 'ffprobe.exe' | ForEach-Object { Join-Path $AppDir $_ }
+function Find-Locked {
+    foreach ($file in $programs) {
+        if (Test-Path -LiteralPath $file) {
+            try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Close() } catch { if ($_.Exception.InnerException) { return $file } }
+        }
+    }
+}
+function Wait-Unlocked {
+    $until = (Get-Date).AddSeconds($Patience)
+    while ($file = Find-Locked) {
+        if ((Get-Date) -gt $until) { throw "Another program is using $(Split-Path -Leaf $file). Close it or restart Windows, then try again." }
+        Start-Sleep -Milliseconds 250
+    }
+}
+$fresh = Join-Path $AppDir ('.update-' + [guid]::NewGuid().ToString('N'))
+$swapped = @()
 try {
     Wait-Process -Id $WaitPid -Timeout 120 -ErrorAction SilentlyContinue
-    $prefix = $AppDir.TrimEnd('\') + '\'
-    $deadline = (Get-Date).AddSeconds(30)
-    while ((Get-Date) -lt $deadline -and (Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })) {
-        Start-Sleep -Milliseconds 300
-    }
     if ($Mode -eq 'setup') {
+        Wait-Unlocked
         $p = Start-Process -FilePath $Package -ArgumentList '/S' -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Setup exited with code $($p.ExitCode)." }
+        if ($p.ExitCode -eq 5) { throw 'Another program is using one of the files. Close it or restart Windows, then try again.' }
+        if ($p.ExitCode -ne 0) { throw "Setup stopped with code $($p.ExitCode)." }
     } else {
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ('MimiClip-update-' + [guid]::NewGuid().ToString('N'))
-        Expand-Archive -LiteralPath $Package -DestinationPath $tmp
-        $top = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
+        Expand-Archive -LiteralPath $Package -DestinationPath $fresh
+        $top = Get-ChildItem -LiteralPath $fresh -Directory | Select-Object -First 1
         if (-not $top -or -not (Test-Path -LiteralPath (Join-Path $top.FullName 'MimiClip.exe'))) { throw 'The update has no MimiClip.exe.' }
-        Copy-Item -Path (Join-Path $top.FullName '*') -Destination $AppDir -Recurse -Force
-        Remove-Item -LiteralPath $tmp -Recurse -Force
+        Wait-Unlocked
+        foreach ($new in Get-ChildItem -LiteralPath $top.FullName -File) {
+            $old = Join-Path $AppDir $new.Name
+            if (Test-Path -LiteralPath $old) {
+                Move-Item -LiteralPath $old -Destination "$old.old" -Force
+                $swapped += $old
+            }
+            Move-Item -LiteralPath $new.FullName -Destination $old
+        }
+        Get-ChildItem -LiteralPath $top.FullName -Directory | Copy-Item -Destination $AppDir -Recurse -Force
     }
-    Remove-Item -LiteralPath $Package -Force -ErrorAction SilentlyContinue
     Write-Output 'Update installed.'
+    foreach ($old in $swapped) { Remove-Item -LiteralPath "$old.old" -Force -ErrorAction SilentlyContinue }
 } catch {
     Write-Output "Update failed: $_"
+    foreach ($old in $swapped) { Move-Item -LiteralPath "$old.old" -Destination $old -Force -ErrorAction SilentlyContinue }
 } finally {
-    Stop-Transcript | Out-Null
+    if (Test-Path -LiteralPath $fresh) { Remove-Item -LiteralPath $fresh -Recurse -Force -ErrorAction SilentlyContinue }
+    try { Stop-Transcript | Out-Null } catch { }
+    if ($busy) { $busy.Dispose() }
     Start-Process -FilePath (Join-Path $AppDir 'MimiClip.exe')
 }
 "#;
@@ -602,6 +667,60 @@ mod tests {
         std::fs::write(&f, "abc").unwrap();
         assert_eq!(sha256_file(&f).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_that_failed_says_so() {
+        let now = crate::updates::CURRENT;
+        assert_eq!(verdict(now, "Update failed: an older try"), Ok(now.to_string()));
+        let said = verdict("99.0.0", "Update failed: first\r\n  Update failed: ffmpeg.exe is busy.\r\nEnd").unwrap_err();
+        assert!(said.contains("99.0.0") && said.contains(now) && said.ends_with("ffmpeg.exe is busy."), "{said}");
+        assert!(verdict("99.0.0", "").unwrap_err().ends_with("Please try again."));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_update_waits_for_files_in_use_and_never_leaves_half_a_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const PROGRAMS: [&str; 4] = ["MimiClip.exe", "ffmpeg.exe", "ffmpeg-nvenc.exe", "ffprobe.exe"];
+        let quiet = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/rundll32.exe");
+        let update = |held_for: Duration, patience: u32| {
+            let root = tempfile::tempdir().unwrap();
+            let (app, work) = (root.path().join("app"), root.path().join("work"));
+            let new = root.path().join("new/MimiClip-9.9.9");
+            for dir in [&app, &work, &new.join("Licenses")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            for name in PROGRAMS {
+                std::fs::write(app.join(name), "old").unwrap();
+                std::fs::write(new.join(name), "new").unwrap();
+            }
+            std::fs::copy(&quiet, app.join(PROGRAMS[0])).unwrap();
+            std::fs::copy(&quiet, new.join(PROGRAMS[0])).unwrap();
+            std::fs::write(new.join("Licenses/LICENSE"), "new").unwrap();
+            let package = work.join("update.zip");
+            let zipped = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", "Compress-Archive -LiteralPath $env:FROM -DestinationPath $env:TO"])
+                .env("FROM", &new)
+                .env("TO", &package)
+                .status()
+                .unwrap();
+            assert!(zipped.success());
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(app.join("ffprobe.exe")).unwrap();
+            let mut helper = run_helper("portable", &package, &app, 1, patience).unwrap();
+            std::thread::sleep(held_for);
+            let waited = helper.try_wait().unwrap().is_none();
+            drop(held);
+            assert!(helper.wait().unwrap().success());
+            let log = String::from_utf8_lossy(&std::fs::read(work.join("update.log")).unwrap()).into_owned();
+            let is = |text: &str| PROGRAMS[1..].iter().all(|n| std::fs::read_to_string(app.join(n)).unwrap() == text);
+            assert_eq!(std::fs::read_dir(&app).unwrap().count(), if is("new") { 5 } else { 4 }, "nothing is left behind");
+            (is("new"), is("old"), waited, log)
+        };
+        let (new, _, waited, log) = update(Duration::from_secs(3), 60);
+        assert!(new && waited && log.contains("Update installed."), "{log}");
+        let (_, old, _, log) = update(Duration::from_secs(5), 1);
+        assert!(old && verdict("99.0.0", &log).unwrap_err().contains("using ffprobe.exe"), "{log}");
     }
 
     #[cfg(unix)]

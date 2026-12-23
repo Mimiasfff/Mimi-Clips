@@ -8,6 +8,16 @@ pub enum Edit {
 }
 
 impl App {
+    pub(super) fn sync_game_rules(&mut self) {
+        self.game_rules_at = Some(Instant::now());
+        let used = self.lib.clips.iter().map(|c| &c.meta.game).chain(self.cfg.game_profiles.iter().map(|p| &p.game));
+        self.games.set_rules(crate::game::Rules {
+            custom: self.cfg.custom_games.clone(),
+            ignored: self.cfg.not_games.clone(),
+            used: used.cloned().collect(),
+        });
+    }
+
     pub(super) fn game_icon(&mut self, ctx: &egui::Context, game: &str) -> Option<TextureHandle> {
         let generation = self.games.icon_generation();
         if generation != self.icon_gen {
@@ -20,7 +30,7 @@ impl App {
         let path = crate::gameicon::path_for(game);
         let tex = image::open(&path).ok().map(|img| {
             let rgba = img.to_rgba8();
-            let ci = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
+            let ci = media::pixels(&rgba);
             ctx.load_texture(format!("game-icon:{game}"), ci, egui::TextureOptions::LINEAR)
         });
         self.game_icons.insert(game.to_string(), tex.clone());
@@ -124,7 +134,7 @@ impl App {
 
     pub(super) fn trash_clips(&mut self, paths: &[PathBuf]) {
         let failed = self.lib.trash(paths);
-        for p in paths {
+        for p in paths.iter().filter(|p| !p.exists()) {
             self.selected.remove(p);
             if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
                 self.editor = None;
@@ -335,8 +345,9 @@ impl App {
                     let g = CustomGame { name: name.clone(), path: path.clone() };
                     self.cfg.custom_games.retain(|c| c.file_name() != g.file_name());
                     self.cfg.custom_games.push(g.clone());
+                    self.cfg.not_games.retain(|n| !n.eq_ignore_ascii_case(&g.name));
                     self.cfg.save();
-                    self.games.set_custom(&self.cfg.custom_games);
+                    self.sync_game_rules();
                     let src = if g.file_name().ends_with(".exe") {
                         crate::gameicon::IconSrc::Exe(path)
                     } else {
@@ -378,14 +389,14 @@ impl App {
             settings::hint(
                 ui,
                 if cfg!(windows) {
-                    "MimiClip names each clip after the game you're playing. While recording, it checks the app in front and uses its Steam folder name or program name. It keeps the last game for a moment when you switch away."
+                    "MimiClip names each clip after the game you're playing. It knows games from Steam, Epic, GOG, EA, Ubisoft, Riot, Xbox and the Microsoft Store, Minecraft, Roblox and every game Windows recognises, even while you're in another window. Launchers and tools don't count."
                 } else { "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar."
                 },
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Right now").color(DIM()));
-                match (self.rec.is_running() || self.games_only(), self.games.current()) {
+                match (self.rec.is_running() || self.games_only(), self.games.game_now().or_else(|| self.games.current())) {
                     (false, _) => {
                         ui.label(RichText::new("Start the replay buffer to detect games").color(FAINT()));
                     }
@@ -397,6 +408,13 @@ impl App {
                             ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(20.0)).corner_radius(CornerRadius::same(4)));
                         }
                         theme::pill(ui, &g, BG0(), GREEN());
+                        if self.games.game_now().as_ref() == Some(&g)
+                            && theme::ghost_button(ui, "Not a game").on_hover_text("Stop counting this as a game").clicked()
+                        {
+                            self.cfg.custom_games.retain(|c| c.name != g);
+                            self.cfg.not_games.push(g);
+                            self.sync_game_rules();
+                        }
                     }
                 }
             });
@@ -410,6 +428,19 @@ impl App {
                 );
             }
         });
+        if !self.cfg.not_games.is_empty() {
+            ui.add_space(12.0);
+            theme::card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::card_title(ui, "Not games");
+                settings::hint(ui, "MimiClip ignores these. Click one to count it as a game again.");
+                let before = self.cfg.not_games.len();
+                ui.horizontal_wrapped(|ui| self.cfg.not_games.retain(|name| !theme::ghost_button(ui, &format!("{name}  ×")).clicked()));
+                if self.cfg.not_games.len() != before {
+                    self.sync_game_rules();
+                }
+            });
+        }
         ui.add_space(12.0);
         self.profiles_card(ui);
         ui.add_space(12.0);
@@ -453,7 +484,7 @@ impl App {
             }
             if let Some(i) = remove {
                 self.cfg.custom_games.remove(i);
-                self.games.set_custom(&self.cfg.custom_games);
+                self.sync_game_rules();
             }
             if theme::primary_button(ui, "  Add a game…  ", BLUE(), true).clicked()
                 && let Some(path) = rfd::FileDialog::new().set_title("Pick the game's program file").pick_file()

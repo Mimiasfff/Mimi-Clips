@@ -32,6 +32,12 @@ pub(super) struct FxState {
     pub drawn: Vec<Hide>,
 }
 
+impl FxState {
+    pub fn drop_pick(&mut self) {
+        (self.pick, self.frame_drag, self.lane_drag) = (None, None, None);
+    }
+}
+
 fn area_rect(area: Area, within: Rect) -> Rect {
     Rect::from_min_size(
         within.min + Vec2::new(area.x * within.width(), area.y * within.height()),

@@ -49,7 +49,7 @@ pub struct ClipMeta {
 }
 
 const FORGET_MISSING_AFTER: i64 = 90 * 86400;
-const SAVE_EVERY: Duration = Duration::from_secs(2);
+pub const SAVE_EVERY: Duration = Duration::from_secs(2);
 const MOST_NESTED: usize = 2;
 
 #[derive(Clone, Debug)]
@@ -285,7 +285,7 @@ impl Library {
         }
     }
 
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self) -> bool {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 LibMsg::Probed(path, probe, stamp) => {
@@ -302,6 +302,7 @@ impl Library {
         if self.saved.is_none_or(|t| t.elapsed() >= SAVE_EVERY) {
             self.save_changes();
         }
+        self.unsaved
     }
 
     pub fn save_changes(&mut self) {
@@ -314,7 +315,7 @@ impl Library {
         if let Some(c) = self.clips.iter_mut().find(|c| c.path == path) {
             f(&mut c.meta);
             self.db.insert(key_of(path), c.meta.clone());
-            self.save_db();
+            self.unsaved = true;
         }
     }
 
@@ -324,7 +325,7 @@ impl Library {
             f(&mut c.meta);
             self.db.insert(key_of(&c.path), c.meta.clone());
         }
-        self.save_db();
+        self.unsaved = true;
     }
 
     pub fn add_new(&mut self, path: &Path, meta: ClipMeta) {
@@ -422,6 +423,14 @@ impl Library {
         self.clips.iter().filter(|c| c.is_shot == shots).map(|c| c.size).sum()
     }
 
+    pub fn drop_old_thumbs(&self) {
+        let dir = crate::config::cache_dir().join("thumbs");
+        let known: HashSet<PathBuf> = self.clips.iter().map(Clip::thumb_path).collect();
+        if !known.is_empty() {
+            std::thread::spawn(move || drop_old_thumbs(&dir, &known));
+        }
+    }
+
     fn forget_missing(&mut self) {
         let here: HashSet<String> = self.clips.iter().map(|c| key_of(&c.path)).collect();
         if forget_missing(&mut self.db, jiff::Timestamp::now().as_second(), |k| here.contains(k) || Path::new(k).exists()) {
@@ -437,6 +446,16 @@ impl Library {
             if std::fs::write(&tmp, s).is_ok() {
                 let _ = std::fs::rename(tmp, db_path());
             }
+        }
+    }
+}
+
+fn drop_old_thumbs(dir: &Path, known: &HashSet<PathBuf>) {
+    let day = Duration::from_secs(86_400);
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+        if old && !known.contains(&file.path()) {
+            let _ = std::fs::remove_file(file.path());
         }
     }
 }
@@ -711,5 +730,27 @@ mod reading_tests {
         lib.match_folder(&[]);
         assert_eq!(lib.clips.len(), 5, "a clip saved after the folder was read stays");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn thumbnails_nobody_needs_go_after_a_day() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(200_000);
+        let file = |name: &str, aged: bool| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+        };
+        file("kept.jpg", true);
+        file("gone.jpg", true);
+        file("half.part.jpg", true);
+        file("new.jpg", false);
+        drop_old_thumbs(&dir, &[dir.join("kept.jpg")].into());
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["kept.jpg", "new.jpg"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

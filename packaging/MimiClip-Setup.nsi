@@ -80,12 +80,22 @@ FunctionEnd
         System::Call 'kernel32::CloseHandle(p r1)'
         ${ExitDo}
       ${EndIf}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot update ${FileName}. Save your replay and choose Quit in MimiClip, then retry." /SD IDCANCEL IDRETRY +2
+      ${If} $2 > 0
+        IntOp $2 $2 - 1
+        Sleep 250
+        ${Continue}
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot update ${FileName}. Save your replay and choose Quit in MimiClip, then retry." /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 5
       Abort
     ${Loop}
   ${EndIf}
 !macroend
 !macro CheckApps
+  StrCpy $2 12
+  ${If} ${Silent}
+    StrCpy $2 240
+  ${EndIf}
   !insertmacro CheckClosed "MimiClip.exe"
   !insertmacro CheckClosed "ffmpeg.exe"
   !insertmacro CheckClosed "ffmpeg-nvenc.exe"

@@ -175,7 +175,8 @@ impl Sampler {
 
 #[derive(Default)]
 pub struct Meter {
-    shared: std::sync::Arc<std::sync::Mutex<(Sampler, Usage)>>,
+    sampler: std::sync::Arc<std::sync::Mutex<Sampler>>,
+    usage: std::sync::Arc<std::sync::Mutex<Usage>>,
     last: Option<std::time::Instant>,
 }
 
@@ -184,19 +185,20 @@ impl Meter {
         let due = self.last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
         if due {
             self.last = Some(std::time::Instant::now());
-            let shared = self.shared.clone();
+            let (sampler, usage) = (self.sampler.clone(), self.usage.clone());
             let gpu = gpu.cloned();
             let c = ctx.clone();
             std::thread::spawn(move || {
-                if let Ok(mut g) = shared.try_lock() {
-                    let (sampler, usage) = &mut *g;
-                    *usage = sampler.sample(recorder, gpu.as_ref());
-                    c.request_repaint();
+                let Ok(mut sampler) = sampler.try_lock() else { return };
+                let now = sampler.sample(recorder, gpu.as_ref());
+                if let Ok(mut usage) = usage.lock() {
+                    *usage = now;
                 }
+                c.request_repaint();
             });
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        self.shared.lock().map(|g| g.1.clone()).unwrap_or_default()
+        self.usage.lock().map(|u| u.clone()).unwrap_or_default()
     }
 }
 

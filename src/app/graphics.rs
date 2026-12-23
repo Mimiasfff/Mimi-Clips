@@ -8,7 +8,7 @@ impl App {
         ui.label("Picture size");
         ui.horizontal(|ui| {
             let auto = ui.selectable_label(self.cfg.auto_size, "Auto").on_hover_text(
-                "The biggest picture that keeps your graphics card under the limit below: your screen's size, 1440p or 1080p.",
+                "The biggest picture that keeps your graphics card under the limit below, starting with your screen's size.",
             );
             if auto.clicked() {
                 self.cfg.auto_size = true;
@@ -27,12 +27,25 @@ impl App {
             ui.add(egui::Slider::new(&mut self.cfg.gpu_limit, 3..=50).prefix("under ").suffix(" %"))
                 .on_hover_text("The most recording should take, as Task Manager shows it. Lower means a smaller picture sooner.");
             ui.end_row();
+
+            ui.label("Auto goes down to");
+            ui.horizontal(|ui| {
+                for size in MaxRes::SMALLEST {
+                    ui.selectable_value(&mut self.cfg.smallest_size, size, size.label())
+                        .on_hover_text("Auto only shrinks the picture to stay under your limit, and never below this.");
+                }
+            });
+            ui.end_row();
         }
     }
 
+    fn picked_api(&self) -> Option<Api> {
+        crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec).map(|e| e.api)
+    }
+
     pub(super) fn effort_rows(&mut self, ui: &mut egui::Ui) {
-        let enc = crate::recorder::pick_encoder(&self.encoders, &self.cfg.ffmpeg_encoder, self.cfg.codec);
-        if enc.is_some_and(|e| matches!(e.api, Api::Amf | Api::Nvenc | Api::Qsv)) {
+        let api = self.picked_api();
+        if matches!(api, Some(Api::Amf | Api::Nvenc | Api::Qsv)) {
             ui.label("Encoder effort");
             ui.horizontal(|ui| {
                 for effort in Effort::ALL {
@@ -42,6 +55,18 @@ impl App {
                         Effort::Quality => "The same effort as exports. Can take twice as much of your graphics card.",
                     });
                 }
+            });
+            ui.end_row();
+        }
+        if api == Some(Api::Amf) {
+            ui.label("Encoder speed");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.cfg.full_speed, true, "Full").on_hover_text(
+                    "Finishes every picture sooner, so your graphics card is busy for less of the time. Clips look the same.",
+                );
+                ui.selectable_value(&mut self.cfg.full_speed, false, "Power saving").on_hover_text(
+                    "Lets the AMD driver slow the encoder down. That saves under a watt, but recording can show up as twice the use.",
+                );
             });
             ui.end_row();
         }
@@ -67,8 +92,11 @@ impl App {
         if !cfg.auto_size {
             return;
         }
-        if load.is_some_and(|l| l > f64::from(cfg.gpu_limit) * fit::SLACK) && h.min(w) <= 1080 {
-            settings::hint(ui, "That's over your limit. 30 fps, 720p or HEVC under More video options take less.");
+        let over = load.is_some_and(|l| l > f64::from(cfg.gpu_limit) * fit::SLACK);
+        if over && !cfg.full_speed && self.picked_api() == Some(Api::Amf) {
+            settings::hint(ui, "The encoder is on power saving, so your graphics card looks busier than it has to be.");
+        } else if over && cfg.smallest_size.short_side().is_none_or(|s| h.min(w) <= s) {
+            settings::hint(ui, "That's over your limit. 30 fps, a smaller picture or HEVC under More video options take less.");
         } else if self.screen_size() != (w, h) {
             settings::hint(ui, "Smaller than your screen, to stay under your limit. Pick Same as screen to keep every pixel.");
         }
@@ -85,7 +113,7 @@ impl App {
         let (screen, cfg) = (self.screen_size(), &self.cfg);
         match self.rec.size() {
             Some(size) if cfg.auto_size => size,
-            None if cfg.auto_size => fit::scaled(screen, fit::usual_size(screen, cfg.fps, cfg.gpu_limit)),
+            None if cfg.auto_size => fit::scaled(screen, fit::usual_size(cfg, screen)),
             _ => fit::scaled(screen, cfg.max_res),
         }
     }

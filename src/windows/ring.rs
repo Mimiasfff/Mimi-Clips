@@ -41,8 +41,10 @@ fn append_box(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<[u8; 4]> 
     let start = data.len();
     data.reserve_exact(size);
     data.extend_from_slice(&head);
-    data.resize(start + size, 0);
-    input.read_exact(&mut data[start + 8..])?;
+    input.take(size as u64 - 8).read_to_end(data)?;
+    if data.len() != start + size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(head[4..].try_into().unwrap())
 }
 
@@ -158,7 +160,7 @@ impl Ring {
         }
     }
     pub fn newest_start(&self) -> Option<f64> {
-        self.fragments.back().map(|f| f.start as f64 / 90_000.0)
+        self.fragments.back().map(|f| f.start as f64 / SECOND as f64)
     }
     pub fn newest(&self) -> Option<Arc<Fragment>> {
         self.fragments.back().cloned()
@@ -204,7 +206,7 @@ impl Fragment {
 
 impl Snapshot {
     pub fn start(&self) -> Option<f64> {
-        self.fragments.first().map(|f| f.start as f64 / 90_000.0)
+        self.fragments.first().map(|f| f.start as f64 / SECOND as f64)
     }
     pub fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(&self.header)?;

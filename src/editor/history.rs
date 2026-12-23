@@ -84,6 +84,7 @@ impl Editor {
         if self.overlay_sel.is_some_and(|i| i >= self.settings.look.overlays.len()) {
             self.select_picture(None);
         }
+        self.fx_state.lane_drag = None;
         self.fx_state.pick = self.valid_pick();
         if let (Some(layer), Some(cam)) = (edit.cam, &mut self.cam)
             && cam.layer != layer

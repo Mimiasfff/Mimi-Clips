@@ -41,15 +41,32 @@ pub enum Deco {
     Bows,
     Notes,
     Leaves,
+    Snow,
+    Embers,
+    Rain,
+    Bolts,
+    Planets,
+    Pixels,
+    Combs,
+    Ghosts,
     Stripes,
     Grid,
+    Waves,
+    Peaks,
 }
 
 impl Deco {
     fn animated(self) -> bool {
-        matches!(self, Deco::Petals | Deco::Sparkles | Deco::Stars | Deco::Bubbles | Deco::Leaves | Deco::Hearts)
+        use Deco::*;
+        matches!(self, Petals | Sparkles | Stars | Bubbles | Leaves | Hearts | Snow | Embers | Rain | Bolts | Ghosts | Waves)
+    }
+
+    pub fn is_scene(self) -> bool {
+        matches!(self, Deco::Stripes | Deco::Grid | Deco::Waves | Deco::Peaks)
     }
 }
+
+pub const GROUPS: [&str; 5] = ["Classic", "Nature", "Gaming", "Cute", "Pride"];
 
 pub struct Theme {
     pub id: &'static str,
@@ -57,268 +74,509 @@ pub struct Theme {
     pub blurb: &'static str,
     pub group: &'static str,
     pub pal: Palette,
-    pub flag: &'static [Color32],
+    pub ribbon: &'static [Color32],
     pub deco: &'static [Deco],
     pub ears: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-const fn dark(base: [u32; 4], line: u32, text: u32, dim: u32, faint: u32, accent: u32, accent2: u32, hi: u32, music: u32) -> Palette {
+const fn mix(a: u32, b: u32, t: f32) -> Color32 {
+    const fn part(a: u32, b: u32, t: f32, shift: u32) -> u32 {
+        let (a, b) = ((a >> shift & 0xFF) as f32, (b >> shift & 0xFF) as f32);
+        ((a + (b - a) * t + 0.5) as u32) << shift
+    }
+    hex(part(a, b, t, 16) | part(a, b, t, 8) | part(a, b, t, 0))
+}
+
+const fn look(bg: u32, ink: u32, accent: u32, accent2: u32, music: u32) -> Palette {
     Palette {
-        bg0: hex(base[0]),
-        bg1: hex(base[1]),
-        bg2: hex(base[2]),
-        bg3: hex(base[3]),
-        line: hex(line),
-        hover: hex(line),
-        active: hex(line),
-        text: hex(text),
-        dim: hex(dim),
-        faint: hex(faint),
+        bg0: hex(bg),
+        bg1: mix(bg, ink, 0.035),
+        bg2: mix(bg, ink, 0.07),
+        bg3: mix(bg, ink, 0.12),
+        line: mix(bg, ink, 0.16),
+        hover: mix(bg, ink, 0.18),
+        active: mix(bg, ink, 0.23),
+        text: hex(ink),
+        dim: mix(bg, ink, 0.66),
+        faint: mix(bg, ink, 0.48),
         accent: hex(accent),
         accent2: hex(accent2),
-        hi: hex(hi),
-        red: hex(0xFF6B8B),
+        hi: mix(ink, 0xFFFFFF, 0.8),
+        red: hex(0xFF6B7D),
         green: hex(0x7DE3B5),
         music: hex(music),
     }
 }
 
-const NEUTRAL: [u32; 4] = [0x0B0B10, 0x111117, 0x18181F, 0x212129];
-
 pub static THEMES: &[Theme] = &[
     Theme {
         id: "trans",
-        name: "Trans Midnight",
-        blurb: "The original: deep midnight with trans flag accents",
-        group: "Signature",
-        pal: Palette {
-            hover: hex(0x2B2B3E),
-            active: hex(0x33334A),
-            ..dark([0x0A0A10, 0x101018, 0x171722, 0x20202E], 0x2A2A3B, 0xEEEEF4, 0x8E8EA6, 0x5A5A70, 0x5BCEFA, 0xF5A9B8, 0xFFFFFF, 0xC9B6FF)
-        },
-        flag: &[hex(0x5BCEFA), hex(0xF5A9B8), hex(0xFFFFFF), hex(0xF5A9B8), hex(0x5BCEFA)],
+        name: "MimiClip Original",
+        blurb: "Midnight with soft blue, pink and white",
+        group: "Classic",
+        pal: look(0x0B0B12, 0xEEEEF4, 0x5BCEFA, 0xF5A9B8, 0xC9B6FF),
+        ribbon: &[hex(0x5BCEFA), hex(0xF5A9B8), hex(0xFFFFFF), hex(0xF5A9B8), hex(0x5BCEFA)],
         deco: &[Deco::Sparkles],
-        ears: false,
-    },
-    Theme {
-        id: "catgirl",
-        name: "Catgirl Café",
-        blurb: "Strawberry latte pinks, lilac and paw prints everywhere. Nya~",
-        group: "Anime",
-        pal: dark([0x140F16, 0x1B1420, 0x241A2B, 0x2E2238], 0x3A2C46, 0xF6EEF8, 0xB09ABA, 0x6E5A7A, 0xFFB3D9, 0xC9A7FF, 0xFFF4FA, 0xFFD59E),
-        flag: &[hex(0xFFB3D9), hex(0xC9A7FF), hex(0xFFF4FA), hex(0xC9A7FF), hex(0xFFB3D9)],
-        deco: &[Deco::Paws, Deco::Fish],
-        ears: true,
-    },
-    Theme {
-        id: "femboy",
-        name: "Femboy Pastel",
-        blurb: "Femboy flag pinks and baby blue, hearts and thigh-high stripes",
-        group: "Anime",
-        pal: dark([0x0F0C15, 0x15111D, 0x1D1727, 0x262033], 0x342B44, 0xF8F0FA, 0xAE9CC0, 0x6B5E80, 0xF4A6D7, 0x8FD8F8, 0xFFFFFF, 0xD7B5FF),
-        flag: &[hex(0xD260A5), hex(0xE4AFCD), hex(0xFEFEFE), hex(0x57CEF8), hex(0xFEFEFE), hex(0xE4AFCD), hex(0xD260A5)],
-        deco: &[Deco::Hearts, Deco::Stripes, Deco::Bows],
-        ears: false,
-    },
-    Theme {
-        id: "neko-night",
-        name: "Neko Night",
-        blurb: "Neon pink cat ears under an indigo sky",
-        group: "Anime",
-        pal: dark([0x0A0918, 0x100E22, 0x17142E, 0x201C3B], 0x2C2750, 0xEDEBFF, 0x9C97C8, 0x5F5A8A, 0xFF7EB6, 0x9D8CFF, 0xFFFFFF, 0x7FE7FF),
-        flag: &[hex(0xFF7EB6), hex(0x9D8CFF), hex(0x7FE7FF), hex(0x9D8CFF), hex(0xFF7EB6)],
-        deco: &[Deco::Paws, Deco::Moons, Deco::Stars],
-        ears: true,
-    },
-    Theme {
-        id: "sakura",
-        name: "Sakura Dream",
-        blurb: "Cherry blossoms drifting through a spring night",
-        group: "Anime",
-        pal: dark([0x140D12, 0x1B1218, 0x241820, 0x2E1F2A], 0x3B2836, 0xFBEFF4, 0xB79AAA, 0x775A6B, 0xFFB7C5, 0xA8E6CF, 0xFFF5F8, 0xFFD3E0),
-        flag: &[hex(0xFFB7C5), hex(0xFFD3E0), hex(0xFFF5F8), hex(0xFFD3E0), hex(0xFFB7C5)],
-        deco: &[Deco::Petals],
-        ears: false,
-    },
-    Theme {
-        id: "bubblegum",
-        name: "Bubblegum Kawaii",
-        blurb: "Bubblegum pink and mint soda with floating hearts",
-        group: "Anime",
-        pal: dark([0x130C14, 0x1A111C, 0x231726, 0x2D1E31], 0x3A2840, 0xFFF0FB, 0xBF9CBA, 0x7A5C78, 0xFF8FCF, 0x8FF0E0, 0xFFFFFF, 0xFFE08A),
-        flag: &[hex(0xFF8FCF), hex(0xFFC2E6), hex(0xFFFFFF), hex(0xBDF7EE), hex(0x8FF0E0)],
-        deco: &[Deco::Hearts, Deco::Bubbles],
-        ears: false,
-    },
-    Theme {
-        id: "magical-girl",
-        name: "Magical Girl",
-        blurb: "Transformation sequence: gold stars, crescent moons, violet sparkles",
-        group: "Anime",
-        pal: dark([0x110A1C, 0x170F25, 0x1F1530, 0x291C3D], 0x37264F, 0xF7F0FF, 0xAE9CC8, 0x6C5A88, 0xFFD36E, 0xE58BFF, 0xFFFDF2, 0x8FD3FF),
-        flag: &[hex(0xFFD36E), hex(0xE58BFF), hex(0xFFFDF2), hex(0xE58BFF), hex(0xFFD36E)],
-        deco: &[Deco::Stars, Deco::Moons, Deco::Sparkles],
-        ears: false,
-    },
-    Theme {
-        id: "kitsune",
-        name: "Kitsune Autumn",
-        blurb: "Foxgirl orange and cream with falling maple leaves",
-        group: "Anime",
-        pal: dark([0x140E0A, 0x1B130E, 0x241A13, 0x2E2219], 0x3D2E22, 0xFFF4EA, 0xBFA48E, 0x7D6553, 0xFFA45B, 0xFFE1B5, 0xFFFAF3, 0xFF7B7B),
-        flag: &[hex(0xFF7A2F), hex(0xFFA45B), hex(0xFFE1B5), hex(0xFFFAF3), hex(0xFFE1B5)],
-        deco: &[Deco::Leaves, Deco::Paws],
-        ears: true,
-    },
-    Theme {
-        id: "strawberry-milk",
-        name: "Strawberry Milk",
-        blurb: "Soft strawberry pink and milk white, polka dots and bows",
-        group: "Anime",
-        pal: dark([0x170D11, 0x1F1217, 0x29181F, 0x341F28], 0x452A36, 0xFFF2F6, 0xC4A0AE, 0x80606E, 0xFF9AB5, 0xFFE3EC, 0xFFFFFF, 0xB8E0FF),
-        flag: &[hex(0xFF6F96), hex(0xFF9AB5), hex(0xFFE3EC), hex(0xFFFFFF), hex(0xFFE3EC)],
-        deco: &[Deco::Dots, Deco::Bows, Deco::Hearts],
-        ears: false,
-    },
-    Theme {
-        id: "idol",
-        name: "Idol Stage",
-        blurb: "Concert lights: hot pink, aqua and music notes",
-        group: "Anime",
-        pal: dark([0x0C0A14, 0x120F1D, 0x191527, 0x221C33], 0x2F2745, 0xF5F2FF, 0xA49EC4, 0x645E86, 0xFF5FA2, 0x5FF2E6, 0xFFFFFF, 0xFFE66D),
-        flag: &[hex(0xFF5FA2), hex(0xC77DFF), hex(0x5FF2E6), hex(0xC77DFF), hex(0xFF5FA2)],
-        deco: &[Deco::Notes, Deco::Stars],
-        ears: false,
-    },
-    Theme {
-        id: "cyber-kitty",
-        name: "Cyber Kitty",
-        blurb: "Terminal-green cat hacker with hot magenta",
-        group: "Anime",
-        pal: dark([0x05080A, 0x0A0F12, 0x10171B, 0x172126], 0x1F2E35, 0xE6FFF2, 0x86A89A, 0x4F6B60, 0x39FF88, 0xFF3DCF, 0xF2FFF8, 0x40C8FF),
-        flag: &[hex(0x39FF88), hex(0x0A0F12), hex(0xFF3DCF), hex(0x0A0F12), hex(0x39FF88)],
-        deco: &[Deco::Paws, Deco::Dots],
-        ears: true,
-    },
-    Theme {
-        id: "vaporwave",
-        name: "Vaporwave",
-        blurb: "A E S T H E T I C sunset grid",
-        group: "Anime",
-        pal: dark([0x0D0718, 0x140B22, 0x1C102E, 0x25163B], 0x33204F, 0xFDF3FF, 0xB39CCB, 0x6F5A8A, 0xFF71CE, 0x01CDFE, 0xFFFB96, 0x05FFA1),
-        flag: &[hex(0xFF71CE), hex(0xB967FF), hex(0x01CDFE), hex(0x05FFA1), hex(0xFFFB96)],
-        deco: &[Deco::Grid, Deco::Stars],
-        ears: false,
-    },
-    Theme {
-        id: "lavender",
-        name: "Lavender Haze",
-        blurb: "Dreamy lilac and blush with soft sparkles",
-        group: "Anime",
-        pal: dark([0x100E16, 0x16131F, 0x1E1A29, 0x272234], 0x332D44, 0xF4F0FF, 0xA8A0C2, 0x696183, 0xC3B1E1, 0xF7CAD0, 0xFFFFFF, 0xA0E7E5),
-        flag: &[hex(0xC3B1E1), hex(0xF7CAD0), hex(0xFFFFFF), hex(0xF7CAD0), hex(0xC3B1E1)],
-        deco: &[Deco::Sparkles, Deco::Bubbles],
-        ears: false,
-    },
-    Theme {
-        id: "mint-choco",
-        name: "Mint Choco",
-        blurb: "Mint chocolate chip ice cream, scoop included",
-        group: "Anime",
-        pal: dark([0x14100C, 0x1B1611, 0x241D17, 0x2E261F], 0x3C3128, 0xF4FFF9, 0xB3A596, 0x75685B, 0x98F5D2, 0xD7A57E, 0xFFFFFF, 0xFFC1D9),
-        flag: &[hex(0x98F5D2), hex(0xC9FBE8), hex(0x6B4A33), hex(0xC9FBE8), hex(0x98F5D2)],
-        deco: &[Deco::Dots],
-        ears: false,
-    },
-    Theme {
-        id: "lesbian",
-        name: "Lesbian Sunset",
-        blurb: "Sunset orange to rose",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2C2A33, 0xF7F2F2, 0xA89C9C, 0x6A5F60, 0xFF9A56, 0xD362A4, 0xFFFFFF, 0xC9B6FF),
-        flag: &[hex(0xD52D00), hex(0xFF9A56), hex(0xFFFFFF), hex(0xD362A4), hex(0xA30262)],
-        deco: &[Deco::Hearts],
-        ears: false,
-    },
-    Theme {
-        id: "bi",
-        name: "Bi Lights",
-        blurb: "Magenta, lavender and royal blue",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2A2A36, 0xF4F2FA, 0xA09CB4, 0x625E78, 0xE85BA8, 0x7D9BFF, 0xFFFFFF, 0xB98DE0),
-        flag: &[hex(0xD60270), hex(0xD60270), hex(0x9B4F96), hex(0x0038A8), hex(0x0038A8)],
-        deco: &[Deco::Hearts],
-        ears: false,
-    },
-    Theme {
-        id: "pan",
-        name: "Pan Pop",
-        blurb: "Pink, yellow and cyan",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2A2A33, 0xF6F6F6, 0xA3A3B0, 0x646472, 0xFF5FAE, 0x4FC3FF, 0xFFE45C, 0xFFE45C),
-        flag: &[hex(0xFF218C), hex(0xFFD800), hex(0x21B1FF)],
-        deco: &[Deco::Sparkles],
-        ears: false,
-    },
-    Theme {
-        id: "nonbinary",
-        name: "Enby Glow",
-        blurb: "Yellow, white, purple and black",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2B2933, 0xF6F4FA, 0xA6A0B6, 0x666078, 0xFCF434, 0xB98AE6, 0xFFFFFF, 0x9EE6A0),
-        flag: &[hex(0xFCF434), hex(0xFFFFFF), hex(0x9C59D1), hex(0x2C2C2C)],
-        deco: &[Deco::Stars],
-        ears: false,
-    },
-    Theme {
-        id: "ace",
-        name: "Ace Spade",
-        blurb: "Grey, white and purple",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2A2A30, 0xF4F4F6, 0xA3A3AA, 0x63636C, 0xB57EDC, 0xD8D8D8, 0xFFFFFF, 0x9AD0FF),
-        flag: &[hex(0x000000), hex(0xA3A3A3), hex(0xFFFFFF), hex(0x800080)],
-        deco: &[Deco::Sparkles],
-        ears: false,
-    },
-    Theme {
-        id: "genderfluid",
-        name: "Genderfluid Flow",
-        blurb: "Pink, white, violet, black and blue",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2B2A34, 0xF6F3FA, 0xA6A0B8, 0x665F7A, 0xFF76A4, 0x6E7BFF, 0xFFFFFF, 0xD36BEB),
-        flag: &[hex(0xFF76A4), hex(0xFFFFFF), hex(0xC011D7), hex(0x000000), hex(0x2F3CBE)],
-        deco: &[Deco::Bubbles],
-        ears: false,
-    },
-    Theme {
-        id: "rainbow",
-        name: "Pride Rainbow",
-        blurb: "All six stripes",
-        group: "Pride",
-        pal: dark(NEUTRAL, 0x2A2A33, 0xF6F6F8, 0xA3A3B0, 0x646472, 0xFF8C3A, 0x5EA8FF, 0xFFFFFF, 0xB07BE0),
-        flag: &[hex(0xE40303), hex(0xFF8C00), hex(0xFFED00), hex(0x008026), hex(0x24408E), hex(0x732982)],
-        deco: &[Deco::Hearts],
         ears: false,
     },
     Theme {
         id: "midnight",
-        name: "Midnight",
-        blurb: "Calm blues, no decorations",
-        group: "Minimal",
-        pal: dark([0x0B0D14, 0x10131C, 0x161A26, 0x1E2332], 0x283044, 0xE9EDF7, 0x8C95AD, 0x58607A, 0x7AA2F7, 0xBB9AF7, 0xFFFFFF, 0x9ECE6A),
-        flag: &[hex(0x7AA2F7), hex(0xBB9AF7)],
+        name: "Midnight Blue",
+        blurb: "Calm deep blue without decorations",
+        group: "Classic",
+        pal: look(0x0C1020, 0xE6EBFA, 0x7AA2F7, 0xBB9AF7, 0x9ECE6A),
+        ribbon: &[hex(0x3D59A1), hex(0x7AA2F7), hex(0xBB9AF7), hex(0x7AA2F7), hex(0x3D59A1)],
+        deco: &[],
+        ears: false,
+    },
+    Theme {
+        id: "graphite",
+        name: "Graphite",
+        blurb: "Neutral grey with one clean blue",
+        group: "Classic",
+        pal: look(0x141517, 0xECEDEF, 0x6CB2FF, 0xFFB870, 0xB79CFF),
+        ribbon: &[hex(0x3A3D42), hex(0x6A6F78), hex(0x6CB2FF), hex(0x6A6F78), hex(0x3A3D42)],
         deco: &[],
         ears: false,
     },
     Theme {
         id: "oled",
-        name: "OLED Black",
-        blurb: "True black for OLED screens, nothing extra",
-        group: "Minimal",
-        pal: dark([0x000000, 0x070707, 0x0F0F10, 0x18181A], 0x232326, 0xF2F2F2, 0x8F8F95, 0x56565C, 0xF2F2F2, 0xF5A9B8, 0xFFFFFF, 0x9AD0FF),
-        flag: &[hex(0xF2F2F2)],
+        name: "Pure Black",
+        blurb: "True black for OLED screens",
+        group: "Classic",
+        pal: look(0x000000, 0xF0F0F2, 0x9CC2FF, 0xFFA6BC, 0x8FE3C0),
+        ribbon: &[hex(0x9CC2FF), hex(0xF0F0F2), hex(0xFFA6BC)],
         deco: &[],
+        ears: false,
+    },
+    Theme {
+        id: "arctic",
+        name: "Arctic",
+        blurb: "Cool slate and frosty blue",
+        group: "Classic",
+        pal: look(0x171D28, 0xE8EEF6, 0x88D0E8, 0xF0B48A, 0xB9A4E8),
+        ribbon: &[hex(0x5E81AC), hex(0x88D0E8), hex(0xE8EEF6), hex(0x88D0E8), hex(0x5E81AC)],
+        deco: &[Deco::Snow],
+        ears: false,
+    },
+    Theme {
+        id: "coffee",
+        name: "Coffee",
+        blurb: "Dark roast, caramel and cream",
+        group: "Classic",
+        pal: look(0x18110D, 0xF6EDE4, 0xE8B27A, 0x9CCFB0, 0x9DB8F0),
+        ribbon: &[hex(0x5A3A26), hex(0xA9713F), hex(0xE8B27A), hex(0xF6E3C8), hex(0xA9713F)],
+        deco: &[],
+        ears: false,
+    },
+    Theme {
+        id: "rose-gold",
+        name: "Rose Gold",
+        blurb: "Dusky rose with a golden edge",
+        group: "Classic",
+        pal: look(0x1A1215, 0xF8EEF0, 0xF5AFA6, 0xEFDB77, 0xA9C8F5),
+        ribbon: &[hex(0xB76E79), hex(0xF5AFA6), hex(0xF9DDD2), hex(0xE9CF8C), hex(0xB76E79)],
+        deco: &[Deco::Sparkles],
+        ears: false,
+    },
+    Theme {
+        id: "ocean",
+        name: "Ocean",
+        blurb: "Deep water, gentle waves and bubbles",
+        group: "Nature",
+        pal: look(0x061722, 0xE4F4FA, 0x45D5E6, 0xFFB58A, 0x93A9FF),
+        ribbon: &[hex(0x0B5D7A), hex(0x1C9DB8), hex(0x45D5E6), hex(0xA8F0F2), hex(0xFFB58A)],
+        deco: &[Deco::Waves, Deco::Bubbles],
+        ears: false,
+    },
+    Theme {
+        id: "forest",
+        name: "Forest",
+        blurb: "Mossy green hills and drifting leaves",
+        group: "Nature",
+        pal: look(0x0C1610, 0xEAF5EC, 0x7EDC8E, 0xE9CF7A, 0x8CC9F0),
+        ribbon: &[hex(0x2F5D3A), hex(0x4E9A5B), hex(0x7EDC8E), hex(0xC9E8A2), hex(0xE9CF7A)],
+        deco: &[Deco::Peaks, Deco::Leaves],
+        ears: false,
+    },
+    Theme {
+        id: "sunset",
+        name: "Sunset",
+        blurb: "Orange and rose over purple hills",
+        group: "Nature",
+        pal: look(0x1B1022, 0xFBEFF2, 0xFF9E6B, 0xFF7FB0, 0xB9A2FF),
+        ribbon: &[hex(0x5B2A6E), hex(0xB0457B), hex(0xFF7FB0), hex(0xFF9E6B), hex(0xFFD27A)],
+        deco: &[Deco::Peaks],
+        ears: false,
+    },
+    Theme {
+        id: "aurora",
+        name: "Northern Lights",
+        blurb: "Green and violet light on a starry night",
+        group: "Nature",
+        pal: look(0x07131C, 0xE8F6F4, 0x6FF0B5, 0xB394FF, 0x6FCBFF),
+        ribbon: &[hex(0x2A6F7A), hex(0xB394FF), hex(0x6FCBFF), hex(0x6FF0B5), hex(0xE8F6F4)],
+        deco: &[Deco::Peaks, Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "rain",
+        name: "Rainy Day",
+        blurb: "Slate blue with soft falling rain",
+        group: "Nature",
+        pal: look(0x111820, 0xE7EDF5, 0x86B6F0, 0xF2D28A, 0xA8E6A0),
+        ribbon: &[hex(0x34506E), hex(0x5D86B5), hex(0x86B6F0), hex(0xBFD7F2), hex(0xF2D28A)],
+        deco: &[Deco::Rain],
+        ears: false,
+    },
+    Theme {
+        id: "snow",
+        name: "First Snow",
+        blurb: "Icy blue with slow snowflakes",
+        group: "Nature",
+        pal: look(0x0F1826, 0xF0F6FC, 0xB0DCFF, 0xFFA9B5, 0xA392FF),
+        ribbon: &[hex(0x7FB2E0), hex(0xB0DCFF), hex(0xFFFFFF), hex(0xB0DCFF), hex(0xFFA9B5)],
+        deco: &[Deco::Snow],
+        ears: false,
+    },
+    Theme {
+        id: "sakura",
+        name: "Cherry Blossom",
+        blurb: "Petals drifting through a spring night",
+        group: "Nature",
+        pal: look(0x190F15, 0xFBEFF4, 0xFFB7C5, 0xA8E6CF, 0xC3B5FF),
+        ribbon: &[hex(0xE07A95), hex(0xFFB7C5), hex(0xFFE3EA), hex(0xFFB7C5), hex(0xA8E6CF)],
+        deco: &[Deco::Petals],
+        ears: false,
+    },
+    Theme {
+        id: "desert",
+        name: "Golden Hour",
+        blurb: "Warm sand dunes and a low sun",
+        group: "Nature",
+        pal: look(0x1B140B, 0xFAF2E4, 0xF7C768, 0xF07F78, 0x8FD0C8),
+        ribbon: &[hex(0xA8503F), hex(0xF07F78), hex(0xD9954A), hex(0xF7C768), hex(0xFFE3A3)],
+        deco: &[Deco::Peaks],
+        ears: false,
+    },
+    Theme {
+        id: "storm",
+        name: "Thunderstorm",
+        blurb: "Violet clouds and bright lightning",
+        group: "Nature",
+        pal: look(0x121020, 0xEFEDF8, 0xFFE36B, 0x9F92FF, 0x6FE0F0),
+        ribbon: &[hex(0x3A3563), hex(0x6A5FB8), hex(0x9F92FF), hex(0xFFE36B), hex(0x6FE0F0)],
+        deco: &[Deco::Bolts, Deco::Rain],
+        ears: false,
+    },
+    Theme {
+        id: "crimson",
+        name: "Crimson",
+        blurb: "Bold red on black, nothing extra",
+        group: "Gaming",
+        pal: look(0x130A0C, 0xF8ECEE, 0xFF6673, 0xF5C86B, 0x8FB8FF),
+        ribbon: &[hex(0x5E0F1A), hex(0xA81C2E), hex(0xFF6673), hex(0xA81C2E), hex(0x5E0F1A)],
+        deco: &[],
+        ears: false,
+    },
+    Theme {
+        id: "stealth",
+        name: "Stealth",
+        blurb: "Matte black with one orange light",
+        group: "Gaming",
+        pal: look(0x101112, 0xECECEC, 0xFF9D42, 0x9FB4C8, 0x9BE38F),
+        ribbon: &[hex(0x2A2C2F), hex(0x55595F), hex(0xFF9D42), hex(0x55595F), hex(0x2A2C2F)],
+        deco: &[],
+        ears: false,
+    },
+    Theme {
+        id: "electric",
+        name: "Electric Blue",
+        blurb: "Bright blue and yellow lightning",
+        group: "Gaming",
+        pal: look(0x080D1F, 0xE9EEFF, 0x5AA2FF, 0xFFE14D, 0xFF86B4),
+        ribbon: &[hex(0x1D3FBF), hex(0x5AA2FF), hex(0xE9EEFF), hex(0xFFE14D), hex(0x5AA2FF)],
+        deco: &[Deco::Bolts],
+        ears: false,
+    },
+    Theme {
+        id: "toxic",
+        name: "Toxic",
+        blurb: "Acid green slime on near black",
+        group: "Gaming",
+        pal: look(0x0A100A, 0xEEF8E8, 0xB6F23C, 0x6FE3FF, 0xFF8AD0),
+        ribbon: &[hex(0x3C5A0E), hex(0x7DB51C), hex(0xB6F23C), hex(0xE4FF9A), hex(0x6FE3FF)],
+        deco: &[Deco::Bubbles],
+        ears: false,
+    },
+    Theme {
+        id: "volcano",
+        name: "Volcano",
+        blurb: "Hot lava with floating embers",
+        group: "Gaming",
+        pal: look(0x170C08, 0xFBEEE6, 0xFF8347, 0xFFD25E, 0x8FC7FF),
+        ribbon: &[hex(0x6B1D0C), hex(0xC8401A), hex(0xFF8347), hex(0xFFD25E), hex(0xFFF0C2)],
+        deco: &[Deco::Peaks, Deco::Embers],
+        ears: false,
+    },
+    Theme {
+        id: "gold",
+        name: "Champion",
+        blurb: "Black and gold, like a trophy",
+        group: "Gaming",
+        pal: look(0x130F07, 0xF9F3E3, 0xFFCB45, 0xDB9558, 0x8CC6F5),
+        ribbon: &[hex(0x7A5A14), hex(0xC9971F), hex(0xFFCB45), hex(0xFFE9A8), hex(0xDB9558)],
+        deco: &[Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "galaxy",
+        name: "Galaxy",
+        blurb: "Planets and stars in purple space",
+        group: "Gaming",
+        pal: look(0x0F0A20, 0xF0EBFF, 0xB08CFF, 0xFF8FC8, 0x6FDCFF),
+        ribbon: &[hex(0x2E1F66), hex(0x6A45C9), hex(0xB08CFF), hex(0xFF8FC8), hex(0x6FDCFF)],
+        deco: &[Deco::Planets, Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "arcade",
+        name: "Arcade",
+        blurb: "Pixel invaders in bright cabinet colours",
+        group: "Gaming",
+        pal: look(0x0C0A18, 0xF0EFFA, 0xFF6F9F, 0xFFE14D, 0x4FD8FF),
+        ribbon: &[hex(0xFF6F9F), hex(0xFFE14D), hex(0x5BE37D), hex(0x4FD8FF), hex(0xB07BFF)],
+        deco: &[Deco::Pixels],
+        ears: false,
+    },
+    Theme {
+        id: "neon-city",
+        name: "Neon City",
+        blurb: "Yellow signs, cyan lights and rain",
+        group: "Gaming",
+        pal: look(0x0B0D14, 0xF2F4EE, 0xF2EE3A, 0x35E0F0, 0xFF7396),
+        ribbon: &[hex(0xF2EE3A), hex(0x35E0F0), hex(0x14181F), hex(0xFF7396), hex(0xF2EE3A)],
+        deco: &[Deco::Rain],
+        ears: false,
+    },
+    Theme {
+        id: "cyber-kitty",
+        name: "Hacker Cat",
+        blurb: "Terminal green and hot magenta",
+        group: "Gaming",
+        pal: look(0x050C08, 0xE6FFF2, 0x39FF88, 0xFF66DA, 0x40C8FF),
+        ribbon: &[hex(0x39FF88), hex(0x0E3B22), hex(0xFF66DA), hex(0x0E3B22), hex(0x39FF88)],
+        deco: &[Deco::Paws, Deco::Pixels],
+        ears: true,
+    },
+    Theme {
+        id: "vaporwave",
+        name: "Retro Sunset",
+        blurb: "Eighties pink and blue on a neon grid",
+        group: "Gaming",
+        pal: look(0x120A20, 0xFDF3FF, 0xFF71CE, 0x2BD4FF, 0x05FFA1),
+        ribbon: &[hex(0xFF71CE), hex(0xB967FF), hex(0x01CDFE), hex(0x05FFA1), hex(0xFFFB96)],
+        deco: &[Deco::Grid, Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "catgirl",
+        name: "Catgirl",
+        blurb: "Strawberry pink, lilac and paw prints",
+        group: "Cute",
+        pal: look(0x170F1A, 0xF6EEF8, 0xFFB3D9, 0xC9A7FF, 0xFFD59E),
+        ribbon: &[hex(0xFFB3D9), hex(0xC9A7FF), hex(0xFFF4FA), hex(0xC9A7FF), hex(0xFFB3D9)],
+        deco: &[Deco::Paws, Deco::Fish],
+        ears: true,
+    },
+    Theme {
+        id: "femboy",
+        name: "Femboy",
+        blurb: "Pink and baby blue, hearts and stripes",
+        group: "Cute",
+        pal: look(0x120D19, 0xF8F0FA, 0xF4A6D7, 0x8FD8F8, 0xFFDF9E),
+        ribbon: &[hex(0xD260A5), hex(0xE4AFCD), hex(0xFEFEFE), hex(0x57CEF8), hex(0xFEFEFE), hex(0xE4AFCD), hex(0xD260A5)],
+        deco: &[Deco::Hearts, Deco::Stripes, Deco::Bows],
+        ears: false,
+    },
+    Theme {
+        id: "neko-night",
+        name: "Neon Cat",
+        blurb: "Neon pink ears under an indigo moon",
+        group: "Cute",
+        pal: look(0x0C0A1E, 0xEDEBFF, 0xFF5FA8, 0x8F7BFF, 0x7FE7FF),
+        ribbon: &[hex(0xFF7EB6), hex(0x9D8CFF), hex(0x7FE7FF), hex(0x9D8CFF), hex(0xFF7EB6)],
+        deco: &[Deco::Paws, Deco::Moons, Deco::Stars],
+        ears: true,
+    },
+    Theme {
+        id: "bubblegum",
+        name: "Bubblegum",
+        blurb: "Bubblegum pink and fresh mint",
+        group: "Cute",
+        pal: look(0x190E1A, 0xFFF0FB, 0xFF8FCF, 0x8FF0E0, 0xFFE08A),
+        ribbon: &[hex(0xFF8FCF), hex(0xFFC2E6), hex(0xFFFFFF), hex(0xBDF7EE), hex(0x8FF0E0)],
+        deco: &[Deco::Hearts, Deco::Bubbles],
+        ears: false,
+    },
+    Theme {
+        id: "strawberry-milk",
+        name: "Strawberry Milk",
+        blurb: "Soft strawberry with dots and bows",
+        group: "Cute",
+        pal: look(0x1C1015, 0xFFF2F6, 0xFF9AB5, 0xB8E0FF, 0xFFDFA0),
+        ribbon: &[hex(0xFF6F96), hex(0xFF9AB5), hex(0xFFE3EC), hex(0xFFFFFF), hex(0xFFE3EC)],
+        deco: &[Deco::Dots, Deco::Bows, Deco::Hearts],
+        ears: false,
+    },
+    Theme {
+        id: "peach",
+        name: "Peach Soda",
+        blurb: "Fizzy peach, coral and cream",
+        group: "Cute",
+        pal: look(0x1C110E, 0xFFF2EB, 0xFFB08F, 0xFF6F8F, 0xA6DDF0),
+        ribbon: &[hex(0xFF8296), hex(0xFFB08F), hex(0xFFD9B8), hex(0xFFF2DC), hex(0xFFB08F)],
+        deco: &[Deco::Bubbles, Deco::Dots],
+        ears: false,
+    },
+    Theme {
+        id: "lavender",
+        name: "Lavender",
+        blurb: "Quiet lilac with a hint of blush",
+        group: "Cute",
+        pal: look(0x130F1C, 0xF4F0FF, 0xC3AEF0, 0xF7BFCB, 0xA0E7E5),
+        ribbon: &[hex(0x9A7FD1), hex(0xC3AEF0), hex(0xF4F0FF), hex(0xF7BFCB), hex(0xC3AEF0)],
+        deco: &[Deco::Sparkles],
+        ears: false,
+    },
+    Theme {
+        id: "mint-choco",
+        name: "Mint Chocolate",
+        blurb: "Mint ice cream with chocolate chips",
+        group: "Cute",
+        pal: look(0x17110C, 0xF4FFF9, 0x98F5D2, 0xD7A57E, 0xFFC1D9),
+        ribbon: &[hex(0x98F5D2), hex(0xC9FBE8), hex(0x6B4A33), hex(0xC9FBE8), hex(0x98F5D2)],
+        deco: &[Deco::Dots],
+        ears: false,
+    },
+    Theme {
+        id: "honey",
+        name: "Honey Bee",
+        blurb: "Golden honey and little honeycombs",
+        group: "Cute",
+        pal: look(0x19130A, 0xFFF7E3, 0xFFC94D, 0xFFE9B0, 0xFF8A7A),
+        ribbon: &[hex(0x3A2A0C), hex(0xFFC94D), hex(0x3A2A0C), hex(0xFFC94D), hex(0x3A2A0C)],
+        deco: &[Deco::Combs],
+        ears: false,
+    },
+    Theme {
+        id: "kitsune",
+        name: "Little Fox",
+        blurb: "Fox orange, cream and maple leaves",
+        group: "Cute",
+        pal: look(0x180F0A, 0xFFF4EA, 0xFFA45B, 0xFFE1B5, 0x9AD4C0),
+        ribbon: &[hex(0xFF7A2F), hex(0xFFA45B), hex(0xFFE1B5), hex(0xFFFAF3), hex(0xFFE1B5)],
+        deco: &[Deco::Leaves, Deco::Paws],
+        ears: true,
+    },
+    Theme {
+        id: "ghost",
+        name: "Spooky Cute",
+        blurb: "Friendly ghosts and pumpkin orange",
+        group: "Cute",
+        pal: look(0x130D1A, 0xF6F0FA, 0xFFA14A, 0xB18CFF, 0x8FE39A),
+        ribbon: &[hex(0xFFA14A), hex(0x2B1B3D), hex(0xB18CFF), hex(0x2B1B3D), hex(0x8FE39A)],
+        deco: &[Deco::Ghosts, Deco::Moons],
+        ears: false,
+    },
+    Theme {
+        id: "magical-girl",
+        name: "Magical Girl",
+        blurb: "Gold stars, moons and violet sparkles",
+        group: "Cute",
+        pal: look(0x140B20, 0xF7F0FF, 0xFFD36E, 0xE58BFF, 0x8FD3FF),
+        ribbon: &[hex(0xFFD36E), hex(0xE58BFF), hex(0xFFFDF2), hex(0xE58BFF), hex(0xFFD36E)],
+        deco: &[Deco::Stars, Deco::Moons, Deco::Sparkles],
+        ears: false,
+    },
+    Theme {
+        id: "idol",
+        name: "Pop Star",
+        blurb: "Hot pink, aqua and music notes",
+        group: "Cute",
+        pal: look(0x0F0B19, 0xF5F2FF, 0xFF6BA9, 0x5FF2E6, 0xFFE66D),
+        ribbon: &[hex(0xFF5FA2), hex(0xC77DFF), hex(0x5FF2E6), hex(0xC77DFF), hex(0xFF5FA2)],
+        deco: &[Deco::Notes, Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "rainbow",
+        name: "Rainbow",
+        blurb: "All six stripes of the pride flag",
+        group: "Pride",
+        pal: look(0x101116, 0xF6F6F8, 0xFF9548, 0x5EA8FF, 0xB98AE8),
+        ribbon: &[hex(0xE40303), hex(0xFF8C00), hex(0xFFED00), hex(0x008026), hex(0x24408E), hex(0x732982)],
+        deco: &[Deco::Hearts],
+        ears: false,
+    },
+    Theme {
+        id: "lesbian",
+        name: "Lesbian",
+        blurb: "Sunset orange to deep rose",
+        group: "Pride",
+        pal: look(0x170E10, 0xF7F2F2, 0xFF9A56, 0xDB70AE, 0xC9B6FF),
+        ribbon: &[hex(0xD52D00), hex(0xFF9A56), hex(0xFFFFFF), hex(0xD362A4), hex(0xA30262)],
+        deco: &[Deco::Hearts],
+        ears: false,
+    },
+    Theme {
+        id: "bi",
+        name: "Bisexual",
+        blurb: "Magenta, lavender and royal blue",
+        group: "Pride",
+        pal: look(0x110E1C, 0xF4F2FA, 0xEE66B0, 0x7D9BFF, 0xBE96E4),
+        ribbon: &[hex(0xD60270), hex(0xD60270), hex(0x9B4F96), hex(0x0038A8), hex(0x0038A8)],
+        deco: &[Deco::Hearts],
+        ears: false,
+    },
+    Theme {
+        id: "pan",
+        name: "Pansexual",
+        blurb: "Pink, yellow and sky blue",
+        group: "Pride",
+        pal: look(0x130F19, 0xF6F6F6, 0xFF6BB4, 0x4FC3FF, 0xFFE45C),
+        ribbon: &[hex(0xFF218C), hex(0xFFD800), hex(0x21B1FF)],
+        deco: &[Deco::Sparkles],
+        ears: false,
+    },
+    Theme {
+        id: "nonbinary",
+        name: "Non-binary",
+        blurb: "Yellow, white, purple and black",
+        group: "Pride",
+        pal: look(0x131019, 0xF6F4FA, 0xFCF434, 0xBC90E8, 0x9EE6A0),
+        ribbon: &[hex(0xFCF434), hex(0xFFFFFF), hex(0x9C59D1), hex(0x2C2C2C)],
+        deco: &[Deco::Stars],
+        ears: false,
+    },
+    Theme {
+        id: "ace",
+        name: "Asexual",
+        blurb: "Purple, white and grey",
+        group: "Pride",
+        pal: look(0x131014, 0xF4F4F6, 0xC08CE6, 0xA3AFBE, 0x9AD0FF),
+        ribbon: &[hex(0x000000), hex(0xA3A3A3), hex(0xFFFFFF), hex(0x800080)],
+        deco: &[Deco::Sparkles],
+        ears: false,
+    },
+    Theme {
+        id: "genderfluid",
+        name: "Genderfluid",
+        blurb: "Pink, white, violet, black and blue",
+        group: "Pride",
+        pal: look(0x120F1C, 0xF6F3FA, 0xFF82AC, 0x8D97FF, 0xD876EE),
+        ribbon: &[hex(0xFF76A4), hex(0xFFFFFF), hex(0xC011D7), hex(0x000000), hex(0x2F3CBE)],
+        deco: &[Deco::Bubbles],
         ears: false,
     },
 ];
@@ -401,7 +659,7 @@ pub struct DecoOpts {
 }
 
 pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) {
-    let kinds: Vec<Deco> = theme.deco.iter().copied().filter(|d| !matches!(d, Deco::Stripes | Deco::Grid)).collect();
+    let kinds: Vec<Deco> = theme.deco.iter().copied().filter(|d| !d.is_scene()).collect();
     if kinds.is_empty() || o.density <= 0.0 {
         return;
     }
@@ -432,7 +690,12 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
             if o.animate && kind.animated() {
                 let ph = rnd(k ^ 23) * TAU;
                 match kind {
-                    Deco::Petals | Deco::Leaves => {
+                    Deco::Rain => {
+                        let h = rect.height() + cell;
+                        let fallen = o.time * (70.0 + rnd(k ^ 29) * 50.0);
+                        c.y = rect.top() + (c.y - rect.top() + fallen).rem_euclid(h) - cell * 0.5;
+                    }
+                    Deco::Petals | Deco::Leaves | Deco::Snow => {
                         let speed = 10.0 + rnd(k ^ 29) * 14.0;
                         let h = rect.height() + cell;
                         let y = (c.y - rect.top() + o.time * speed).rem_euclid(h);
@@ -440,7 +703,7 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
                         c.x += (o.time * 0.6 + ph).sin() * 10.0;
                         spin += o.time * 0.5 + ph;
                     }
-                    Deco::Bubbles | Deco::Hearts => {
+                    Deco::Bubbles | Deco::Hearts | Deco::Embers | Deco::Ghosts => {
                         let speed = 6.0 + rnd(k ^ 29) * 8.0;
                         let h = rect.height() + cell;
                         let y = (c.y - rect.top() - o.time * speed).rem_euclid(h);
@@ -458,8 +721,7 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
     }
 }
 
-pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts) {
-    let pal = palette();
+pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, pal: &Palette, o: &DecoOpts) {
     for d in theme.deco {
         match d {
             Deco::Stripes => {
@@ -517,9 +779,46 @@ pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts) {
                     p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], st);
                 }
             }
+            Deco::Waves => {
+                for (i, col) in [pal.accent2, pal.accent, pal.accent].into_iter().enumerate() {
+                    let i = i as f32;
+                    let drift = if o.animate { o.time * (0.5 - i * 0.12) } else { 0.0 };
+                    let base = 0.34 - i * 0.09;
+                    let height = |x: f32| base + 0.05 * (x * (9.0 + i * 3.0) + drift + i * 2.1).sin() + 0.02 * (x * 23.0 - drift).sin();
+                    ridge(p, rect, col.gamma_multiply((0.22 + i * 0.1) * o.strength * 2.0), height);
+                }
+            }
+            Deco::Peaks => {
+                let (land, sky) = (theme.ribbon[0], theme.ribbon[theme.ribbon.len() - 1]);
+                let sun = Pos2::new(rect.left() + rect.width() * 0.3, rect.top() + rect.height() * 0.5);
+                for (size, alpha) in [(0.34, 0.15), (0.24, 0.6)] {
+                    p.circle_filled(sun, rect.height() * size, sky.gamma_multiply(alpha * o.strength * 2.0));
+                }
+                let far = |x: f32| 0.36 + 0.12 * (x * 7.0 + 0.6).sin() + 0.04 * (x * 19.0).sin();
+                let near = |x: f32| 0.2 + 0.1 * (x * 5.0 + 2.6).sin() + 0.03 * (x * 15.0 + 1.0).sin();
+                ridge(p, rect, lerp(pal.bg1, land, (2.0 * o.strength).min(1.0)), far);
+                ridge(p, rect, lerp(pal.bg1, land, (1.1 * o.strength).min(1.0)), near);
+            }
             _ => {}
         }
     }
+}
+
+fn ridge(p: &Painter, rect: Rect, col: Color32, height: impl Fn(f32) -> f32) {
+    let steps = 56;
+    let mut mesh = Mesh::default();
+    for i in 0..=steps {
+        let x = i as f32 / steps as f32;
+        let at = rect.left() + rect.width() * x;
+        let col = col.gamma_multiply(((1.0 - x) * 2.5).min(1.0));
+        mesh.vertices.push(vert(Pos2::new(at, rect.bottom() - rect.height() * height(x)), col));
+        mesh.vertices.push(vert(Pos2::new(at, rect.bottom()), col));
+    }
+    for a in (0..steps * 2).step_by(2) {
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    p.add(Shape::mesh(mesh));
 }
 
 pub fn ears(p: &Painter, center: Pos2, radius: f32) {
@@ -614,9 +913,75 @@ pub fn draw(p: &Painter, kind: Deco, c: Pos2, s: f32, rot: f32, col: Color32, bg
             p.line_segment([head + r(Vec2::new(s * 0.27, 0.0)), top], Stroke::new(s * 0.1, col));
             p.line_segment([top, top + r(Vec2::new(s * 0.35, s * 0.3))], Stroke::new(s * 0.12, col));
         }
-        Deco::Stripes | Deco::Grid => {}
+        Deco::Snow => {
+            for i in 0..3 {
+                let arm = Vec2::angled(rot + i as f32 * PI / 3.0) * s * 0.8;
+                p.line_segment([c - arm, c + arm], Stroke::new(1.3, col));
+                for end in [-1.0, 1.0] {
+                    let from = c + arm * 0.55 * end;
+                    for turn in [-PI / 4.0, PI / 4.0] {
+                        p.line_segment([from, from + rotate(arm, turn) * 0.32 * end], Stroke::new(1.1, col));
+                    }
+                }
+            }
+        }
+        Deco::Embers => {
+            p.circle_filled(c, s * 0.42, col.gamma_multiply(0.3));
+            p.circle_filled(c, s * 0.2, col);
+        }
+        Deco::Rain => {
+            let fall = Vec2::new(-s * 0.18, s * 0.75);
+            p.line_segment([c - fall, c + fall], Stroke::new(1.5, col));
+        }
+        Deco::Bolts => {
+            let mut mesh = Mesh::default();
+            for (x, y) in [(0.22, -1.0), (-0.5, 0.14), (0.08, 0.14), (-0.22, 1.0), (0.5, -0.14), (-0.08, -0.14)] {
+                mesh.vertices.push(vert(c + rotate(Vec2::new(x, y) * s, rot * 0.4), col));
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(3, 4, 5);
+            p.add(Shape::mesh(mesh));
+        }
+        Deco::Planets => {
+            p.circle_filled(c, s * 0.5, col);
+            let ring = (0..=28).map(|i| {
+                let t = TAU * i as f32 / 28.0;
+                c + rotate(Vec2::new(t.cos() * s, t.sin() * s * 0.28), rot * 0.5 - 0.35)
+            });
+            p.add(Shape::line(ring.collect(), Stroke::new(1.5, col)));
+        }
+        Deco::Pixels => {
+            let mut mesh = Mesh::default();
+            let dot = s / 5.0;
+            for (y, row) in INVADER.iter().enumerate() {
+                for x in (0..8).filter(|x| row >> (7 - x) & 1 == 1) {
+                    let at = c + Vec2::new(x as f32 - 4.0, y as f32 - 4.0) * dot;
+                    mesh.add_colored_rect(Rect::from_min_size(at, Vec2::splat(dot)), col);
+                }
+            }
+            p.add(Shape::mesh(mesh));
+        }
+        Deco::Combs => {
+            let corners = (0..6).map(|i| c + Vec2::angled(PI / 6.0 + i as f32 * PI / 3.0) * s * 0.8).collect();
+            p.add(Shape::closed_line(corners, Stroke::new(1.6, col)));
+        }
+        Deco::Ghosts => {
+            let tilt = |x: f32, y: f32| c + rotate(Vec2::new(x, y) * s, rot * 0.25);
+            let mut outline: Vec<Pos2> =
+                (0..=12).map(|i| PI + PI * i as f32 / 12.0).map(|a| tilt(a.cos() * 0.6, a.sin() * 0.6 - 0.1)).collect();
+            outline.extend(
+                [(0.6, 0.75), (0.4, 0.55), (0.2, 0.75), (0.0, 0.55), (-0.2, 0.75), (-0.4, 0.55), (-0.6, 0.75)].map(|(x, y)| tilt(x, y)),
+            );
+            fan(p, c, &outline, col);
+            for x in [-0.22, 0.22] {
+                p.circle_filled(tilt(x, -0.15), s * 0.1, bg);
+            }
+        }
+        Deco::Stripes | Deco::Grid | Deco::Waves | Deco::Peaks => {}
     }
 }
+
+const INVADER: [u8; 8] = [0x18, 0x3C, 0x7E, 0xDB, 0xFF, 0x24, 0x5A, 0xA5];
 
 fn rotate(v: Vec2, a: f32) -> Vec2 {
     let (s, c) = a.sin_cos();
@@ -663,15 +1028,18 @@ fn sparkle(p: &Painter, c: Pos2, s: f32, rot: f32, col: Color32) {
 }
 
 fn star(p: &Painter, c: Pos2, ro: f32, ri: f32, n: usize, rot: f32, col: Color32) {
+    let tips: Vec<Pos2> =
+        (0..n * 2).map(|i| c + Vec2::angled(rot - PI / 2.0 + PI * i as f32 / n as f32) * if i % 2 == 0 { ro } else { ri }).collect();
+    fan(p, c, &tips, col);
+}
+
+fn fan(p: &Painter, c: Pos2, outline: &[Pos2], col: Color32) {
     let mut mesh = Mesh::default();
     mesh.vertices.push(vert(c, col));
-    for i in 0..n * 2 {
-        let a = rot - PI / 2.0 + PI * i as f32 / n as f32;
-        let rr = if i % 2 == 0 { ro } else { ri };
-        mesh.vertices.push(vert(c + Vec2::angled(a) * rr, col));
-    }
-    for i in 0..(n * 2) as u32 {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % (n as u32 * 2));
+    mesh.vertices.extend(outline.iter().map(|at| vert(*at, col)));
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
     }
     p.add(Shape::mesh(mesh));
 }
@@ -688,9 +1056,99 @@ mod tests {
         assert_eq!(ids.len(), THEMES.len());
         for (i, t) in THEMES.iter().enumerate() {
             assert_eq!(find(t.id), i);
-            assert!(!t.flag.is_empty());
+            assert!(t.ribbon.len() >= 3 && GROUPS.contains(&t.group), "{}", t.name);
+            assert!(t.name.len() <= 20 && t.blurb.len() <= 46, "{} has to fit on its card", t.name);
         }
         assert_eq!(find("no-such-theme"), 0);
+        let mut names: Vec<_> = THEMES.iter().map(|t| t.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), THEMES.len());
+    }
+
+    #[test]
+    fn themes_from_older_versions_are_still_there() {
+        for id in [
+            "trans",
+            "catgirl",
+            "femboy",
+            "neko-night",
+            "sakura",
+            "bubblegum",
+            "magical-girl",
+            "kitsune",
+            "strawberry-milk",
+            "idol",
+            "cyber-kitty",
+            "vaporwave",
+            "lavender",
+            "mint-choco",
+            "lesbian",
+            "bi",
+            "pan",
+            "nonbinary",
+            "ace",
+            "genderfluid",
+            "rainbow",
+            "midnight",
+            "oled",
+        ] {
+            assert_eq!(THEMES[find(id)].id, id);
+        }
+    }
+
+    #[test]
+    fn everything_is_readable_in_every_theme() {
+        let light = |c: Color32| {
+            let part = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (light(a), light(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let apart = |a: Color32, b: Color32| {
+            let d = |x: u8, y: u8| (f32::from(x) - f32::from(y)).powi(2);
+            (d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())).sqrt()
+        };
+        let mut wrong = vec![];
+        for t in THEMES {
+            let p = &t.pal;
+            for (what, ink, on, least) in [
+                ("text", p.text, p.bg3, 7.0),
+                ("dim text", p.dim, p.bg2, 4.5),
+                ("faint text", p.faint, p.bg1, 3.0),
+                ("main accent", p.accent, p.bg2, 4.5),
+                ("second accent", p.accent2, p.bg2, 4.5),
+                ("music", p.music, p.bg2, 4.5),
+                ("red", p.red, p.bg2, 4.5),
+            ] {
+                let found = contrast(ink, on);
+                if found < least {
+                    wrong.push(format!("{}: {what} {found:.1}", t.name));
+                }
+            }
+            let tracks = [("game", p.accent), ("chat", p.accent2), ("mic", p.hi), ("music", p.music)];
+            for (i, (a, x)) in tracks.iter().enumerate() {
+                for (b, y) in &tracks[i + 1..] {
+                    if apart(*x, *y) < 60.0 {
+                        wrong.push(format!("{}: {a} and {b} look alike ({:.0})", t.name, apart(*x, *y)));
+                    }
+                }
+            }
+        }
+        for (i, a) in THEMES.iter().enumerate() {
+            for b in &THEMES[i + 1..] {
+                let gap = apart(a.pal.accent, b.pal.accent) + apart(a.pal.accent2, b.pal.accent2) + apart(a.pal.bg0, b.pal.bg0);
+                if gap < 40.0 {
+                    wrong.push(format!("{} and {} look alike ({gap:.0})", a.name, b.name));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

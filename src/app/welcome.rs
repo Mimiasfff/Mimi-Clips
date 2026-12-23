@@ -254,7 +254,7 @@ impl App {
             p.rect_filled(card, CornerRadius::same(R_LG + 4), BG1());
             theme::stroke_rect(&p, card, R_LG + 4, Stroke::new(1.0, LINE()));
             let band = Rect::from_min_size(card.min, Vec2::new(card.width(), 5.0));
-            theme::flag_bands(&p, band, CornerRadius { nw: R_LG + 4, ne: R_LG + 4, sw: 0, se: 0 });
+            theme::ribbon_bands(&p, band, CornerRadius { nw: R_LG + 4, ne: R_LG + 4, sw: 0, se: 0 });
 
             let slide = Vec2::new(dir * 44.0 * (1.0 - enter), 0.0);
             let art = Rect::from_min_size(card.min + Vec2::new(28.0, 30.0), Vec2::new(card.width() - 56.0, card.height() * 0.5));
@@ -388,7 +388,7 @@ fn arc(p: &egui::Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: 
 }
 
 fn theme_deco() -> Deco {
-    themes::current_theme().deco.iter().copied().find(|d| !matches!(d, Deco::Stripes | Deco::Grid)).unwrap_or(Deco::Sparkles)
+    themes::current_theme().deco.iter().copied().find(|d| !d.is_scene()).unwrap_or(Deco::Sparkles)
 }
 
 fn twinkles(p: &egui::Painter, c: Pos2, radius: f32, t: f32, count: usize, appear: f32) {
@@ -748,7 +748,7 @@ fn art_share(p: &egui::Painter, r: Rect, t: f32) {
 }
 
 fn art_themes(p: &egui::Painter, r: Rect, t: f32) {
-    let ids = ["trans", "catgirl", "femboy", "sakura", "kitsune", "vaporwave", "lesbian", "oled"];
+    let ids = ["trans", "ocean", "galaxy", "sakura", "volcano", "vaporwave", "catgirl", "rainbow"];
     let cols = 4;
     let gap = 14.0;
     let tw = ((r.width() - gap * (cols as f32 - 1.0)) / cols as f32).min(170.0);
@@ -767,8 +767,8 @@ fn art_themes(p: &egui::Painter, r: Rect, t: f32) {
         }
         let on = if i == lit { 1.0 - span(t % 0.9, 0.65, 0.25) } else { 0.0 };
         p.rect_filled(rect, CornerRadius::same(10), pal.bg0);
-        let fw = rect.width() / th_.flag.len() as f32;
-        for (k, c) in th_.flag.iter().enumerate() {
+        let fw = rect.width() / th_.ribbon.len() as f32;
+        for (k, c) in th_.ribbon.iter().enumerate() {
             p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(fw * k as f32, 0.0), Vec2::new(fw + 0.5, 5.0)), 0.0, *c);
         }
         let side = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::new(rect.width() * 0.22, rect.height() - 5.0));
@@ -778,7 +778,7 @@ fn art_themes(p: &egui::Painter, r: Rect, t: f32) {
             CornerRadius::same(4),
             pal.accent,
         );
-        if let Some(d) = th_.deco.iter().copied().find(|d| !matches!(d, Deco::Stripes | Deco::Grid)) {
+        if let Some(d) = th_.deco.iter().copied().find(|d| !d.is_scene()) {
             let c = rect.center() + Vec2::new(8.0, 10.0) * pop;
             themes::draw(p, d, c, 13.0 * pop, (t * 0.8 + i as f32).sin() * 0.3, pal.accent2, pal.bg0);
         }

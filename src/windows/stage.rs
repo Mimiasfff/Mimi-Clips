@@ -206,7 +206,7 @@ fn what_is_recorded_lines_up() {
         }
     }
     println!("load {:?}, path {:?}", rec.load(), rec.active_path());
-    rec.stop();
+    rec.stop_and_wait();
     stop.store(true, Ordering::Relaxed);
     player.join().unwrap();
 

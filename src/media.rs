@@ -1,3 +1,4 @@
+use eframe::egui;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -140,6 +141,16 @@ pub struct RgbaFrame {
     pub data: Vec<u8>,
 }
 
+impl RgbaFrame {
+    pub fn image(&self) -> egui::ColorImage {
+        egui::ColorImage::from_rgba_premultiplied([self.w, self.h], &self.data)
+    }
+}
+
+pub fn pixels(picture: &image::RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
+}
+
 pub fn frame_at(path: &Path, t: f64, width: u32, src: &Probe) -> Option<RgbaFrame> {
     let (w, h) = scaled(width, src.width, src.height);
     let tone = crate::hdr::to_normal(src.hdr);
@@ -166,15 +177,21 @@ pub fn make_thumbnail(path: &Path, out: &Path, duration: f64, hdr: Option<u32>) 
         let _ = std::fs::create_dir_all(dir);
     }
     let t = (duration * 0.35).min(duration - 0.1).max(0.0);
-    crate::process::command("ffmpeg")
+    let part = out.with_extension(format!("part.{}", out.extension().unwrap_or_default().to_string_lossy()));
+    let made = crate::process::command("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &format!("{t:.2}")])
         .arg("-i")
         .arg(path)
         .args(["-frames:v", "1", "-vf", &format!("scale=480:-2,{}null", crate::hdr::to_normal(hdr)), "-q:v", "4"])
-        .arg(out)
+        .arg(&part)
         .stdin(Stdio::null())
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    let made = made && std::fs::rename(&part, out).is_ok();
+    if !made {
+        let _ = std::fs::remove_file(&part);
+    }
+    made
 }
 
 pub const CUT_PREROLL_MS: u64 = if cfg!(windows) { 2000 } else { 600 };
@@ -354,7 +371,7 @@ impl Player {
                 let mut fd = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 'decode: while n < frames && !s2.load(Ordering::Relaxed) {
                     if q2.lock().unwrap().len() >= cap {
-                        thread::sleep(std::time::Duration::from_millis(2));
+                        thread::sleep(std::time::Duration::from_secs_f64((0.5 / fps).clamp(0.002, 0.02)));
                         continue;
                     }
                     let mut buf = vec![0u8; size];
@@ -475,6 +492,16 @@ impl Player {
             out = q.pop_front();
         }
         out
+    }
+
+    pub fn next_change(&self) -> std::time::Duration {
+        use std::time::{Duration, Instant};
+        let soon = Duration::from_millis(4);
+        let Some(next) = self.queue.lock().unwrap().front().map(|f| f.0) else { return soon };
+        let Some(picture) = self.wall_time_of(next) else { return soon };
+        let sound = *self.audio_at.lock().unwrap();
+        let at = sound.map_or(picture, |s| s.min(picture));
+        at.saturating_duration_since(Instant::now()).min(Duration::from_millis(50))
     }
 
     pub fn schedule(&self, at: std::time::Instant) {
@@ -1016,6 +1043,53 @@ mod pacing {
             std::thread::sleep(t.saturating_duration_since(std::time::Instant::now()));
         }
         println!("shown {shown}, ticks with no new frame {empty}; around the cut: {}", around_cut.join(" "));
+    }
+
+    #[test]
+    fn redraws_follow_the_clip() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("mimiclip-redraws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=3"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+            .arg(&src)
+            .status();
+        assert!(made.unwrap().success());
+        let probe = probe(&src).unwrap();
+        let request = PlayRequest {
+            speed: Speed::Normal,
+            path: &src,
+            start: 0.0,
+            end: 3.0,
+            width: 640,
+            src: &probe,
+            fps: 30.0,
+            volumes: vec![],
+            duck: None,
+        };
+        let player = Player::start(request).unwrap();
+        let refresh = Duration::from_secs_f64(1.0 / 165.0);
+        let (mut shown, mut draws, mut refreshes, mut wake) = (0, 0, 0, Instant::now());
+        let mut tick = Instant::now();
+        while !player.is_finished() {
+            tick += refresh;
+            if shown > 0 {
+                refreshes += 1;
+            }
+            if Instant::now() >= wake {
+                let picture = player.take_frame().is_some();
+                shown += u32::from(picture);
+                draws += u32::from(shown > 0);
+                wake = Instant::now() + player.next_change();
+            }
+            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+        }
+        println!("{shown} pictures shown with {draws} redraws in {refreshes} screen refreshes");
+        assert!(shown >= 80, "{shown} of 90 pictures shown");
+        assert!(draws * 2 < refreshes, "{draws} redraws in {refreshes} refreshes");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

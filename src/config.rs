@@ -3,6 +3,7 @@ use crate::encoders::Codec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
@@ -37,22 +38,26 @@ impl CustomGame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MaxRes {
     Native,
     P1440,
     P1080,
+    P900,
     P720,
 }
 
 impl MaxRes {
-    pub const ALL: [MaxRes; 4] = [MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P720];
+    pub const ALL: [MaxRes; 5] = [MaxRes::Native, MaxRes::P1440, MaxRes::P1080, MaxRes::P900, MaxRes::P720];
+    #[cfg(windows)]
+    pub const SMALLEST: [MaxRes; 3] = [MaxRes::P1080, MaxRes::P900, MaxRes::P720];
     pub fn label(self) -> &'static str {
         match self {
             MaxRes::Native if cfg!(windows) => "Same as screen",
             MaxRes::Native => "Native",
             MaxRes::P1440 => "1440p",
             MaxRes::P1080 => "1080p",
+            MaxRes::P900 => "900p",
             MaxRes::P720 => "720p",
         }
     }
@@ -62,6 +67,7 @@ impl MaxRes {
             MaxRes::Native => None,
             MaxRes::P1440 => Some(1440),
             MaxRes::P1080 => Some(1080),
+            MaxRes::P900 => Some(900),
             MaxRes::P720 => Some(720),
         }
     }
@@ -71,6 +77,7 @@ impl MaxRes {
             MaxRes::Native => None,
             MaxRes::P1440 => Some("2560x1440"),
             MaxRes::P1080 => Some("1920x1080"),
+            MaxRes::P900 => Some("1600x900"),
             MaxRes::P720 => Some("1280x720"),
         }
     }
@@ -263,6 +270,10 @@ pub struct Config {
     #[cfg(windows)]
     pub gpu_limit: u32,
     #[cfg(windows)]
+    pub smallest_size: MaxRes,
+    #[cfg(windows)]
+    pub full_speed: bool,
+    #[cfg(windows)]
     pub size_note: bool,
     #[cfg(windows)]
     pub steady_fps: bool,
@@ -271,6 +282,7 @@ pub struct Config {
     pub resource_saver: bool,
     pub max_res: MaxRes,
     pub custom_games: Vec<CustomGame>,
+    pub not_games: Vec<String>,
     pub folders: Vec<String>,
     pub screenshot_format: ShotFormat,
     pub screenshot_monitor: String,
@@ -750,6 +762,10 @@ impl Default for BatchSettings {
 }
 
 pub const SESSION_PREFIX: &str = "Session_";
+pub const REPLAYS_DIR: &str = ".replays";
+pub const RECOVERED_PREFIX: &str = "Recovered_";
+
+static KEEP_OLD: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1067,6 +1083,10 @@ impl Default for Config {
             #[cfg(windows)]
             gpu_limit: 10,
             #[cfg(windows)]
+            smallest_size: MaxRes::P900,
+            #[cfg(windows)]
+            full_speed: true,
+            #[cfg(windows)]
             size_note: false,
             #[cfg(windows)]
             steady_fps: false,
@@ -1083,6 +1103,7 @@ impl Default for Config {
             welcome_seen: false,
             resource_saver: true,
             custom_games: Vec::new(),
+            not_games: Vec::new(),
             screenshot_format: ShotFormat::Png,
             screenshot_monitor: "auto".into(),
             screenshot_clipboard: true,
@@ -1234,13 +1255,48 @@ fn back_up(file: &Path, version: &str) {
     }
 }
 
+fn read_patiently(p: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn set_aside(p: &Path) -> bool {
+    if !KEEP_OLD.load(Ordering::Relaxed) {
+        return true;
+    }
+    let safe = match std::fs::rename(p, p.with_extension("toml.broken")) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    KEEP_OLD.store(!safe, Ordering::Relaxed);
+    safe
+}
+
 impl Config {
     pub fn load() -> (Config, Option<String>) {
         let p = config_dir().join("config.toml");
-        let Ok(text) = std::fs::read_to_string(&p) else {
-            return (Config { settings_from: env!("CARGO_PKG_VERSION").into(), ..Config::default() }, None);
+        let bytes = match read_patiently(&p) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let missing = e.kind() == std::io::ErrorKind::NotFound;
+                KEEP_OLD.store(!missing, Ordering::Relaxed);
+                let warning = (!missing).then(|| format!("Your settings file couldn't be opened ({e}), so MimiClip started with the usual settings. Your old ones are kept as config.toml.broken."));
+                return (Config { settings_from: env!("CARGO_PKG_VERSION").into(), ..Config::default() }, warning);
+            }
         };
-        let (mut cfg, bad) = Config::parse_lenient(&text);
+        let text = String::from_utf8_lossy(&bytes);
+        let (mut cfg, mut bad) = Config::parse_lenient(&text);
+        if matches!(text, std::borrow::Cow::Owned(_)) && bad.is_empty() {
+            bad.push("a damaged letter".into());
+        }
         #[cfg(windows)]
         {
             cfg.backend = Backend::Ffmpeg;
@@ -1257,7 +1313,7 @@ impl Config {
             return (cfg, None);
         }
         let backup = p.with_extension("toml.broken");
-        let _ = std::fs::write(&backup, &text);
+        let _ = std::fs::write(&backup, &bytes);
         let what = if bad == ["*"] {
             "Your settings file couldn't be read".to_string()
         } else {
@@ -1308,6 +1364,9 @@ impl Config {
         #[cfg(windows)]
         {
             self.gpu_limit = self.gpu_limit.clamp(3, 90);
+            if !MaxRes::SMALLEST.contains(&self.smallest_size) {
+                self.smallest_size = MaxRes::P1080;
+            }
             for old in ["amf_balanced", "nvenc_balanced", "qsv_balanced"] {
                 if self.unknown.remove(old) == Some(toml::Value::Boolean(false)) {
                     self.effort = Effort::Quality;
@@ -1337,6 +1396,10 @@ impl Config {
         };
         for (k, v) in &self.unknown {
             all.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if !set_aside(&dir.join("config.toml")) {
+            crate::diagnostics::error("Settings", "Save skipped (the old file is still in use)");
+            return;
         }
         if let Ok(s) = toml::to_string_pretty(&all) {
             let tmp = dir.join("config.toml.tmp");

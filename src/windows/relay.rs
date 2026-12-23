@@ -7,6 +7,7 @@ use std::{
 
 const REAL_SOUND: usize = 2000;
 const BATCH: usize = 8;
+const GATHER: usize = 4;
 
 #[derive(Default)]
 struct Waiting {
@@ -52,7 +53,7 @@ fn pass_on(shared: &Shared, pipe: &mut impl Write) -> bool {
     loop {
         out.clear();
         {
-            let idle = |w: &mut Waiting| !w.late && !w.closed && w.silent == 0 && w.sound.is_empty();
+            let idle = |w: &mut Waiting| !w.late && !w.closed && w.silent == 0 && w.sound.len() < GATHER;
             let mut w = shared.wake.wait_while(shared.lock(), idle).unwrap_or_else(PoisonError::into_inner);
             if w.late {
                 return true;
@@ -92,7 +93,9 @@ impl Write for Relay {
             if w.silent + w.sound.len() > self.longest {
                 *w = Waiting { late: true, ..Default::default() };
             }
-            self.shared.wake.notify_one();
+            if w.late || w.silent > 0 || w.sound.len() >= GATHER {
+                self.shared.wake.notify_one();
+            }
         }
         Ok(block.len())
     }

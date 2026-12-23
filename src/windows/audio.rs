@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 const FRAMES: usize = 480;
 const BLOCK: Duration = Duration::from_millis(10);
 const REFRESH: Duration = Duration::from_millis(750);
+const FULL_REFRESH: u32 = 4;
 const METER_BLOCKS: u32 = 5;
 const ENGINE: &str = "audiodg";
 const LOUD: f32 = 0.02;
@@ -73,6 +74,9 @@ impl Session {
 }
 
 struct Output {
+    device: Device,
+    active: bool,
+    looked: bool,
     id: String,
     name: String,
     card: String,
@@ -82,10 +86,17 @@ struct Output {
 }
 
 impl Output {
-    fn shared_meter(&self) -> bool {
-        let loud: Vec<f32> = self.apps.iter().map(|s| s.level).filter(|l| *l >= LOUD).collect();
-        loud.len() >= 2 && loud.iter().all(|l| (l - loud[0]).abs() <= loud[0] * 0.001)
+    fn new(device: Device, id: String) -> Self {
+        let name = device.get_friendlyname().unwrap_or_else(|_| id.clone());
+        let card = device.get_interface_friendlyname().unwrap_or_default();
+        let meter = device.get_audiometerinformation().ok();
+        Output { device, active: true, looked: false, id, name, card, meter, level: 0.0, apps: vec![] }
     }
+}
+
+fn shared_meter(apps: &[Session]) -> bool {
+    let loud: Vec<f32> = apps.iter().map(|s| s.level).filter(|l| *l >= LOUD).collect();
+    loud.len() >= 2 && loud.iter().all(|l| (l - loud[0]).abs() <= loud[0] * 0.001)
 }
 
 fn playing(device: &Device) -> Vec<Session> {
@@ -112,22 +123,27 @@ fn playing(device: &Device) -> Vec<Session> {
     list.unwrap_or_default()
 }
 
-fn outputs(devs: &DeviceEnumerator) -> Result<Vec<Output>> {
+fn outputs(devs: &DeviceEnumerator, known: &mut Vec<Output>) -> Result<()> {
     let mut found = vec![];
     for device in (&devs.get_device_collection(Direction::Render)?).into_iter().flatten() {
         let Ok(id) = device.get_id() else { continue };
-        let name = device.get_friendlyname().unwrap_or_else(|_| id.clone());
-        let card = device.get_interface_friendlyname().unwrap_or_default();
-        found.push(Output { apps: playing(&device), meter: device.get_audiometerinformation().ok(), level: 0.0, id, name, card });
+        let mut output = match known.iter().position(|o| o.id == id) {
+            Some(i) => known.swap_remove(i),
+            None => Output::new(device, id),
+        };
+        output.apps = playing(&output.device);
+        found.push(output);
     }
-    Ok(found)
+    *known = found;
+    Ok(())
 }
 
 pub fn apps() -> Vec<String> {
     thread::spawn(|| -> Result<Vec<String>> {
         initialize_mta().ok()?;
-        let mut v: Vec<_> =
-            outputs(&DeviceEnumerator::new()?)?.into_iter().flat_map(|o| o.apps).map(|s| s.name).filter(|n| n != ENGINE).collect();
+        let mut found = vec![];
+        outputs(&DeviceEnumerator::new()?, &mut found)?;
+        let mut v: Vec<_> = found.into_iter().flat_map(|o| o.apps).map(|s| s.name).filter(|n| n != ENGINE).collect();
         v.sort();
         v.dedup();
         Ok(v)
@@ -292,11 +308,13 @@ struct Capture<'a> {
     desktop_id: Option<String>,
     fell_back: bool,
     outputs: Vec<Output>,
+    refreshes: u32,
     loudness: HashMap<String, f32>,
 }
 
 impl Capture<'_> {
     fn sample(&mut self) {
+        let mut appeared = false;
         for o in &mut self.outputs {
             if let Some(m) = &o.meter
                 && let Ok(p) = m.get_peak_value()
@@ -308,14 +326,30 @@ impl Capture<'_> {
                     s.level = s.level.max(level);
                 }
             }
+            if o.level > 0.0 && o.apps.is_empty() && !o.looked {
+                o.looked = true;
+                o.apps = playing(&o.device);
+                appeared |= !o.apps.is_empty();
+            }
+        }
+        if appeared {
+            self.open();
         }
     }
 
     fn refresh(&mut self) {
         self.check();
-        match outputs(&self.devs) {
-            Ok(found) => self.outputs = found,
-            Err(e) => diag::detail("Audio", format!("Cannot list outputs | {e}")),
+        if self.tracks.iter().any(|t| t.kind != TrackKind::Mic) {
+            if self.refreshes.is_multiple_of(FULL_REFRESH) {
+                if let Err(e) = outputs(&self.devs, &mut self.outputs) {
+                    diag::detail("Audio", format!("Cannot list outputs | {e}"));
+                }
+            } else {
+                for o in self.outputs.iter_mut().filter(|o| o.active || !o.apps.is_empty()) {
+                    o.apps = playing(&o.device);
+                }
+            }
+            self.refreshes = self.refreshes.wrapping_add(1);
         }
         self.open();
     }
@@ -376,6 +410,8 @@ impl Capture<'_> {
             s.peak = 0.0;
         }
         for o in &mut self.outputs {
+            o.active = o.level > 0.0;
+            o.looked = false;
             o.level = 0.0;
             for s in &mut o.apps {
                 s.level = 0.0;
@@ -397,7 +433,7 @@ impl Capture<'_> {
                 else {
                     return;
                 };
-                let app = (!o.shared_meter()).then(|| s.name.clone());
+                let app = (!shared_meter(&o.apps)).then(|| s.name.clone());
                 (app, o.id.clone(), route(self.tracks, &s.name))
             }
             Key::Device(i) => (None, self.tracks[i].device.clone(), Some(i)),
@@ -597,6 +633,7 @@ pub fn capture(
         desktop_id: None,
         fell_back: false,
         outputs: vec![],
+        refreshes: 0,
         loudness: HashMap::new(),
     };
     let stride = tracks.len() * 2;
@@ -716,19 +753,14 @@ mod tests {
 
     #[test]
     fn a_shared_meter_reads_the_same_for_every_app() {
-        let app = |level| Session { pid: 1, name: String::new(), meter: None, volume: None, level };
-        let output = |levels: &[f32]| Output {
-            id: String::new(),
-            name: String::new(),
-            card: String::new(),
-            meter: None,
-            level: 0.0,
-            apps: levels.iter().map(|l| app(*l)).collect(),
+        let shared = |levels: &[f32]| {
+            let app = |level: &f32| Session { pid: 1, name: String::new(), meter: None, volume: None, level: *level };
+            shared_meter(&levels.iter().map(app).collect::<Vec<_>>())
         };
-        assert!(output(&[0.437, 0.437, 0.437, 0.437]).shared_meter());
-        assert!(!output(&[0.89, 0.003]).shared_meter());
-        assert!(!output(&[0.89]).shared_meter(), "one app can't tell");
-        assert!(!output(&[0.0, 0.0]).shared_meter(), "silence can't tell");
+        assert!(shared(&[0.437, 0.437, 0.437, 0.437]));
+        assert!(!shared(&[0.89, 0.003]));
+        assert!(!shared(&[0.89]), "one app can't tell");
+        assert!(!shared(&[0.0, 0.0]), "silence can't tell");
     }
 
     #[test]
@@ -862,5 +894,36 @@ mod tests {
         }
         playback.join().unwrap();
         assert!(heard, "No loopback audio samples received");
+    }
+
+    #[test]
+    #[ignore]
+    fn what_watching_the_sound_costs() {
+        initialize_mta().ok().unwrap();
+        let devs = DeviceEnumerator::new().unwrap();
+        let mut found = vec![];
+        outputs(&devs, &mut found).unwrap();
+        let start = Instant::now();
+        for _ in 0..40 {
+            outputs(&devs, &mut found).unwrap();
+        }
+        println!(
+            "listing {} outputs with {} apps: {:?}",
+            found.len(),
+            found.iter().map(|o| o.apps.len()).sum::<usize>(),
+            start.elapsed() / 40
+        );
+        let list = devs.get_device_collection(Direction::Render).unwrap();
+        let device = (&list).into_iter().flatten().next().unwrap();
+        let time = |what: &str, f: &dyn Fn()| {
+            let start = Instant::now();
+            (0..40).for_each(|_| f());
+            println!("{what}: {:?}", start.elapsed() / 40);
+        };
+        time("names", &|| drop((device.get_friendlyname(), device.get_interface_friendlyname())));
+        time("meter", &|| drop(device.get_audiometerinformation()));
+        time("sessions", &|| drop(playing(&device)));
+        time("manager", &|| drop(unsafe { device.as_immdevice().Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }));
+        time("program name", &|| drop(crate::desktop::process_path(std::process::id())));
     }
 }

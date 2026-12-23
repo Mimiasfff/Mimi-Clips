@@ -808,3 +808,39 @@ fn buttons_show_when_they_were_pressed() {
     });
     assert_eq!(left.count(), 0, "the drawn layer is cleaned up");
 }
+
+#[test]
+fn cuts_far_apart_show_the_right_moments() {
+    use crate::media::Speed;
+    let dir = tempfile_dir("far-apart");
+    let src = dir.join("steps.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=black:size=320x180:rate=30:duration=20,geq=lum='16+T*10':cb=128:cr=128"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "150", "-c:a", "aac"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let probe = crate::media::probe(&src).unwrap();
+    let segments = vec![(1.0, 2.0, Speed::Normal), (18.0, 19.0, Speed::Normal)];
+    let plan = plan(&settings(Preset::High), &probe, 1, &segments, &[1.0], 1.0);
+    let out = dir.join("out.mp4");
+    let input = JobInput { src, out: out.clone(), plan, segments, volumes: vec![1.0], encoder: x264(), fallback: None };
+    run_job(input).unwrap();
+    let made = crate::media::probe(&out).unwrap();
+    assert!((made.duration - 2.0).abs() < 0.1 && made.audio_streams == 1, "{}", made.duration);
+    let level = |t: f64| f64::from(crate::media::frame_at(&out, t, 320, &made).unwrap().data[0]);
+    let expected = |t: f64| t * 10.0 * 255.0 / 219.0;
+    for (at, from) in [(0.5, 1.5), (0.9, 1.9), (1.1, 18.1), (1.5, 18.5)] {
+        assert!((level(at) - expected(from)).abs() < 6.0, "{at} s shows {} instead of {}", level(at), expected(from));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn tempfile_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mimiclip-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}

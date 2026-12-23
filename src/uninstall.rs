@@ -47,12 +47,8 @@ const WINDOWS_FILES: &[&str] = &[
 #[cfg_attr(unix, allow(dead_code))]
 pub fn windows_program(exe: &Path, installed: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Program {
     let Some(dir) = exe.parent() else { return Program::Keep(keep_text()) };
-    let same = |a: &Path, b: &Path| {
-        let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
-        norm(a) == norm(b)
-    };
     let uninstaller = dir.join("Uninstall.exe");
-    if installed.is_some_and(|i| same(i, dir)) && exists(&uninstaller) {
+    if installed.is_some_and(|i| crate::updater::same_folder(i, dir)) && exists(&uninstaller) {
         return Program::Uninstaller(uninstaller);
     }
     if exists(&dir.join("ffmpeg.exe")) && exists(&dir.join(r"Licenses\LICENSE")) {
@@ -143,7 +139,7 @@ pub fn steps(program: &Program, folders: &[PathBuf], clips: &[PathBuf], clips_ro
     v.extend(registry.iter().cloned().map(Step::RegistryKey));
     if let Some(root) = clips_root {
         v.extend(clips.iter().cloned().map(Step::File));
-        v.push(Step::Tree(root.join(crate::editor::SHARE_DIR)));
+        v.extend([crate::editor::SHARE_DIR, crate::config::REPLAYS_DIR].map(|dir| Step::Tree(root.join(dir))));
         let mut dirs: Vec<PathBuf> = Vec::new();
         for clip in clips {
             let mut d = clip.parent();
@@ -350,6 +346,7 @@ mod tests {
                 Step::File(inside),
                 Step::File(shot),
                 Step::Tree(root.join(crate::editor::SHARE_DIR)),
+                Step::Tree(root.join(crate::config::REPLAYS_DIR)),
                 Step::EmptyDir(root.join("Some Game")),
                 Step::EmptyDir(root.clone()),
             ]

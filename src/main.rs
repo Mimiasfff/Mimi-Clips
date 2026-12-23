@@ -117,6 +117,10 @@ fn main() -> eframe::Result {
     }
 
     #[cfg(windows)]
+    if hotkeys::updating() {
+        return Ok(());
+    }
+    #[cfg(windows)]
     let Some(_instance) = hotkeys::claim_instance() else {
         return Ok(());
     };

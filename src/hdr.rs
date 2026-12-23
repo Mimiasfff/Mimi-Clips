@@ -22,7 +22,7 @@ pub fn tag(white: u32) -> String {
 }
 
 pub fn read_tag(comment: &str) -> u32 {
-    comment.strip_prefix("MimiClip white ").and_then(|n| n.trim().parse().ok()).filter(|n| (40..=2000).contains(n)).unwrap_or(USUAL_WHITE)
+    comment.strip_prefix(TAG).and_then(|n| n.trim().parse().ok()).filter(|n| (40..=2000).contains(n)).unwrap_or(USUAL_WHITE)
 }
 
 fn available() -> bool {

@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated 22 December 2026_
+_Last updated 23 December 2026_
 
 This policy is also published at <https://mimiasfff.xyz/privacy>.
 
@@ -39,7 +39,7 @@ MimiClip records your screen and the audio sources you choose, such as game audi
 - **The replay buffer** keeps only the most recent seconds or minutes, in memory or in the app’s cache folder, and keeps overwriting them. Nothing becomes a clip until you save one. Choosing **Quit** stops recording and clears the buffer.
 - **On Wayland**, your desktop asks your permission before screen capture starts.
 - **On a new Windows profile**, replay starts after the first encoder check and captures your main display, app audio and default microphone. Review **Settings → Audio** before playing, or turn off automatic recording in **Settings → General**.
-- **Game detection** looks at the names of running programs on your computer to tell which game you’re playing, so clips can be sorted by game. This happens on your computer and is never sent anywhere.
+- **Game detection** looks at the names of running programs on your computer to tell which game you’re playing, so clips can be sorted by game. On Windows it also looks for typical game files next to those programs, reads the lists of games that Windows, Steam, Epic Games, GOG, EA and Ubisoft keep on your computer, and reads the window title of Java programs to spot Minecraft. This happens on your computer and is never sent anywhere.
 - **When to record.** By default the replay buffer records the whole desktop whenever it’s on. If you choose **Clip games only** on the Clips page, or **Games only** in **Settings → Recording**, it starts when MimiClip detects a game and stops a while after the game closes.
 - **Full session recording** runs from when you press **Record full session** until you stop it, or it reaches a limit you set. If you turn on **Every game** next to it, it starts by itself with each game. The recording is saved with your clips.
 - **Controller shortcuts** are off by default. If you turn them on in **Settings → Hotkeys**, MimiClip reads your controller’s buttons to spot your shortcuts. For this, button presses aren’t stored or sent anywhere.
@@ -93,7 +93,7 @@ I can’t see, access or recover any of it. To delete your data, use **Settings 
 
 MimiClip keeps a log of what the app does, so problems can be tracked down. It’s written to `current.log` in the logs folder above. On each launch, and whenever it reaches 1 MB, the old log becomes `previous.log` and the one before that is deleted.
 
-- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether saves, exports, imports and Discord posts worked, error types and, while recording, buffer size and how much of your CPU and graphics card MimiClip uses. Encoder names can show your GPU brand.
+- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether saves, exports, imports, updates and Discord posts worked, error types and, while recording, buffer size and how much of your CPU and graphics card MimiClip uses. Encoder names can show your GPU brand.
 - **What’s left out:** captured video and audio, webcam video, game titles, clip names and paths, window titles, network addresses, Discord webhook links, account and group names, button presses and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
 - **Exporting:** **Export log** in the log terminal saves a copy wherever you choose. On Windows you can tick **Include system specs for this export** to add your Windows version, CPU, RAM, graphics cards, driver versions and display modes to that one file. It never includes your account name, computer name, serial numbers or network address, and the box is unticked again next time.
 
@@ -105,7 +105,7 @@ Update checks are **off by default**. If you turn on **Check for updates when Mi
 
 A check asks GitHub’s public API for the list of MimiClip releases. GitHub receives your IP address and a label saying the request comes from a MimiClip update check. No clips, settings, usage information or identifiers are sent. MimiClip only remembers when it last checked, in your settings file.
 
-If you click **Download and install**, MimiClip downloads the new version's files from the release on GitHub: the Windows installer or portable ZIP, or on Linux the Linux download or, if there isn't one, the release's source code. GitHub receives your IP address and a label saying the request comes from the MimiClip updater. MimiClip checks each file against the release's published checksums before installing it, keeps the download in its cache folder only until it's installed, and sends nothing about you or your clips.
+If you click **Download and install**, MimiClip downloads the new version's files from the release on GitHub: the Windows installer or portable ZIP, or on Linux the Linux download or, if there isn't one, the release's source code. GitHub receives your IP address and a label saying the request comes from the MimiClip updater. MimiClip checks each file against the release's published checksums before installing it, keeps the download in its cache folder only until it's installed, and sends nothing about you or your clips. It also notes the new version number there until it opens again, so it can tell you whether the update worked.
 
 ### Discord status
 

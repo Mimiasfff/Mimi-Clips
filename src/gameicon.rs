@@ -25,7 +25,7 @@ pub fn ensure(game: &str, src: &IconSrc) -> bool {
         return true;
     }
     let img = match src {
-        IconSrc::Exe(p) => fs::read(p).ok().and_then(|b| exe_icon(&b)),
+        IconSrc::Exe(p) => icon_part(p).and_then(|b| exe_icon(&b)),
         #[cfg(unix)]
         IconSrc::Steam(id) => steam_icon(id),
         IconSrc::Program(exe) => program_icon(exe),
@@ -45,6 +45,8 @@ fn u32_at(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
+const HEADERS: u64 = 8192;
+const MOST_ICONS: u64 = 32 << 20;
 const RT_ICON: u32 = 3;
 const RT_GROUP_ICON: u32 = 14;
 
@@ -127,6 +129,22 @@ impl<'a> Resources<'a> {
         let (_, t, _) = self.entries(0).into_iter().find(|(i, _, sub)| *i == Some(RT_GROUP_ICON) && *sub)?;
         self.first_leaf(t, 1)
     }
+}
+
+fn icon_part(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let whole = file.metadata().ok()?.len();
+    let mut head = vec![];
+    file.by_ref().take(HEADERS).read_to_end(&mut head).ok()?;
+    let from = Resources::parse(&head)?.base as u64;
+    let size = whole.checked_sub(from)?.min(MOST_ICONS);
+    let mut part = vec![0; usize::try_from(from + size).ok()?];
+    let shown = head.len().min(part.len());
+    part[..shown].copy_from_slice(&head[..shown]);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    file.read_exact(&mut part[from as usize..]).ok()?;
+    Some(part)
 }
 
 pub fn exe_icon(b: &[u8]) -> Option<image::DynamicImage> {

@@ -175,8 +175,52 @@ fn socket_paths() -> Vec<std::path::PathBuf> {
 fn connect() -> Option<Box<dyn Stream>> {
     (0..10).find_map(|n| {
         let pipe = std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")).ok()?;
-        Some(Box::new(pipe) as Box<dyn Stream>)
+        Some(Box::new(Pipe(pipe)) as Box<dyn Stream>)
     })
+}
+
+#[cfg(windows)]
+struct Pipe(std::fs::File);
+
+#[cfg(windows)]
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut waiting = 0;
+            let open = unsafe {
+                windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                    self.0.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut waiting,
+                    null_mut(),
+                )
+            };
+            if open == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if waiting > 0 {
+                return self.0.read(buf);
+            }
+            if std::time::Instant::now() > until {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Write for Pipe {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -20,6 +20,13 @@ impl Codec {
             Codec::Av1 => "AV1",
         }
     }
+    pub fn about(self) -> &'static str {
+        match self {
+            Codec::H264 => "Plays everywhere, also in Discord and older apps.",
+            Codec::Hevc => "Smaller clips, and on many cards the least work. Some apps and browsers can't play it.",
+            Codec::Av1 => "The smallest clips. Needs a recent graphics card, and recent apps to play them.",
+        }
+    }
     pub fn efficiency(self) -> f64 {
         match self {
             Codec::H264 => 1.0,

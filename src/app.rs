@@ -96,10 +96,21 @@ struct Brand {
     profile: TextureHandle,
 }
 
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(400);
+const TOAST: f32 = 4.5;
+const LONG_TOAST: f32 = 12.0;
+
 struct Toast {
     text: String,
     color: Color32,
     at: Instant,
+    stays: f32,
+}
+
+impl Toast {
+    fn new(text: impl Into<String>, color: Color32, stays: f32) -> Self {
+        Self { text: text.into(), color, at: Instant::now(), stays }
+    }
 }
 
 pub struct App {
@@ -114,6 +125,8 @@ pub struct App {
     audio_announced: HashSet<String>,
     rec: Recorder,
     lib: Library,
+    cfg_changed: Option<Instant>,
+    game_rules_at: Option<Instant>,
     view: View,
     tab: Tab,
     sort: Sort,
@@ -217,7 +230,7 @@ fn load_user_image(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
     let img = image::open(path).ok()?;
     let img = if img.width().max(img.height()) > 2560 { img.resize(2560, 2560, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.to_rgba8();
-    let ci = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
+    let ci = media::pixels(&rgba);
     Some(ctx.load_texture(format!("user:{}", path.display()), ci, egui::TextureOptions::LINEAR))
 }
 
@@ -231,7 +244,7 @@ fn paint_cover(p: &egui::Painter, tex: &TextureHandle, rect: Rect, tint: Color32
 
 fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
     let img = image::load_from_memory(bytes).map_or_else(|_| image::RgbaImage::new(1, 1), |i| i.to_rgba8());
-    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    let ci = media::pixels(&img);
     ctx.load_texture(name, ci, egui::TextureOptions::LINEAR)
 }
 
@@ -245,10 +258,23 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         theme::install(&ctx);
         let (mut cfg, cfg_warning) = Config::load();
+        let updated = crate::updater::outcome();
+        let news = updated.as_ref().map(|u| match u {
+            Ok(version) => {
+                log::info("App", format!("Updated to {version}"));
+                (format!("MimiClip is now {version}. Settings › Updates lists what's new"), GREEN())
+            }
+            Err(why) => {
+                log::error("App", "The last update didn't install");
+                if cfg.notifications {
+                    hotkeys::notify("MimiClip didn't update", why, None);
+                }
+                ("The update didn't install. Settings › Updates says why".into(), RED())
+            }
+        });
         let show_welcome = !cfg.welcome_seen && std::env::var_os("MIMICLIP_VIEW").is_none();
         let games = crate::game::Watch::start(ctx.clone());
         let (shot_tx, shot_rx) = channel();
-        games.set_custom(&cfg.custom_games);
         if let Ok(t) = std::env::var("MIMICLIP_THEME") {
             cfg.theme = t;
         }
@@ -302,6 +328,7 @@ impl App {
         phone_ui::clear_copies();
         posting::clear_copies();
         let lib = Library::new(cfg.clips_dir.clone(), ctx.clone());
+        lib.drop_old_thumbs();
         App {
             terminal: Default::default(),
             cfg,
@@ -314,6 +341,8 @@ impl App {
             audio_announced: HashSet::new(),
             rec: Recorder::new(ctx),
             lib,
+            cfg_changed: None,
+            game_rules_at: None,
             view: View::Library,
             tab: Tab::All,
             sort: Sort::Newest,
@@ -330,8 +359,9 @@ impl App {
                 .map(|w| {
                     eprintln!("MimiClip: {w}");
                     hotkeys::notify("MimiClip settings", w, None);
-                    Toast { text: w.clone(), color: RED(), at: Instant::now() + std::time::Duration::from_secs(8) }
+                    Toast::new(w, RED(), LONG_TOAST)
                 })
+                .chain(news.map(|(text, color)| Toast::new(text, color, LONG_TOAST)))
                 .collect(),
             rename: None,
             confirm_trash: None,
@@ -353,7 +383,7 @@ impl App {
             hero_tex: None,
             bg_tex: None,
             start_hidden: START_IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed),
-            settings_ui: Default::default(),
+            settings_ui: settings::SettingsUi::after(updated.and_then(Result::err)),
             health: Default::default(),
             window_focused: true,
             motion: Default::default(),
@@ -418,6 +448,28 @@ impl App {
         let _ = std::fs::remove_file(hotkeys::socket_path());
     }
 
+    fn test_encoders_again(&mut self) {
+        log::info("Encoder", "Manual hardware re-test requested");
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(encoders::detect());
+            ctx.request_repaint();
+        });
+        self.enc_rx = Some(rx);
+    }
+
+    fn save_settings_soon(&mut self, ctx: &egui::Context) {
+        let Some(changed) = self.cfg_changed else { return };
+        let left = SETTLED.saturating_sub(changed.elapsed());
+        if left.is_zero() {
+            self.cfg_changed = None;
+            self.cfg.save();
+        } else {
+            ctx.request_repaint_after(left);
+        }
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -429,7 +481,7 @@ impl App {
     }
 
     fn toast(&mut self, text: impl Into<String>, color: Color32) {
-        self.toasts.push(Toast { text: text.into(), color, at: Instant::now() });
+        self.toasts.push(Toast::new(text, color, TOAST));
     }
 
     fn engine_ready(&self) -> bool {
@@ -611,7 +663,9 @@ impl App {
         self.poll_account();
         self.poll_together();
         self.games.set_active(self.rec.is_running() || self.games_only());
-        self.games.set_custom(&self.cfg.custom_games);
+        if self.game_rules_at.is_none_or(|at| at.elapsed().as_secs() >= 3) {
+            self.sync_game_rules();
+        }
         let activity = if self.view == View::Editor && self.editor.is_some() {
             crate::presence::Activity::Editing
         } else if self.rec.is_running() {
@@ -714,9 +768,12 @@ impl App {
         crate::hdr::set_brightness(self.cfg.hdr.brightness);
         #[cfg(windows)]
         self.follow_hdr();
-        self.lib.poll();
+        if self.lib.poll() {
+            ctx.request_repaint_after(crate::library::SAVE_EVERY);
+        }
+        self.save_settings_soon(ctx);
         self.poll_update_check();
-        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < 4.5);
+        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < t.stays);
     }
 
     fn finish_saves(&mut self) {
@@ -785,7 +842,7 @@ impl App {
         match image::load_from_memory(&bytes) {
             Ok(img) => {
                 let img = img.to_rgba8();
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                let ci = media::pixels(&img);
                 let t = ctx.load_texture(tp.to_string_lossy(), ci, egui::TextureOptions::LINEAR);
                 self.thumbs.insert(tp, (t.clone(), now));
                 Some(t)
@@ -839,15 +896,23 @@ impl eframe::App for App {
         let (now, touched) = ctx.input(|i| (i.time, !i.events.is_empty()));
         self.motion.tick(now, self.window_focused, touched);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background && self.rec.is_running() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.cfg.close_to_background
+            && (self.rec.is_running() || self.games_only())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             if self.cfg.notifications {
-                hotkeys::notify(
-                    "MimiClip is still recording",
-                    "The replay buffer keeps running. To close it completely, use Quit in the sidebar.",
-                    Some(&self.icon_path),
-                );
+                let (title, body) = if self.rec.is_running() {
+                    ("MimiClip is still recording", "The replay buffer keeps running. To close it completely, use Quit in the sidebar.")
+                } else {
+                    (
+                        "MimiClip is waiting for a game",
+                        "Recording starts when you open one. To close it completely, use Quit in the sidebar.",
+                    )
+                };
+                hotkeys::notify(title, body, Some(&self.icon_path));
             }
         }
 
@@ -977,7 +1042,7 @@ impl App {
         let screen = ctx.content_rect();
         if self.cfg.flag_ribbon {
             let ribbon = Rect::from_min_size(screen.min, Vec2::new(screen.width(), 7.0));
-            theme::flag_bands(
+            theme::ribbon_bands(
                 &ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ribbon"))),
                 ribbon,
                 CornerRadius::ZERO,
@@ -1337,7 +1402,7 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, sub: boo
     }
     if selected {
         p.rect_filled(rect, CornerRadius::same(R_MD), BG3());
-        theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0)));
+        theme::ribbon_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0)));
     } else if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(R_MD), BG2());
     }
@@ -1674,7 +1739,7 @@ impl App {
             };
             let left = Rect::from_min_max(rect.min, Pos2::new(rect.right() - rect.width() * 0.3, rect.bottom()));
             let pl = ui.painter_at(left.shrink(1.0));
-            crate::themes::header_art(&pl, left, theme, &o);
+            crate::themes::header_art(&pl, left, theme, &theme::palette(), &o);
             crate::themes::scatter(&pl, left, theme, &o, 3);
         }
         let tex = match &self.hero_tex {
@@ -1695,7 +1760,7 @@ impl App {
 
     fn hero(&mut self, ui: &mut egui::Ui) {
         let (rect, p) = self.header_art(ui, 196.0);
-        theme::flag_bands(&p, Rect::from_min_size(rect.left_top() + Vec2::new(28.0, 32.0), Vec2::new(36.0, 10.0)), CornerRadius::same(2));
+        theme::ribbon_bands(&p, Rect::from_min_size(rect.left_top() + Vec2::new(28.0, 32.0), Vec2::new(36.0, 10.0)), CornerRadius::same(2));
 
         let shots = self.view == View::Screenshots;
         let title_pos = rect.left_top() + Vec2::new(28.0, 54.0);
@@ -1747,7 +1812,6 @@ impl App {
                 Tab::All if shots => ("No screenshots yet", "Press the screenshot key in a game to grab the screen."),
                 Tab::Favorites => ("No favorites yet", "Star a clip to keep it here."),
                 Tab::Exports => ("No exports yet", "Open a clip in the editor and hit Export."),
-                Tab::All if !self.search.is_empty() => ("Nothing matches", "Try a different search."),
                 Tab::All => ("No clips yet", "Play something cool, then press your hotkey to save the last moments."),
             };
             ui.label(RichText::new(title).font(font_bold(20.0)));
@@ -1830,7 +1894,7 @@ impl HoverPreview {
         }
         if let Some(player) = &h.player {
             if let Some((_, frame)) = player.take_frame() {
-                let image = egui::ColorImage::from_rgba_unmultiplied([frame.w, frame.h], &frame.data);
+                let image = frame.image();
                 match &mut h.texture {
                     Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
                     None => h.texture = Some(ctx.load_texture("hover-preview", image, egui::TextureOptions::LINEAR)),
@@ -2206,7 +2270,7 @@ impl App {
         let mut y = screen.bottom() - 20.0;
         for (i, t) in self.toasts.iter().rev().enumerate() {
             let age = t.at.elapsed().as_secs_f32();
-            let alpha = if age > 4.0 { (4.5 - age) / 0.5 } else { age / 0.15 }.clamp(0.0, 1.0);
+            let alpha = (age / 0.15).min((t.stays - age) / 0.5).clamp(0.0, 1.0);
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("toast", i))));
             let g = painter.layout(t.text.clone(), font_semi(13.0), TEXT(), 380.0);
             let size = g.size() + Vec2::new(36.0, 20.0);
@@ -2451,7 +2515,7 @@ impl App {
                                 Backend::Ffmpeg => self.encoders.iter().any(|e| e.codec == c),
                             };
                             ui.add_enabled_ui(ok, |ui| {
-                                if ui.selectable_value(&mut self.cfg.codec, c, c.label()).changed() {
+                                if ui.selectable_value(&mut self.cfg.codec, c, c.label()).on_hover_text(c.about()).changed() {
                                     self.cfg.ffmpeg_encoder = "auto".into();
                                 }
                             });
@@ -2922,13 +2986,7 @@ impl App {
             });
             ui.add_space(8.0);
             if theme::ghost_button(ui, "Re-test encoders").clicked() {
-                let (etx, erx) = channel();
-                let c = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = etx.send(encoders::detect());
-                    c.request_repaint();
-                });
-                self.enc_rx = Some(erx);
+                self.test_encoders_again();
             }
         });
     }
@@ -2949,7 +3007,7 @@ impl App {
                     ui.label(RichText::new(format!("Version {} · GPL-3.0-or-later", env!("CARGO_PKG_VERSION"))).color(DIM()));
                     ui.label(RichText::new("A lightweight, open-source game clipper. Made by Mimi.").color(DIM()));
                     let (r, _) = ui.allocate_exact_size(Vec2::new(80.0, 12.0), Sense::hover());
-                    theme::flag_bands(ui.painter(), r, CornerRadius::same(3));
+                    theme::ribbon_bands(ui.painter(), r, CornerRadius::same(3));
                     ui.add_space(10.0);
                     if theme::ghost_button(ui, "Watch the welcome tour again").clicked() {
                         self.open_welcome(ui.ctx());

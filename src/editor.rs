@@ -210,6 +210,9 @@ impl Editor {
             let (s, path, p, c) = (strip.clone(), clip.path.clone(), probe.clone(), ctx.clone());
             std::thread::spawn(move || {
                 for i in 0..STRIP_N {
+                    if Arc::strong_count(&s) == 1 {
+                        break;
+                    }
                     let t = p.duration * (i as f64 + 0.5) / STRIP_N as f64;
                     if let Some(f) = media::frame_at(&path, t, 192, &p) {
                         s.lock().unwrap()[i] = Some(f);
@@ -345,7 +348,7 @@ impl Editor {
         if self.cam_tex.is_none()
             && let Some(f) = self.cam_still.lock().unwrap().take()
         {
-            let ci = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.data);
+            let ci = f.image();
             self.cam_tex = Some(ui.ctx().load_texture("webcam", ci, egui::TextureOptions::LINEAR));
         }
         let painter = ui.painter().with_clip_rect(frame);
@@ -504,6 +507,7 @@ impl Editor {
         if let Some(i) = self.selected.filter(|i| *i < self.segments.len()) {
             self.player = None;
             self.next_player = None;
+            self.drag = None;
             self.segments.remove(i);
             self.selected = None;
             return true;
@@ -550,7 +554,7 @@ impl Editor {
                     }
                 }
             }
-            ctx.request_repaint();
+            ctx.request_repaint_after(self.player.as_ref().map_or_else(Default::default, crate::media::Player::next_change));
         }
         if let Some(t) = next_seg {
             self.play_from(t);
@@ -576,7 +580,7 @@ impl Editor {
         let mut s = self.strip.lock().unwrap();
         for (i, slot) in s.iter_mut().enumerate() {
             if let Some(f) = slot.take() {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.data);
+                let ci = f.image();
                 self.strip_tex[i] = Some(ctx.load_texture(format!("strip{i}"), ci, egui::TextureOptions::LINEAR));
             }
         }
@@ -589,7 +593,7 @@ impl Editor {
             effects.hide_in(&mut f, self.playhead, self.probe.fps);
         }
         self.fx_state.drawn.clone_from(&effects.hides);
-        let ci = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.data);
+        let ci = f.image();
         match &mut self.frame_tex {
             Some(t) if t.resolution() == [f.w, f.h] => t.set(ci, egui::TextureOptions::LINEAR),
             _ => self.frame_tex = Some(ctx.load_texture("preview", ci, egui::TextureOptions::LINEAR)),
@@ -1282,7 +1286,7 @@ impl Editor {
             }
             None => {}
         }
-        self.fx_state.pick = None;
+        self.fx_state.drop_pick();
     }
 
     fn duck_toggle(&mut self, ui: &mut egui::Ui) {
@@ -1375,7 +1379,7 @@ impl Editor {
             .entry(path.to_path_buf())
             .or_insert_with(|| {
                 let img = image::open(path).ok()?.to_rgba8();
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                let ci = media::pixels(&img);
                 Some(ctx.load_texture(format!("overlay:{}", path.display()), ci, egui::TextureOptions::LINEAR))
             })
             .clone()
@@ -1690,7 +1694,7 @@ impl Editor {
                 },
             );
             if sel {
-                theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(3.0, rect.height() - 20.0)));
+                theme::ribbon_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(3.0, rect.height() - 20.0)));
                 theme::stroke_rect(p, rect, R_MD, Stroke::new(1.0, BLUE().gamma_multiply(0.6)));
             }
             p.text(

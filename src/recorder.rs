@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -52,6 +52,7 @@ pub struct Recorder {
     staging: PathBuf,
     ring_dir: PathBuf,
     pending_save: Option<(SystemTime, Instant)>,
+    stitching: Arc<AtomicUsize>,
     seen: HashSet<PathBuf>,
     replay_seconds: u32,
     pub tracks: Vec<TrackKind>,
@@ -76,6 +77,7 @@ impl Recorder {
             staging: PathBuf::new(),
             ring_dir: PathBuf::new(),
             pending_save: None,
+            stitching: Arc::default(),
             seen: HashSet::new(),
             replay_seconds: 60,
             tracks: vec![],
@@ -92,13 +94,11 @@ impl Recorder {
     }
 
     fn wait_for_reaper(&mut self) {
-        if let Some(h) = self.reaper.take() {
-            let _ = h.join();
-        }
+        join(self.reaper.take());
     }
 
     pub fn save_pending(&self) -> bool {
-        self.pending_save.is_some()
+        self.pending_save.is_some() || self.stitching.load(Ordering::Relaxed) > 0
     }
 
     pub fn is_running(&self) -> bool {
@@ -110,7 +110,7 @@ impl Recorder {
         self.log.lock().unwrap().clear();
         self.backend = cfg.backend;
         self.replay_seconds = cfg.replay_seconds;
-        self.staging = cfg.clips_dir.join(".replays");
+        self.staging = cfg.clips_dir.join(crate::config::REPLAYS_DIR);
         let _ = std::fs::create_dir_all(&self.staging);
         self.seen = list_media(&self.staging).into_iter().collect();
         self.tracks = gsr_audio(cfg).into_iter().map(|(k, _)| k).collect();
@@ -158,8 +158,9 @@ impl Recorder {
         match self.backend {
             Backend::Gsr => {
                 let (tx, ctx, failed) = (self.tx.clone(), self.ctx.clone(), self.cannot_record.clone());
-                self.wait_for_session();
+                let before = self.session_worker.take();
                 self.session_worker = Some(thread::spawn(move || {
+                    join(before);
                     if let Err(e) = gsr_command("start-replay-recording", serde_json::json!({})) {
                         failed.store(true, Ordering::Relaxed);
                         let _ = tx.send(RecEvent::SessionError(format!("Couldn't start recording: {e}")));
@@ -185,7 +186,7 @@ impl Recorder {
     fn collect_segments(&mut self, dir: PathBuf, stop: Arc<AtomicBool>) {
         let (ring, tx, ctx, tracks) = (self.ring_dir.clone(), self.tx.clone(), self.ctx.clone(), self.tracks.clone());
         let started = crate::webcam::now();
-        self.wait_for_session();
+        let before = self.session_worker.take();
         self.session_worker = Some(thread::spawn(move || {
             let mut tape = SegmentTape { ring, dir, last: SystemTime::now(), count: 0 };
             while !stop.load(Ordering::Relaxed) {
@@ -197,6 +198,7 @@ impl Recorder {
                 Err(e) => RecEvent::SessionError(e),
             });
             ctx.request_repaint();
+            join(before);
         }));
     }
 
@@ -214,9 +216,7 @@ impl Recorder {
         let length = session.part.elapsed().as_secs_f64();
         let before = self.session_worker.take();
         self.session_worker = Some(thread::spawn(move || {
-            if let Some(h) = before {
-                let _ = h.join();
-            }
+            join(before);
             let started = Some(crate::webcam::now() - length);
             let result = gsr_command("stop-replay-recording", serde_json::json!({}));
             if more && let Err(e) = gsr_command("start-replay-recording", serde_json::json!({})) {
@@ -233,22 +233,16 @@ impl Recorder {
         }
     }
 
-    fn wait_for_session(&mut self) {
-        if let Some(h) = self.session_worker.take() {
-            let _ = h.join();
-        }
-    }
-
     pub fn stop(&mut self) {
-        if self.child.is_some() || self.session.is_some() {
-            self.end_part(false);
-            self.wait_for_session();
-        }
+        self.end_part(false);
+        let worker = self.session_worker.take();
         let child = self.child.take();
         let ring = (self.backend == Backend::Ffmpeg && !self.ring_dir.as_os_str().is_empty()).then(|| self.ring_dir.clone());
-        if child.is_some() || ring.is_some() {
-            self.wait_for_reaper();
+        if child.is_some() || ring.is_some() || worker.is_some() {
+            let before = self.reaper.take();
             self.reaper = Some(thread::spawn(move || {
+                join(before);
+                join(worker);
                 if let Some(mut c) = child {
                     unsafe {
                         libc::kill(c.id() as i32, libc::SIGINT);
@@ -299,11 +293,14 @@ impl Recorder {
                 let secs = secs.unwrap_or(self.replay_seconds).min(self.replay_seconds);
                 let tx = self.tx.clone();
                 let ctx = self.ctx.clone();
+                let stitching = self.stitching.clone();
+                stitching.fetch_add(1, Ordering::Relaxed);
                 thread::spawn(move || {
                     let _ = match stitch_ring(&ring, &out_dir, secs) {
                         Ok(p) => tx.send(RecEvent::Saved(p)),
                         Err(e) => tx.send(RecEvent::Error(e)),
                     };
+                    stitching.fetch_sub(1, Ordering::Relaxed);
                     ctx.request_repaint();
                 });
             }
@@ -325,6 +322,9 @@ impl Recorder {
             let tail: Vec<String> = self.log.lock().unwrap().iter().rev().take(6).rev().cloned().collect();
             let msg = if tail.is_empty() { format!("Recorder exited ({status})") } else { tail.join("\n") };
             self.child = None;
+            if self.session.as_ref().is_some_and(|s| s.segments.is_some()) {
+                self.end_part(false);
+            }
             self.session = None;
             self.state = RecState::Failed(msg);
         }
@@ -424,7 +424,7 @@ impl Recorder {
     fn spawn_log_reader(&self, err: impl std::io::Read + Send + 'static) {
         let log = self.log.clone();
         thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
+            for line in crate::process::lines(err) {
                 if debug() {
                     eprintln!("[recorder] {line}");
                 }
@@ -666,6 +666,30 @@ fn x11_screen_size() -> Option<(u32, u32)> {
     Some((it.next()??, it.next()??))
 }
 
+struct Snapshot(PathBuf);
+
+impl Snapshot {
+    fn new(ring: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = ring.join(format!("snapshot-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn join(worker: Option<thread::JoinHandle<()>>) {
+    if let Some(h) = worker {
+        let _ = h.join();
+    }
+}
+
 pub fn list_media(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).map_or_default(|rd| rd.flatten().map(|e| e.path()).filter(|p| crate::library::is_video(p)).collect())
 }
@@ -741,30 +765,27 @@ fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String
         return Err("The replay buffer is still empty.".into());
     }
     let need = (secs as usize).div_ceil(2) + 1;
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let snap = ring.join(format!("snapshot-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&snap);
-    std::fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
+    let snap = Snapshot::new(ring).map_err(|e| e.to_string())?;
     let mut take = vec![];
     for (i, (_, p)) in segs.iter().rev().enumerate() {
         if take.len() >= need {
             break;
         }
-        let dst = snap.join(format!("{i:04}.ts"));
-        let copied = std::fs::copy(p, &dst).is_ok();
-        let has_video = copied && crate::media::probe(&dst).is_some_and(|m| m.duration > 0.2);
-        if has_video {
-            take.push(dst);
+        let dst = snap.0.join(format!("{i:04}.ts"));
+        if std::fs::copy(p, &dst).is_ok()
+            && let Some(probe) = crate::media::probe(&dst).filter(|m| m.duration > 0.2)
+        {
+            take.push((dst, probe.duration));
         }
     }
     take.reverse();
     if take.is_empty() {
         return Err("The replay buffer is still empty.".into());
     }
-    let list = snap.join("concat.txt");
-    let body: String = take.iter().map(|p| format!("file '{}'\n", p.display())).collect();
+    let list = snap.0.join("concat.txt");
+    let body: String = take.iter().map(|(p, _)| format!("file '{}'\n", p.display())).collect();
     std::fs::write(&list, body).map_err(|e| e.to_string())?;
-    let total: f64 = take.iter().filter_map(|p| crate::media::probe(p)).map(|p| p.duration).sum();
+    let total: f64 = take.iter().map(|(_, seconds)| seconds).sum();
     let skip = (total - secs as f64).max(0.0);
     let name = jiff::ZonedDateTime::now().strftime("Replay_%Y-%m-%d_%H-%M-%S").to_string();
     let out = crate::library::claim_unique_path(out_dir, &name, "mp4").map_err(|e| e.to_string())?;
@@ -777,7 +798,6 @@ fn stitch_ring(ring: &Path, out_dir: &Path, secs: u32) -> Result<PathBuf, String
         .arg(&out)
         .status()
         .map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&snap);
     if st.success() {
         Ok(out)
     } else {

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub struct SettingsUi {
+    theme_group: Option<&'static str>,
     confirm_reset: bool,
     confirm_uninstall: bool,
     uninstall_clips: bool,
@@ -16,10 +17,17 @@ pub struct SettingsUi {
     update_auto: bool,
     update_plan: Option<crate::updater::Plan>,
     update_job: Option<crate::updater::Job>,
+    update_failed: Option<String>,
     autostart_err: Option<String>,
     pending_scale: Option<f32>,
     pub find: String,
     pub dev_scroll: Option<f32>,
+}
+
+impl SettingsUi {
+    pub fn after(update_failed: Option<String>) -> Self {
+        Self { update_failed, ..Self::default() }
+    }
 }
 
 type Pages = &'static [(SettingsPage, &'static str, &'static str)];
@@ -294,7 +302,7 @@ impl App {
                     p.rect_filled(rect, CornerRadius::same(R_SM), if sel { BG3() } else { BG1() });
                 }
                 if sel {
-                    theme::flag_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 5.0), Vec2::new(3.0, rect.height() - 10.0)));
+                    theme::ribbon_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 5.0), Vec2::new(3.0, rect.height() - 10.0)));
                 }
                 let color = if sel { WHITE() } else { TEXT() };
                 p.text(rect.left_center() + Vec2::new(14.0, 0.0), egui::Align2::LEFT_CENTER, *name, font_semi(13.5), color);
@@ -393,7 +401,7 @@ impl App {
             if self.cfg.controller != before.controller {
                 self.controller.set(&self.cfg.controller);
             }
-            self.cfg.save();
+            self.cfg_changed = Some(Instant::now());
         }
     }
 
@@ -504,15 +512,25 @@ impl App {
         card(ui, "Theme", |ui| {
             hint(ui, "Every decoration is drawn by MimiClip itself. Add your own pictures further down.");
             ui.add_space(6.0);
-            for group in ["Signature", "Anime", "Pride", "Minimal"] {
-                ui.label(RichText::new(group).font(font_semi(13.0)).color(TEXT()));
-                ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for group in std::iter::once(None).chain(themes::GROUPS.map(Some)) {
+                    ui.selectable_value(&mut self.settings_ui.theme_group, group, group.unwrap_or("All"));
+                }
+            });
+            ui.add_space(8.0);
+            let picked = self.settings_ui.theme_group;
+            for group in themes::GROUPS.into_iter().filter(|g| picked.is_none_or(|p| p == *g)) {
+                if picked.is_none() {
+                    theme::section_title(ui, group);
+                    ui.add_space(2.0);
+                }
                 let list: Vec<&Theme> = THEMES.iter().filter(|t| t.group == group).collect();
-                let w = 170.0;
-                let cols = ((ui.available_width() + 10.0) / (w + 10.0)).floor().max(1.0) as usize;
-                for row in list.chunks(cols) {
+                let room = ui.available_width() + THEME_GAP;
+                let cols = (room / (THEME_CARD + THEME_GAP)).floor().max(1.0);
+                let w = (room / cols - THEME_GAP).min(THEME_CARD * 1.5);
+                for row in list.chunks(cols as usize) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.spacing_mut().item_spacing.x = THEME_GAP;
                         for t in row {
                             if theme_card(ui, t, w, self.cfg.theme == t.id).clicked() {
                                 self.cfg.theme = t.id.to_string();
@@ -522,9 +540,9 @@ impl App {
                             }
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(THEME_GAP - 8.0);
                 }
-                ui.add_space(4.0);
+                ui.add_space(10.0);
             }
         });
 
@@ -562,7 +580,7 @@ impl App {
             theme::switch(ui, &mut self.cfg.log_in_sidebar, "Show the log terminal in the sidebar");
         });
         card(ui, "Decorations", |ui| {
-            theme::switch(ui, &mut self.cfg.decorations, "Show theme decorations (paws, hearts, petals …)");
+            theme::switch(ui, &mut self.cfg.decorations, "Show theme decorations (waves, stars, petals …)");
             when(ui, self.cfg.decorations, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Amount");
@@ -576,10 +594,10 @@ impl App {
                         .color(DIM()),
                     );
                 });
-                theme::switch(ui, &mut self.cfg.animations, "Animate them (falling petals, twinkling stars)");
+                theme::switch(ui, &mut self.cfg.animations, "Animate them (falling rain, twinkling stars)");
                 hint(ui, "Animations only run while you're using the MimiClip window, so they never cost anything while you play.");
             });
-            theme::switch(ui, &mut self.cfg.flag_ribbon, "Flag ribbon along the top of the window");
+            theme::switch(ui, &mut self.cfg.flag_ribbon, "Colour ribbon along the top of the window");
         });
 
         card(ui, "Colours", |ui| {
@@ -1012,7 +1030,7 @@ impl App {
                     hint(ui, "Restarting ends the replay buffer. Save a clip first if you want to keep the last few minutes.");
                 }
                 if theme::primary_button(ui, button, PINK(), true).clicked() {
-                    match crate::updater::finish(f) {
+                    match crate::updater::finish(f, &r.version) {
                         Ok(()) => self.quit(ui.ctx()),
                         Err(e) => self.toast(e, RED()),
                     }
@@ -1034,6 +1052,7 @@ impl App {
             j.cancel();
         }
         if start && let Some(p) = plan {
+            self.settings_ui.update_failed = None;
             self.settings_ui.update_job = Some(crate::updater::Job::start(p, r.version.clone(), ui.ctx().clone()));
         }
     }
@@ -1053,6 +1072,10 @@ impl App {
                 );
             });
             ui.add_space(6.0);
+            if let Some(why) = &self.settings_ui.update_failed {
+                ui.label(RichText::new(why).color(RED()));
+                ui.add_space(6.0);
+            }
             let available = match &self.settings_ui.update_result {
                 Some(Ok(Some(r))) if self.settings_ui.update_rx.is_none() => Some(r.clone()),
                 _ => None,
@@ -1196,14 +1219,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if theme::ghost_button(ui, "Re-test encoders").clicked() {
-                    crate::diagnostics::info("Encoder", "Manual hardware re-test requested");
-                    let (tx, rx) = channel();
-                    let c = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(encoders::detect());
-                        c.request_repaint();
-                    });
-                    self.enc_rx = Some(rx);
+                    self.test_encoders_again();
                     self.toast("Testing encoders…", DIM());
                 }
                 if theme::ghost_button(ui, "Clear thumbnail cache").clicked() {
@@ -1233,6 +1249,9 @@ impl App {
                         self.cfg = Config { clips_dir, ..Config::default() };
                         let _ = set_launch_at_login(false, false);
                         crate::recorder::set_debug(false);
+                        self.controller.set(&self.cfg.controller);
+                        #[cfg(windows)]
+                        hotkeys::rebind(Some(&self.cfg.hotkeys));
                         self.apply_theme(ui.ctx());
                         ui.ctx().set_zoom_factor(1.0);
                         self.settings_ui.confirm_reset = false;
@@ -1285,7 +1304,7 @@ impl App {
         let program = self.settings_ui.uninstall_program.get_or_insert_with(crate::uninstall::this_program).clone();
         let root = self.cfg.clips_dir.clone();
         let paths: Vec<PathBuf> = self.lib.clips.iter().map(|c| c.path.clone()).collect();
-        let clips = crate::uninstall::clip_files(&paths, &root);
+        let clips: HashSet<PathBuf> = crate::uninstall::clip_files(&paths, &root).into_iter().collect();
         let bytes: u64 = self.lib.clips.iter().filter(|c| clips.contains(&c.path)).map(|c| c.size).sum();
         card(ui, "Uninstall MimiClip", |ui| {
             hint(ui, "Removes MimiClip from this computer. MimiClip closes first, then these are removed:");
@@ -1407,111 +1426,81 @@ pub fn play_save_sound(cfg: &Config) {
     crate::process::spawn_detached(std::process::Command::new("canberra-gtk-play").args(["-i", "camera-shutter"]));
 }
 
+const THEME_CARD: f32 = 196.0;
+const THEME_GAP: f32 = 12.0;
+
 fn theme_card(ui: &mut egui::Ui, t: &Theme, w: f32, selected: bool) -> egui::Response {
-    let h = 128.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let p = ui.painter_at(rect.expand(3.0));
-    let pal = &t.pal;
-    let prev = Rect::from_min_size(rect.min, Vec2::new(w, 82.0));
-    let cr = CornerRadius::same(R_MD);
-    p.rect_filled(rect, cr, if resp.hovered() { BG2() } else { BG1() });
-    p.rect_filled(prev, CornerRadius { nw: R_MD, ne: R_MD, sw: 0, se: 0 }, pal.bg0);
-    p.rect_filled(Rect::from_min_size(prev.min, Vec2::new(40.0, prev.height())), CornerRadius { nw: R_MD, ..Default::default() }, pal.bg1);
-    for i in 0..3 {
-        let y = prev.top() + 22.0 + i as f32 * 14.0;
-        p.rect_filled(
-            Rect::from_min_size(Pos2::new(prev.left() + 7.0, y), Vec2::new(26.0, 6.0)),
-            CornerRadius::same(3),
-            if i == 0 { pal.accent } else { pal.bg3 },
-        );
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 164.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, t.name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
     }
-    let av = Pos2::new(prev.left() + 20.0, prev.top() + 11.0);
-    p.circle_filled(av, 5.0, pal.hi);
+    let p = ui.painter_at(rect.expand(1.0));
+    let pal = &t.pal;
+    let bar = |at: Pos2, w: f32, h: f32, col: Color32| p.rect_filled(Rect::from_min_size(at, Vec2::new(w, h)), h / 2.0, col);
+    let view = Rect::from_min_size(rect.min, Vec2::new(w, 108.0));
+    p.rect_filled(rect, CornerRadius::same(R_MD), if resp.hovered() { BG3() } else { BG2() });
+    p.rect_filled(view, CornerRadius { nw: R_MD, ne: R_MD, sw: 0, se: 0 }, pal.bg0);
+
+    let side = Rect::from_min_size(view.min, Vec2::new(40.0, view.height()));
+    p.rect_filled(side, CornerRadius { nw: R_MD, ..Default::default() }, pal.bg1);
+    let face = Pos2::new(side.center().x, side.top() + 24.0);
     if t.ears {
         for s in [-1.0f32, 1.0] {
-            p.add(egui::Shape::convex_polygon(
-                vec![av + Vec2::new(s * 4.5, -2.0), av + Vec2::new(s * 4.0, -8.0), av + Vec2::new(s * 1.0, -4.5)],
-                pal.accent,
-                Stroke::NONE,
-            ));
+            let ear = vec![face + Vec2::new(s * 6.5, -2.0), face + Vec2::new(s * 6.0, -11.0), face + Vec2::new(s * 1.0, -6.0)];
+            p.add(egui::Shape::convex_polygon(ear, pal.accent, Stroke::NONE));
         }
     }
-    let content = Rect::from_min_max(Pos2::new(prev.left() + 40.0, prev.top()), prev.max);
-    let pc = ui.painter_at(content);
-    for (i, d) in t.deco.iter().filter(|d| !matches!(d, themes::Deco::Stripes | themes::Deco::Grid)).take(3).enumerate() {
-        let c = content.left_top() + Vec2::new(22.0 + i as f32 * 36.0, 52.0 - (i % 2) as f32 * 14.0);
+    p.circle_filled(face, 7.0, pal.accent);
+    p.circle_filled(face, 3.5, pal.bg1);
+    for i in 0..4 {
+        let at = Pos2::new(side.left() + 9.0, side.top() + 42.0 + i as f32 * 14.0);
+        bar(at, 22.0, 5.0, if i == 0 { pal.accent2 } else { pal.faint });
+    }
+
+    let main = Rect::from_min_max(Pos2::new(side.right(), view.top()), view.max);
+    let art = ui.painter_at(main);
+    let o = themes::DecoOpts { time: 0.0, animate: false, density: 1.0, strength: 0.5 };
+    themes::header_art(&art, main, t, pal, &o);
+    let marks = t.deco.iter().filter(|d| !d.is_scene()).cycle().take(if t.deco.iter().all(|d| d.is_scene()) { 0 } else { 3 });
+    for (i, d) in marks.enumerate() {
+        let at = main.left_top() + Vec2::new(main.width() * (0.44 + i as f32 * 0.19), 40.0 - (i % 2) as f32 * 13.0);
         let col = if i % 2 == 0 { pal.accent } else { pal.accent2 };
-        themes::draw(&pc, *d, c, 9.0, -0.3 + i as f32 * 0.4, col.gamma_multiply(0.85), pal.bg0);
+        themes::draw(&art, *d, at, 9.0, -0.3 + i as f32 * 0.4, col, pal.bg0);
     }
-    if t.deco.contains(&themes::Deco::Stripes) {
-        for i in 0..4 {
-            let x = content.right() - 46.0 + i as f32 * 10.0;
-            let col = [pal.accent2, pal.hi, pal.accent2, pal.accent][i];
-            pc.line_segment(
-                [Pos2::new(x, content.bottom()), Pos2::new(x + 26.0, content.top())],
-                Stroke::new(3.5, col.gamma_multiply(0.5)),
-            );
-        }
+    bar(main.left_top() + Vec2::new(10.0, 15.0), 38.0, 6.0, pal.text);
+    bar(main.left_top() + Vec2::new(10.0, 26.0), 26.0, 4.0, pal.dim);
+    let tile = (main.width() - 28.0) / 2.0;
+    for (i, col) in [pal.accent, pal.accent2].into_iter().enumerate() {
+        let clip =
+            Rect::from_min_size(Pos2::new(main.left() + 10.0 + i as f32 * (tile + 8.0), main.bottom() - 48.0), Vec2::new(tile, 38.0));
+        p.rect(clip, CornerRadius::same(5), pal.bg2, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+        bar(clip.left_top() + Vec2::new(7.0, 9.0), tile * 0.6, 5.0, pal.text);
+        bar(clip.left_top() + Vec2::new(7.0, 23.0), tile * 0.42, 7.0, col);
     }
-    if t.deco.contains(&themes::Deco::Grid) {
-        let hz = content.top() + content.height() * 0.62;
-        for i in 0..7 {
-            let x = content.left() + content.width() * i as f32 / 6.0;
-            pc.line_segment(
-                [Pos2::new(content.center().x, hz), Pos2::new(x, content.bottom())],
-                Stroke::new(1.0, pal.accent.gamma_multiply(0.5)),
-            );
-        }
-        for j in 1..4 {
-            let y = hz + (content.bottom() - hz) * (j as f32 / 4.0).powf(1.6);
-            pc.line_segment(
-                [Pos2::new(content.left(), y), Pos2::new(content.right(), y)],
-                Stroke::new(1.0, pal.accent.gamma_multiply(0.5)),
-            );
-        }
+
+    let band = view.width() / t.ribbon.len() as f32;
+    for (i, c) in t.ribbon.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(view.left() + band * i as f32, view.bottom()), Vec2::new(band + 0.5, 4.0));
+        p.rect_filled(r.intersect(rect), 0.0, *c);
     }
-    p.rect_filled(
-        Rect::from_min_size(Pos2::new(prev.right() - 52.0, prev.top() + 12.0), Vec2::new(40.0, 12.0)),
-        CornerRadius::same(4),
-        pal.accent,
-    );
-    p.text(Pos2::new(prev.right() - 12.0, prev.top() + 32.0), egui::Align2::RIGHT_TOP, "4.2 MB", mono(9.5), pal.accent2);
-    let n = t.flag.len();
-    let fw = prev.width() / n as f32;
-    for (i, c) in t.flag.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(prev.left() + fw * i as f32, prev.top()), Vec2::new(fw + 0.5, 4.0));
-        p.rect_filled(r, 0.0, *c);
-    }
-    p.text(
-        Pos2::new(rect.left() + 10.0, prev.bottom() + 8.0),
-        egui::Align2::LEFT_TOP,
-        t.name,
-        font_semi(13.0),
-        if selected { WHITE() } else { TEXT() },
-    );
-    let blurb = ui.painter().layout(t.blurb.to_string(), font(10.5), DIM(), w - 20.0);
-    let first = blurb.rows.first().map_or_default(|r| r.text());
-    let shown = if blurb.rows.len() > 1 { format!("{}…", first.trim_end()) } else { first };
-    p.text(Pos2::new(rect.left() + 10.0, prev.bottom() + 27.0), egui::Align2::LEFT_TOP, shown, font(10.5), DIM());
-    theme::stroke_rect(
-        &p,
-        rect,
-        R_MD,
-        if selected {
-            Stroke::new(2.0, BLUE())
-        } else if resp.hovered() {
-            Stroke::new(1.0, BLUE().gamma_multiply(0.6))
-        } else {
-            Stroke::new(1.0, LINE())
-        },
-    );
+    p.text(Pos2::new(rect.left() + 12.0, view.bottom() + 11.0), egui::Align2::LEFT_TOP, t.name, font_semi(14.0), TEXT());
+    let blurb = p.layout(t.blurb.to_string(), font(11.0), DIM(), w * 2.0);
+    let fits = blurb.size().x <= w - 24.0;
+    p.with_clip_rect(rect.shrink2(Vec2::new(12.0, 0.0))).galley(Pos2::new(rect.left() + 12.0, view.bottom() + 32.0), blurb, DIM());
+    let edge = match (selected, resp.hovered() || resp.has_focus()) {
+        (true, _) => Stroke::new(2.0, BLUE()),
+        (_, true) => Stroke::new(1.0, BLUE()),
+        _ => Stroke::new(1.0, LINE()),
+    };
+    theme::stroke_rect(&p, rect, R_MD, edge);
     if selected {
-        let c = Pos2::new(rect.right() - 14.0, rect.top() + 14.0);
+        let c = Pos2::new(rect.right() - 18.0, view.bottom() + 20.0);
         p.circle_filled(c, 9.0, BLUE());
         p.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)], Stroke::new(2.0, BG0()));
         p.line_segment([c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)], Stroke::new(2.0, BG0()));
     }
-    resp.on_hover_text(t.blurb)
+    if fits { resp } else { resp.on_hover_text(t.blurb) }
 }
 
 #[cfg(test)]

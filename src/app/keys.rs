@@ -4,6 +4,10 @@ use crate::controller::Action;
 impl App {
     pub(super) fn poll_key_capture(&mut self, ctx: &egui::Context) {
         let Some(action) = self.key_capture else { return };
+        if self.view != View::Settings || self.settings_page != SettingsPage::Hotkeys {
+            self.end_key_capture();
+            return;
+        }
         let pressed = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),

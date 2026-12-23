@@ -21,7 +21,7 @@ const ENTRIES: &[Entry] = &[
     e(General, "When a clip is saved", "Open new clips in the editor", "after saving edit"),
     e(General, "Discord status", "Discord status", "rich presence playing activity rpc"),
     e(General, "Library", "Ask before deleting clips", "confirm trash remove"),
-    e(Appearance, "Theme", "Theme", "skin style look dark anime pride"),
+    e(Appearance, "Theme", "Theme", "skin style look colour color dark black anime cute gaming neon nature simple pride"),
     e(Appearance, "Size & layout", "Interface size", "zoom scale text font bigger smaller"),
     e(Appearance, "Size & layout", "Clip card size", "thumbnails grid bigger smaller"),
     e(Appearance, "Size & layout", "Clips page header", "banner top hide small large"),
@@ -39,9 +39,11 @@ const ENTRIES: &[Entry] = &[
     e(Recording, "Video", "Monitor", "screen display capture desktop"),
     e(Recording, "Video", "Video quality", "bitrate size sharp"),
     #[cfg(windows)]
-    e(Recording, "Video", "Picture size", "resolution 1080p 1440p 720p 4k native scale smaller gpu"),
+    e(Recording, "Video", "Picture size", "resolution 1080p 1440p 900p 720p 4k native scale smaller gpu"),
     #[cfg(windows)]
     e(Recording, "Video", "Graphics card use", "gpu usage percent limit load lag performance fps drops light"),
+    #[cfg(windows)]
+    e(Recording, "Video", "How small Auto may go", "smallest picture size 1080p 900p 720p gpu usage"),
     e(Recording, "Video", "Frame rate", "fps 60 120 144 240 smooth"),
     e(Recording, "Video", "Replay length", "seconds minutes buffer how long clip"),
     e(Recording, "Video", "Mouse cursor", "pointer show hide"),
@@ -50,6 +52,8 @@ const ENTRIES: &[Entry] = &[
     e(Recording, "More video options", "Keep the buffer in RAM or on disk", "memory ssd"),
     #[cfg(windows)]
     e(Recording, "More video options", "Encoder effort", "preset light balanced quality gpu usage nvenc amf quick sync"),
+    #[cfg(windows)]
+    e(Recording, "More video options", "Encoder speed", "amd amf power saving full gpu usage percent watt"),
     #[cfg(windows)]
     e(Recording, "More video options", "Frame timing", "steady constant variable frame rate vfr cfr premiere davinci resolve"),
     #[cfg(windows)]

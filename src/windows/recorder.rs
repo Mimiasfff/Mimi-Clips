@@ -26,7 +26,7 @@ use eframe::egui::Context;
 use stage::{capture, target};
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader},
+    io::BufReader,
     os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -127,7 +127,7 @@ struct Signs {
 struct Session {
     child: Child,
     _job: OwnedHandle,
-    reader: thread::JoinHandle<()>,
+    reader: thread::JoinHandle<Receiver<Order>>,
     orders: Sender<Order>,
     path: String,
     cfg: Config,
@@ -151,6 +151,17 @@ impl View {
     }
 }
 
+type Writers = Arc<Mutex<Vec<thread::JoinHandle<()>>>>;
+
+fn clear_leftovers(ring: &std::path::Path) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for old in std::fs::read_dir(ring).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_file(old.path());
+        }
+    });
+}
+
 pub struct Recorder {
     session: Option<Session>,
     pub state: RecState,
@@ -160,6 +171,7 @@ pub struct Recorder {
     ctx: Context,
     log: Log,
     pending: Arc<AtomicUsize>,
+    writers: Writers,
     recording: Arc<AtomicBool>,
     recorded: Arc<AtomicU64>,
     started_white: Option<u32>,
@@ -313,6 +325,10 @@ fn recording_preset(cfg: &Config, enc: &Encoder, args: &mut encoders::EncoderArg
                 Effort::Balanced => change(&mut args.codec, "-quality", "balanced"),
                 Effort::Quality => {}
             }
+            if cfg.full_speed {
+                let fastest = if enc.codec == encoders::Codec::Av1 { "lowest_latency" } else { "1" };
+                args.codec.extend(["-latency".into(), fastest.into()]);
+            }
             args.codec.extend(["-forced_idr".into(), "1".into()]);
         }
         Api::Nvenc => {
@@ -396,7 +412,8 @@ fn command_for_display(cfg: &Config, enc: &Encoder, count: usize, route: Route, 
         gpu_filter(enc.api).filter(|_| route == Route::Gpu && !cfg.compatibility_capture && w.is_multiple_of(2) && h.is_multiple_of(2));
     recording_preset(cfg, enc, &mut args);
     let preset = args.codec.windows(2).find(|p| matches!(p[0].as_str(), "-preset" | "-quality")).map_or("default", |p| p[1].as_str());
-    diag::detail("Encoder", format!("{} | target {kbps} kbps | preset {preset}", enc.label()));
+    let speed = if args.codec.iter().any(|a| a == "-latency") { " | full speed" } else { "" };
+    diag::detail("Encoder", format!("{} | target {kbps} kbps | preset {preset}{speed}", enc.label()));
     if enc.name == "libx264" || enc.name == "libx265" {
         for a in &mut args.codec {
             if a == "fast" {
@@ -501,6 +518,7 @@ impl Recorder {
             ctx,
             log: Log::default(),
             pending: Default::default(),
+            writers: Default::default(),
             recording: Default::default(),
             recorded: Default::default(),
             started_white: None,
@@ -562,7 +580,8 @@ impl Recorder {
         let tracks: Vec<AudioTrack> = cfg.audio_tracks.iter().filter(|t| t.enabled).take(4).cloned().collect();
         self.tracks = if cfg.merge_audio && tracks.len() > 1 { vec![TrackKind::Game] } else { tracks.iter().map(|t| t.kind).collect() };
         diag::detail("Audio", format!("Enabled {:?} | merge={}", tracks.iter().map(|t| t.kind).collect::<Vec<_>>(), cfg.merge_audio));
-        let (view, mut auto) = view(cfg, enc)?;
+        let (view, auto) = view(cfg, enc)?;
+        let mut auto = auto.filter(|_| cfg.full_speed || enc.api != Api::Amf);
         let began = view.began;
         let (mut cmd, route) = command_for_display(cfg, enc, tracks.len(), wanted, &view);
         if wanted == Route::Gpu && route == Route::Cpu {
@@ -581,11 +600,12 @@ impl Recorder {
         );
         let signs = Arc::new(Signs::default());
         let wait = if cfg.steady_fps { self.longest_wait.min(LONGEST_STEADY_WAIT) } else { self.longest_wait };
-        let dir = cfg.clips_dir.join(".replays");
+        let dir = cfg.clips_dir.join(crate::config::REPLAYS_DIR);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let disk = (!cfg.replay_in_ram).then(|| crate::config::cache_dir().join("ring"));
         if let Some(d) = &disk {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            clear_leftovers(d);
         }
         let mut ring = ring::Ring::new(cfg.replay_seconds.clamp(1, 600), disk);
         if debug() {
@@ -601,7 +621,7 @@ impl Recorder {
         let log = self.log.clone();
         thread::spawn(move || {
             let mut last = None;
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
+            for line in crate::process::lines(err) {
                 let reason = diag::failure(&line);
                 if last != Some(reason) {
                     diag::error("FFmpeg", reason);
@@ -653,7 +673,7 @@ impl Recorder {
         let mut input = BufReader::new(child.stdout.take().unwrap());
         let (orders, requests) = channel::<Order>();
         let (recording, recorded) = (self.recording.clone(), self.recorded.clone());
-        let tracks = self.tracks.clone();
+        let (tracks, writers) = (self.tracks.clone(), self.writers.clone());
         let (tx, ctx, pending, log) = (self.tx.clone(), self.ctx.clone(), self.pending.clone(), self.log.clone());
         let process = child.as_handle().try_clone_to_owned().ok();
         let size = view.picture();
@@ -662,14 +682,14 @@ impl Recorder {
         let reader = thread::spawn(move || {
             let start = Instant::now();
             let nudge = corner.map(|(x, y)| nudge::Nudge::start(x, y));
-            let mut graphics = process.as_ref().map(|p| load::Meter::new(p.as_raw_handle()));
-            let mut window = load::Meter::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() });
+            let graphics = process.as_ref().and_then(|p| p.try_clone().ok()).map(load::Watch::start);
+            let window = load::ourselves().map(load::Watch::start);
             let mut sample = start;
             let mut last = start;
             let mut ticks = process.as_ref().and_then(cpu_ticks);
             let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
             let mut received = 0u64;
-            let mut writers: Vec<thread::JoinHandle<()>> = vec![];
+            let write = |h| writers.lock().unwrap().push(h);
             let mut clock = ring::Clock::new(view.origin);
             let mut session: Option<(tape::Tape, u32)> = None;
             let hand_over = |tape: tape::Tape, started: Option<f64>, more: bool| {
@@ -711,7 +731,7 @@ impl Recorder {
                         let full = split > 0 && at - tape.first >= f64::from(split) * 60.0;
                         let started = Some(clock.real(tape.first));
                         if full && let Some(begin) = ring.snapshot(1) {
-                            writers.push(hand_over(tape, started, true));
+                            write(hand_over(tape, started, true));
                             match tape::Tape::start(&dir, begin, recorded.clone()) {
                                 Ok(next) => session = Some((next, split)),
                                 Err(e) => {
@@ -723,7 +743,7 @@ impl Recorder {
                         } else {
                             diag::error("Session", "The drive can't keep up, recording stopped");
                             let _ = tx.send(RecEvent::SessionError("Recording stopped, because the drive couldn't keep up.".into()));
-                            writers.push(hand_over(tape, started, false));
+                            write(hand_over(tape, started, false));
                         }
                         recording.store(session.is_some(), Ordering::Relaxed);
                     }
@@ -735,7 +755,7 @@ impl Recorder {
                             (Some(now), Some(before)) => format!("{:.2}%", now.saturating_sub(before) as f64 / 100000.0 / elapsed / cores),
                             _ => "unknown".into(),
                         };
-                        let load = graphics.as_mut().and_then(load::Meter::read);
+                        let load = graphics.as_ref().and_then(load::Watch::read);
                         let busy = |l: Option<load::Load>| l.map_or("unknown".into(), |l| format!("{:.1}% {}", l.percent, l.engine));
                         diag::detail(
                             "Replay",
@@ -743,7 +763,7 @@ impl Recorder {
                                 "{received} fragments | {count} buffered | {:.1} MiB | app + recorder CPU {cpu} | graphics {} | window {} | {} saves pending",
                                 bytes as f64 / 1048576.,
                                 busy(load),
-                                busy(window.read()),
+                                busy(window.as_ref().and_then(load::Watch::read)),
                                 pending.load(Ordering::Relaxed)
                             ),
                         );
@@ -761,7 +781,7 @@ impl Recorder {
                         sample = last;
                     }
                 }
-                writers.retain(|h| !h.is_finished());
+                writers.lock().unwrap().retain(|h| !h.is_finished());
                 for order in requests.try_iter() {
                     let mut request = match order {
                         Order::Save(request) => request,
@@ -786,7 +806,7 @@ impl Recorder {
                         Order::Finish => {
                             if let Some((tape, _)) = session.take() {
                                 let started = Some(clock.real(tape.first));
-                                writers.push(hand_over(tape, started, false));
+                                write(hand_over(tape, started, false));
                             }
                             recording.store(false, Ordering::Relaxed);
                             continue;
@@ -800,7 +820,7 @@ impl Recorder {
                     let (snap, dir, tx, ctx, pending) =
                         (ring.snapshot(request.seconds), dir.clone(), tx.clone(), ctx.clone(), pending.clone());
                     request.started = snap.as_ref().and_then(|s| s.start()).map(|s| clock.real(s));
-                    writers.push(thread::spawn(move || {
+                    write(thread::spawn(move || {
                         let now = Instant::now();
                         let result =
                             snap.ok_or_else(|| std::io::Error::other("The replay buffer is still empty.")).and_then(|s| s.save(&dir));
@@ -826,13 +846,11 @@ impl Recorder {
             }
             if let Some((tape, _)) = session.take() {
                 let started = Some(clock.real(tape.first));
-                writers.push(hand_over(tape, started, false));
+                write(hand_over(tape, started, false));
             }
             recording.store(false, Ordering::Relaxed);
-            for h in writers {
-                let _ = h.join();
-            }
             ctx.request_repaint();
+            requests
         });
         Ok(Session { child, _job: job, reader, orders, path, cfg: cfg.clone(), enc: enc.clone(), route, others: queue, size, signs })
     }
@@ -862,8 +880,11 @@ impl Recorder {
     }
     pub fn record(&mut self, include: u32, split: u32) -> bool {
         self.recorded.store(0, Ordering::Relaxed);
+        self.recording.store(true, Ordering::Relaxed);
         let ok = self.order(Order::Record { include, split });
-        self.recording.store(ok, Ordering::Relaxed);
+        if !ok {
+            self.recording.store(false, Ordering::Relaxed);
+        }
         ok
     }
     pub fn finish_recording(&mut self) {
@@ -877,13 +898,23 @@ impl Recorder {
     }
     pub fn stop_and_wait(&mut self) {
         self.stop();
+        let writers = std::mem::take(&mut *self.writers.lock().unwrap());
+        for h in writers {
+            let _ = h.join();
+        }
     }
     pub fn stop(&mut self) {
         if let Some(mut s) = self.session.take() {
             diag::info("Recorder", format!("Stopping | {}", s.path));
             let _ = s.child.kill();
             let _ = s.child.wait();
-            let _ = s.reader.join();
+            for order in s.reader.join().iter().flat_map(Receiver::try_iter) {
+                if matches!(order, Order::Save(_)) {
+                    self.pending.fetch_sub(1, Ordering::Relaxed);
+                    let _ = self.tx.send(RecEvent::Error("Recording stopped before that clip could be saved.".into()));
+                }
+            }
+            self.recording.store(false, Ordering::Relaxed);
         }
         self.state = RecState::Idle;
     }
@@ -935,7 +966,7 @@ impl Recorder {
 }
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_and_wait();
     }
 }
 
@@ -1146,7 +1177,7 @@ mod tests {
         make(&Config { effort: Effort::Quality, ..cfg.clone() }, true);
         make(&Config { compatibility_capture: true, ..cfg }, true);
         let export = encoders::encoder_args(&enc, RateControl::Bitrate { kbps: 26542, two_pass_ok: false }, 60);
-        assert!(export.codec.windows(2).any(|w| w == ["-quality", "quality"]));
+        assert!(export.codec.windows(2).any(|w| w == ["-quality", "quality"]) && !export.codec.contains(&"-latency".to_string()));
     }
 
     #[test]
@@ -1243,6 +1274,10 @@ mod tests {
                         _ => {
                             assert!(graph.contains("vpp_amf"));
                             assert_eq!(get("-quality"), pick("speed", "balanced", "quality"));
+                            assert_eq!(get("-latency"), if codec == encoders::Codec::Av1 { "lowest_latency" } else { "1" });
+                            let saving = Config { full_speed: false, ..cfg.clone() };
+                            let slower = words(&command_for_display(&saving, &enc, 4, Route::Gpu, &view).0);
+                            assert!(!slower.contains(&"-latency".to_string()), "the driver decides");
                         }
                     }
                     let (fallback, slow) = command_for_display(&cfg, &enc, 4, Route::Cpu, &view);

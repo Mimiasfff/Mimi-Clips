@@ -103,7 +103,7 @@ pub fn render(title: &str, body: &str) -> Pixels {
     let mut canvas = Canvas::new(Vec2::new(W, H), SCALE as f32);
     let kitty = image::load_from_memory(crate::app::KITTY_PNG).ok().map(|i| {
         let i = i.resize(96, 96, image::imageops::FilterType::Lanczos3).to_rgba8();
-        let picture = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+        let picture = crate::media::pixels(&i);
         canvas.ctx.load_texture("kitty", picture, egui::TextureOptions::LINEAR)
     });
     let px = canvas.draw(|p, screen| paint(p, screen, title, body, kitty.as_ref()));
@@ -121,7 +121,7 @@ fn paint(p: &egui::Painter, screen: Rect, title: &str, body: &str, kitty: Option
     p.rect_filled(r, CornerRadius::same(R_LG), BG1().gamma_multiply(0.97));
     p.rect_stroke(r, CornerRadius::same(R_LG), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
     let band = Rect::from_min_size(Pos2::new(r.left() + 9.0, r.top() + 14.0), Vec2::new(5.0, r.height() - 28.0));
-    theme::flag_bands(p, band, CornerRadius::same(3));
+    theme::ribbon_bands(p, band, CornerRadius::same(3));
     let mut x = r.left() + 24.0;
     if let Some(k) = kitty {
         let s = r.height() - 22.0;

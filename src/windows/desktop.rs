@@ -156,56 +156,134 @@ pub fn gpu_names() -> Vec<String> {
     names
 }
 
-pub fn process_path(pid: u32) -> Option<PathBuf> {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut buf = vec![0u16; 32768];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
-        CloseHandle(process);
-        (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
-    }
-}
-pub fn running_path(pid: u32) -> Option<PathBuf> {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut code = 0;
-        let alive = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
-        CloseHandle(process);
-        if alive { process_path(pid) } else { None }
+struct Process(HANDLE);
+
+impl Process {
+    fn open(pid: u32) -> Option<Self> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then_some(Self(handle))
     }
 }
 
-pub fn front_pid() -> u32 {
-    let mut pid = 0;
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub fn process_path(pid: u32) -> Option<PathBuf> {
+    let process = Process::open(pid)?;
+    let mut buf = vec![0u16; 32768];
+    let mut size = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process.0, 0, buf.as_mut_ptr(), &mut size) };
+    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+}
+
+pub fn is_running(pid: u32) -> bool {
+    let Some(process) = Process::open(pid) else { return program_name(pid).is_some() };
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
+}
+
+fn program_name(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(all, &mut entry);
+        while more != 0 && entry.th32ProcessID != pid {
+            more = Process32NextW(all, &mut entry);
+        }
+        CloseHandle(all);
+        (more != 0).then(|| PathBuf::from(string(&entry.szExeFile)))
+    }
+}
+
+pub struct Window {
+    pub pid: u32,
+    pub path: PathBuf,
+    handle: HWND,
+}
+
+impl Window {
+    pub fn of(handle: HWND, pid: u32) -> Option<Self> {
+        let path = process_path(pid).or_else(|| program_name(pid))?;
+        Some(Self { pid, path, handle })
+    }
+
+    pub fn title(&self) -> String {
+        let mut text = [0u16; 256];
+        unsafe { GetWindowTextW(self.handle, text.as_mut_ptr(), text.len() as i32) };
+        string(&text)
+    }
+
+    pub fn fills_screen(&self) -> bool {
+        !is_store_frame(self.handle) && (fills_screen(self.handle) || has_the_screen_to_itself())
+    }
+}
+
+fn is_store_frame(window: HWND) -> bool {
+    let mut class = [0u16; 64];
+    unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+    string(&class) == "ApplicationFrameWindow"
+}
+
+fn owner(window: HWND) -> u32 {
+    unsafe extern "system" fn inside(child: HWND, data: LPARAM) -> i32 {
+        let (frame, found) = unsafe { &mut *(data as *mut (u32, u32)) };
+        unsafe { GetWindowThreadProcessId(child, found) };
+        i32::from(found == frame)
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    if pid != 0 && is_store_frame(window) {
+        let mut pids = (pid, pid);
+        unsafe { EnumChildWindows(window, Some(inside), &mut pids as *mut _ as isize) };
+        return pids.1;
     }
     pid
 }
 
-pub struct Front {
-    pub pid: u32,
-    pub path: PathBuf,
-    pub fills_screen: bool,
+pub fn front_pid() -> u32 {
+    owner(unsafe { GetForegroundWindow() })
 }
 
-pub fn front() -> Option<Front> {
-    let mut pid = 0;
-    let window = unsafe { GetForegroundWindow() };
-    unsafe {
-        GetWindowThreadProcessId(window, &mut pid);
+pub fn front() -> Option<Window> {
+    let handle = unsafe { GetForegroundWindow() };
+    let pid = owner(handle);
+    if handle.is_null() || pid == 0 || pid == std::process::id() { None } else { Window::of(handle, pid) }
+}
+
+pub fn windows() -> Vec<(HWND, u32)> {
+    unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> i32 {
+        let list = unsafe { &mut *(data as *mut Vec<(HWND, u32)>) };
+        let tool = unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 } & WS_EX_TOOLWINDOW != 0;
+        if !tool && unsafe { IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null() } && !is_store_frame(window) {
+            let mut r = RECT::default();
+            let mut pid = 0;
+            unsafe {
+                GetWindowRect(window, &mut r);
+                GetWindowThreadProcessId(window, &mut pid);
+            }
+            let big = r.right - r.left >= 320 && r.bottom - r.top >= 240;
+            if pid != std::process::id() && (big || unsafe { IsIconic(window) } != 0) {
+                list.push((window, pid));
+            }
+        }
+        1
     }
-    if window.is_null() || pid == std::process::id() {
-        return None;
-    }
-    Some(Front { pid, path: process_path(pid)?, fills_screen: fills_screen(window) })
+    let mut list = vec![];
+    unsafe { EnumWindows(Some(collect), &mut list as *mut _ as isize) };
+    list
+}
+
+fn has_the_screen_to_itself() -> bool {
+    use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    let mut state = 0;
+    unsafe { SHQueryUserNotificationState(&mut state) >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN }
 }
 
 fn fills_screen(window: HWND) -> bool {
@@ -283,7 +361,7 @@ pub fn notify(title: &str, body: &str, icon: Option<&std::path::Path>) {
         if let Some(path) = icon {
             key.set_string("IconUri", path.to_string_lossy())?;
         }
-        let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let escape = |s: &str| s.replace(|c: char| c.is_control(), " ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let xml = XmlDocument::new()?;
         xml.LoadXml(&format!(r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><audio silent="true"/></toast>"#,escape(title),escape(body)).into())?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::SESSION_PREFIX;
+use crate::config::{RECOVERED_PREFIX, SESSION_PREFIX};
 use crate::recorder::Recorded;
 use crate::webcam::now;
 
@@ -17,9 +17,12 @@ pub(super) struct SessionState {
 }
 
 pub(super) fn leftovers(clips_dir: &Path) -> Vec<PathBuf> {
-    let staging = clips_dir.join(".replays");
+    let staging = clips_dir.join(crate::config::REPLAYS_DIR);
     let files = |dir: &Path| std::fs::read_dir(dir).map_or_default(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>());
-    let ours = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(SESSION_PREFIX));
+    let ours = |p: &PathBuf| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        [SESSION_PREFIX, RECOVERED_PREFIX].iter().any(|start| name.starts_with(start))
+    };
     let mut found: Vec<PathBuf> = files(&staging).into_iter().filter(ours).collect();
     found.extend(files(&staging.join("sessions")));
     found.retain(|p| crate::library::is_video(p));
@@ -27,7 +30,12 @@ pub(super) fn leftovers(clips_dir: &Path) -> Vec<PathBuf> {
 }
 
 fn recover(path: &Path) -> Option<Recorded> {
-    let fixed = path.with_file_name(format!("Recovered_{}.mp4", path.file_stem()?.to_string_lossy()));
+    let name = path.file_stem()?.to_string_lossy();
+    let rescued = |path: PathBuf, seconds: f64| Recorded { path, started: None, seconds, tracks: vec![], more: false };
+    if name.starts_with(RECOVERED_PREFIX) {
+        return Some(rescued(path.to_path_buf(), crate::media::probe(path)?.duration));
+    }
+    let fixed = path.with_file_name(format!("Fixing_{name}.mp4"));
     let made = crate::process::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(path)
@@ -40,8 +48,10 @@ fn recover(path: &Path) -> Option<Recorded> {
         let _ = std::fs::remove_file(&fixed);
         return None;
     };
+    let done = path.with_file_name(format!("{RECOVERED_PREFIX}{name}.mp4"));
+    std::fs::rename(&fixed, &done).ok()?;
     let _ = std::fs::remove_file(path);
-    Some(Recorded { path: fixed, started: None, seconds, tracks: vec![], more: false })
+    Some(rescued(done, seconds))
 }
 
 impl App {
@@ -147,7 +157,10 @@ impl App {
                 && self.rec.is_running()
                 && let Some(game) = game
             {
-                self.start_session(Some(game));
+                self.start_session(Some(game.clone()));
+                if !self.in_session() {
+                    self.session.held = Some(game);
+                }
             }
             return;
         };
@@ -295,7 +308,7 @@ mod tests {
     #[test]
     fn finds_only_our_unfinished_recordings() {
         let dir = std::env::temp_dir().join(format!("mimiclip-left-{}", std::process::id()));
-        let staging = dir.join(".replays");
+        let staging = dir.join(crate::config::REPLAYS_DIR);
         std::fs::create_dir_all(staging.join("sessions")).unwrap();
         for f in ["Session_1.mp4", "Replay_1.mp4", "Session_note.txt", "sessions/Video_1.mp4"] {
             std::fs::write(staging.join(f), b"x").unwrap();

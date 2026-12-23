@@ -1,5 +1,4 @@
 use crate::config::WebcamSettings;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
@@ -209,7 +208,7 @@ impl CamRecorder {
                 if let Some(err) = child.stderr.take() {
                     let keep = errors.clone();
                     std::thread::spawn(move || {
-                        for line in BufReader::new(err).lines().map_while(Result::ok) {
+                        for line in crate::process::lines(err) {
                             if let Ok(mut k) = keep.lock() {
                                 k.push(line.trim().to_string());
                                 let extra = k.len().saturating_sub(3);

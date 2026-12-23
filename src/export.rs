@@ -586,6 +586,7 @@ struct Graph {
 }
 
 const STALLED: &str = "The encoder stopped responding.";
+const MOST_INPUTS: usize = 6;
 const STALL_AFTER: Duration = Duration::from_secs(180);
 
 struct Layer {
@@ -784,7 +785,8 @@ impl Run {
         self.ffmpeg(cmd, plan.duration, 0.0, 0.4)?;
 
         self.set("Making the GIF…", 0.4);
-        let inputs = 1 + plan.look.overlays.len() + self.layers(plan).len();
+        let parts = if self.far_apart() { self.input.segments.len() } else { 0 };
+        let inputs = 1 + plan.look.overlays.len() + self.layers(plan).len() + parts;
         let dither = match gif.dither {
             GifDither::None => "none",
             GifDither::Pattern => "bayer:bayer_scale=3",
@@ -798,6 +800,13 @@ impl Run {
         cmd.args(["-filter_complex", &second.filters, "-map", "[vout]", "-loop", if gif.repeat { "0" } else { "-1" }]).arg(&self.input.out);
         self.ffmpeg(cmd, plan.duration, 0.4, 1.0)?;
         output_size(&self.input.out)
+    }
+
+    fn far_apart(&self) -> bool {
+        let segments = &self.input.segments;
+        let span = segments[segments.len() - 1].1 - segments[0].0;
+        let kept: f64 = segments.iter().map(|(a, b, _)| b - a).sum();
+        (2..=MOST_INPUTS).contains(&segments.len()) && span - kept > kept.max(5.0)
     }
 
     fn single(&self) -> bool {
@@ -839,7 +848,14 @@ impl Run {
             }
             out
         };
-        fc.push_str(&cut("[0:v:0]", "v"));
+        if self.far_apart() {
+            let base = first_layer + layers.len();
+            for (i, (a, b, speed)) in local.iter().enumerate() {
+                fc.push_str(&format!("[{}:v:0]trim=end={:.3},setpts=(PTS-STARTPTS)/{}[v{i}];", base + i, b - a, speed.rate()));
+            }
+        } else {
+            fc.push_str(&cut("[0:v:0]", "v"));
+        }
         if audio {
             let split: String = (0..n).map(|i| format!("[as{i}]")).collect();
             fc.push_str(&format!("[amix]asplit={n}{split};"));
@@ -871,8 +887,11 @@ impl Run {
         let window = |cmd: &mut Command| {
             cmd.args(["-ss", &format!("{from:.3}"), "-t", &format!("{:.3}", to - from)]);
         };
+        let apart = self.far_apart();
         window(cmd);
-        if plan.gentle {
+        if apart {
+            cmd.arg("-vn");
+        } else if plan.gentle {
             cmd.args(["-readrate", "1"]);
         }
         cmd.arg("-i").arg(&self.input.src);
@@ -884,6 +903,13 @@ impl Run {
                 window(cmd);
             }
             cmd.arg("-i").arg(layer.file);
+        }
+        for (a, b, _) in self.input.segments.iter().filter(|_| apart) {
+            cmd.args(["-ss", &format!("{a:.3}"), "-t", &format!("{:.3}", b - a + 0.5), "-an"]);
+            if plan.gentle {
+                cmd.args(["-readrate", "1"]);
+            }
+            cmd.arg("-i").arg(&self.input.src);
         }
     }
 
@@ -949,12 +975,8 @@ impl Run {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("Could not run ffmpeg: {e}"))?;
         let out = child.stdout.take().unwrap();
-        let mut err = child.stderr.take().unwrap();
-        let errors = thread::spawn(move || {
-            let mut s = String::new();
-            let _ = std::io::Read::read_to_string(&mut err, &mut s);
-            s
-        });
+        let err = child.stderr.take().unwrap();
+        let errors = thread::spawn(move || crate::process::everything(err));
         let (mut reached, mut moved, mut stalled) = (0.0, Instant::now(), false);
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             stalled = reached > 0.0 && moved.elapsed() > STALL_AFTER;
