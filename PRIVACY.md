@@ -1,20 +1,21 @@
 # Privacy policy
 
-_Last updated 23 December 2026_
+_Last updated 24 December 2026_
 
 This policy is also published at <https://mimiasfff.xyz/privacy>.
 
 ## The short version
 
-- MimiClip has no ads, no analytics, no tracking and no telemetry, and you don’t need an account. There’s an optional one, only for Clip Together.
-- Your clips, screenshots, settings and logs stay on your computer. MimiClip only sends a clip somewhere when you choose to: to your phone over your own network, or to a Discord channel you’ve added.
-- The app only goes online to post a clip to Discord, if you sign in to the optional account, or if you turn on update checks or click **Check for updates**. An update check asks GitHub for the list of releases and nothing else. If you then click **Download and install**, it downloads that release from GitHub.
+- MimiClip has no ads, no analytics, no tracking and no telemetry, and you don’t need an account. There’s an optional one, for friends, messages, posts and Clip Together.
+- Your clips, screenshots, settings and logs stay on your computer. MimiClip only sends a clip somewhere when you choose to: to your phone over your own network, to a Discord channel you’ve added, or in a post or message if you use the optional account.
+- With an account, the server keeps what you put on your profile, post and write to friends and in group chats, until you delete it. You can hide the whole community, get a copy of your data, or delete your account in **Settings → Account**.
+- The app only goes online to post a clip to Discord, for the optional account and its pages, or if you turn on update checks or click **Check for updates**. An update check asks GitHub for the list of releases and nothing else, and also asks mimiclip.cc for private betas if you entered a beta key. If you then click **Download and install**, it downloads that release from GitHub.
 - If Discord is running, MimiClip shows “Playing MimiClip” in your Discord status, with what you’re clipping, such as the game, and links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
 - The webcam layer is off by default. If you turn it on, MimiClip records your webcam while the replay buffer runs, on your computer only.
 - The button overlay is off by default. If you turn it on, MimiClip saves presses of the keys you picked with your clips, on your computer only. It isn’t a record of what you type.
 - The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
 
-This policy covers the MimiClip website at **mimiasfff.xyz** and the MimiClip app for Linux and Windows. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
+This policy covers the MimiClip website at **mimiasfff.xyz**, the MimiClip app for Linux and Windows, and the account server at **mimiclip.cc**. MimiClip is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
 
 ## The website
 
@@ -77,14 +78,14 @@ Automatic clips are **off by default**. If you turn them on in **Settings → Au
 
 ### Where your data is stored
 
-Everything MimiClip creates stays on your computer, apart from what the optional account below needs:
+Everything MimiClip creates stays on your computer, apart from what you share with the optional account described below:
 
 | What | Linux | Windows |
 | --- | --- | --- |
 | Clips, recordings, screenshots and exports, and the webcam and button files saved with clips | `~/Videos/MimiClip/` | **Videos → MimiClip** |
-| Settings, including any Discord webhook links you add, the last few copies from before an update, and your sign-in if you use an account | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
+| Settings, including any Discord webhook links and beta key you add, the last few copies from before an update, and your sign-in if you use an account | `~/.config/mimiclip/` | `%APPDATA%\mimiclip` |
 | Library details, such as favourites and markers, and pictures you add to clips | `~/.local/share/mimiclip/` | `%APPDATA%\mimiclip` |
-| Thumbnails, cache, the replay and webcam buffers, and short-lived copies made for your phone or Discord | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
+| Thumbnails, cache, the replay and webcam buffers, community pictures you’ve looked at, and short-lived copies made for your phone, Discord, a post or a message | `~/.cache/mimiclip/` | `%LOCALAPPDATA%\mimiclip` |
 | Logs | `~/.cache/mimiclip/logs/` | `%LOCALAPPDATA%\mimiclip\logs` |
 
 I can’t see, access or recover any of it. To delete your data, use **Settings → Uninstall**, which removes MimiClip and its folders and can also delete your clips, or delete these folders yourself. Uninstalling with Setup’s own uninstaller leaves your clips and settings in place, and anything automatic clips added to your games, so turn those off first.
@@ -93,7 +94,7 @@ I can’t see, access or recover any of it. To delete your data, use **Settings 
 
 MimiClip keeps a log of what the app does, so problems can be tracked down. It’s written to `current.log` in the logs folder above. On each launch, and whenever it reaches 1 MB, the old log becomes `previous.log` and the one before that is deleted.
 
-- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether saves, exports, imports, updates and Discord posts worked, error types and, while recording, buffer size and how much of your CPU and graphics card MimiClip uses. Encoder names can show your GPU brand.
+- **What’s in it:** times, settings, capture resolution, encoder checks, audio routing, when automatic clips and markers are made, whether Clip Together is connected and how many friends a clip reached, whether saves, exports, imports, updates and Discord posts worked, error types and, while recording, buffer size and how much of your CPU and graphics card MimiClip uses. Encoder names can show your GPU brand.
 - **What’s left out:** captured video and audio, webcam video, game titles, clip names and paths, window titles, network addresses, Discord webhook links, account and group names, button presses and raw FFmpeg commands. Any message that looks like a file path, email address or token is replaced with “[private detail omitted]”.
 - **Exporting:** **Export log** in the log terminal saves a copy wherever you choose. On Windows you can tick **Include system specs for this export** to add your Windows version, CPU, RAM, graphics cards, driver versions and display modes to that one file. It never includes your account name, computer name, serial numbers or network address, and the box is unticked again next time.
 
@@ -106,6 +107,13 @@ Update checks are **off by default**. If you turn on **Check for updates when Mi
 A check asks GitHub’s public API for the list of MimiClip releases. GitHub receives your IP address and a label saying the request comes from a MimiClip update check. No clips, settings, usage information or identifiers are sent. MimiClip only remembers when it last checked, in your settings file.
 
 If you click **Download and install**, MimiClip downloads the new version's files from the release on GitHub: the Windows installer or portable ZIP, or on Linux the Linux download or, if there isn't one, the release's source code. GitHub receives your IP address and a label saying the request comes from the MimiClip updater. MimiClip checks each file against the release's published checksums before installing it, keeps the download in its cache folder only until it's installed, and sends nothing about you or your clips. It also notes the new version number there until it opens again, so it can tell you whether the update worked.
+
+### Private betas
+
+Some early versions are private. If you were given a beta key, you can enter it at mimiclip.cc/beta or in **Settings → Updates**. MimiClip then keeps it in your settings file and sends it to mimiclip.cc when it checks for updates and when you download a beta. Press **Remove** to stop that.
+
+- **What the server gets:** the key and your IP address, as with any website. It only remembers the address for a few minutes, in memory, to stop people guessing keys.
+- **What it keeps:** a scrambled copy of the key with its last four characters, when I made it, who I made it for, how often it downloaded the newest beta, and whether it was used to make an account, but not which one. It keeps nothing about your computer. Ask me, and I’ll delete all of it.
 
 ### Discord status
 
@@ -135,7 +143,7 @@ To hide it, turn off **Offer “Send to phone” on clips** in **Settings → Sh
 
 ### Post to Discord
 
-Posting to Discord is the only feature that sends clips over the internet, and only to channels you add yourself.
+Posting to Discord sends a clip over the internet, and only to channels you add yourself.
 
 - **Adding a channel.** You paste a webhook link that you create in Discord, under **Server Settings → Integrations → Webhooks**. MimiClip only accepts links to Discord, and asks Discord about the link once to show which channel it posts to.
 - **What a post sends.** The video, the message you set, which is the clip’s title unless you change it and can also include the game, date and length, and the name to post under if you set one. Posts never ping anyone. If the clip is too big for the channel, or in a format some people can’t play, MimiClip first makes a suitable copy in its cache folder, and deletes it after posting.
@@ -145,42 +153,76 @@ Posting to Discord is the only feature that sends clips over the internet, and o
 
 ### Sharing your setup
 
-**Settings → Sharing → Your setup** saves your theme, shortcuts and other choices to a file you can give to friends. You pick which parts go in. It never contains your Discord links, account, folders, devices, pictures or game files. MimiClip doesn’t send the file anywhere.
+**Settings → Sharing → Your setup** saves your theme, shortcuts and other choices to a file you can give to friends. You pick which parts go in. It never contains your Discord links, account, folders, devices, pictures or game files. MimiClip doesn’t send the file anywhere, unless you post your setup in the community yourself.
 
 When you open someone else’s setup, MimiClip shows every change first. A setup can’t turn on your webcam, the button overlay, posting, clip clean-up or automatic clips.
 
 ### Optional account
 
-**Accounts aren’t open yet.** This is how they work once they are. MimiClip does everything except Clip Together without one.
+MimiClip does everything except the **Community** page and Clip Together without an account. If you don’t make one, the only thing the server gets, apart from a beta key if you entered one, is the question whether new accounts are open, when you open the **Community** page or **Settings → Account**. It says nothing about you, but the server sees your IP address, as with any website. You can hide all of it by turning off **Use the community and Clip Together** in **Settings → Account**.
 
-- **Making one** takes a username and a password, nothing else. Your friends in a group see your username.
+- **Making one** takes a username, a password, and the month and year you were born. You have to be at least 13. The server only keeps the month you turn 18, so it can start under-18s with a more private profile.
 - **Your password never leaves your computer.** The app turns it into a scrambled key and sends that. The server scrambles it again before storing it, so I can’t read your password.
+- **Your user ID** is a number the server gives you. You can pick your own instead. Anyone can use your ID to find you.
 - **Two-step sign-in** is optional and works with any authenticator app. Its key is stored encrypted, and recovery codes are stored scrambled.
 - **An email address** is optional. It’s stored encrypted, and only used to reset a forgotten password and to warn you about security changes. There are no newsletters. Emails go through a mail service, which I’ll name here before email is switched on.
-- **What else the server keeps:** when you made the account, whether you’re signed in on Windows or Linux and when that sign-in was last used, and your groups with their names, members and join codes. A sign-in is deleted after 90 days without use.
-- **Your IP address** reaches the server, as with any website. To stop people guessing passwords, the server keeps a scrambled form of it with a count of tries, and clears it daily once the limit has passed. It keeps no request logs.
-- **Where it runs.** The server runs on Cloudflare, which handles requests under its [privacy policy](https://www.cloudflare.com/privacypolicy/).
-- **On your computer**, your sign-in is saved in your settings folder. Windows locks it to your Windows account, and on Linux only your user can read it.
-- **Deleting it.** **Settings → Account → Delete my account** removes your username, password, email, sign-ins and group memberships from the server straight away. A group you own passes to another member, or is deleted if you were the last one. Cloudflare may keep database backups for up to 30 days.
+- **What else the server keeps:** when you made the account, whether you’re signed in on Windows or Linux and when that sign-in was last used, your friends, friend requests and blocks, the nicknames and notes you write about people, your Clip Together groups with their names, members and join codes, and the choices you make about who can reach you. A sign-in is deleted after 90 days without use.
+- **Your IP address** reaches the server, as with any website. The server only remembers it for up to a day, in memory, to stop people guessing passwords or making lots of accounts. It keeps no request logs. If a request fails because something is broken, the web server may note its address with the error.
+- **Where it runs.** On a server I rent from Webdock in Denmark, at mimiclip.cc, under its [privacy policy](https://webdock.io/en/docs/legal/privacy-policy). It makes an encrypted backup every night and keeps the last 14, so things you delete are gone from the backups about two weeks later. Pictures and clips aren’t in the backups.
+- **On your computer**, your sign-in is saved in your settings folder. Windows locks it to your Windows account, and on Linux only your user can read it. Pictures and clips you’ve looked at in the community are kept in the cache folder, up to a size you choose in **Settings → Account**.
+- **Getting a copy.** **Settings → Account → Your data** saves everything the server has about you to a file.
+- **Deleting it.** **Settings → Account → Delete account** removes your account, profile, posts, pictures, clips, friends and sign-ins from the server straight away, and your chats for both people. What you sent in group chats goes too. A group you own passes to another member, or is deleted if you were the last one. An ID you picked stays reserved, so nobody else can pretend to be you, but nothing links it to you any more. What reports say, and orders you paid for, are kept as described below.
 - **Other servers.** You can enter the address of an account server someone else runs. Then they receive all of this instead of me, so only use one you trust.
+
+### Your profile
+
+Your display name starts as your username. Everything else on your profile is optional. The server keeps the details you add, including pronouns, text about you, pictures, colours, status, games and links to your other accounts.
+
+When you’re signed in, MimiClip can load your profile for the sidebar as soon as it connects for live updates. Your name and picture may be visible when you share your screen. To hide them in the sidebar, turn off **Show my name and profile picture in the sidebar** in **Settings → Account → Looks**. This only changes the sidebar on this device.
+
+- **Who sees it.** Your ID, name, picture and colours can be seen by anyone with an account. You choose whether the rest is for everyone or only your friends, and each link can be for friends only. Under-18s start with friends only, and can’t be found by name until they turn that on.
+- **Top 5 most played games.** To suggest games, MimiClip reads how long Steam says you’ve played your installed games, and which games your clips are from. It only does this on your computer, when you click **Add a game**. Only the games you add are sent, with the hours, words and picture shown next to them.
+- **Badges.** Some badges, such as pride flags, can say something personal about you, like who you love, your gender or where you’re from. You only have them if you pick them yourself, and only your friends see them unless you choose everyone. MimiClip shows them and uses them for nothing else. When you take one off, it’s removed from the server.
+- **Local time.** Your local time is only shown if you turn it on, for your friends or for everyone. MimiClip then sends how many minutes you’re ahead of or behind UTC, worked out from your computer’s clock, and never where you are. Turning it off removes it from the server.
+- **Being online.** While you’re connected, friends can see that you’re online. You can appear invisible, or turn this off for good.
+
+### Posts and messages
+
+Nothing is ever posted by itself. A clip, screenshot, setup or config only goes to the server when you press **Post** or send it in a message. A picture you paste or a file you drop into a chat stays on your computer until you send the message, and its file name isn’t sent.
+
+- **What a post sends:** the file, a small preview picture, the title, the description and the game’s name if you leave it in. You choose who can see it: everyone, your friends, anyone with its code, or only you.
+- **Hidden details are removed.** Photos and videos can say where they were taken. The server strips details like that before anyone else can load them.
+- **Messages** are stored encrypted on the server, but they aren’t end-to-end encrypted. The server has the key, so I could technically read them. I only look at messages that someone reported. Deleting a message removes it for everyone in the chat.
+- **Group chats.** Everyone in a group can read what’s written there and see who’s in it, also people you aren’t friends with. New people only see messages from when they joined, unless the group’s owner lets them read older ones. The owner can delete messages and remove people. When you leave, what you wrote stays, unless you choose to delete it too. Only friends can invite you, and you can turn that off or let them add you without asking. The server keeps the group’s name, picture, members and open invites. The name is stored encrypted, like messages.
+- **Read receipts** tell a friend that you’ve seen their message. You can turn them off.
+- **Links** in messages and profiles are never opened or previewed by themselves. MimiClip asks first and shows where a link goes.
+- **Reports.** When you report a person, a post or a message, I get an encrypted copy of it. For a message, that includes up to five messages before it. The person isn’t told who reported them. The copy is deleted a year after the report is closed.
+- **Breaking the rules** can get a post removed or an account suspended. MimiClip tells you why, and you can answer in the app. I may have to give information to the police or a court when the law requires it.
+
+### Paying for a user ID
+
+Your first custom ID is free, and you get another free change every 4 months. Changing it more often costs money, and that’s the only thing in MimiClip that does.
+
+- **Stripe takes the payment** on its own page, in your browser, under its [privacy policy](https://stripe.com/privacy). Your card details go to Stripe and never reach MimiClip or me.
+- **The server keeps** which ID you bought, when, the price, and whether it was paid or refunded. I have to keep records of sales for tax, so paid orders stay after you delete your account, without your account attached.
 
 ### Clip Together
 
-Clip Together is **off by default** and needs an account. When you save a clip, MimiClip tells the server, which tells the friends in your group who have it on, and their MimiClip saves a clip of their own.
+Clip Together needs an account, and stays **off until you make or join a group**. When you save a clip, MimiClip tells the server, which tells the friends in your groups who have it on, and their MimiClip saves a clip of their own.
 
-- **What’s sent:** your username, the group and how many seconds the clip is. Never video, sound, what you’re playing or a clip’s name. The server passes it on and doesn’t store it.
-- **While it’s on**, MimiClip stays connected to the server, and the others in the group can see that you’re there.
-- **Clips a friend starts** are saved on your computer like any other, and nobody else gets them. You can mute people, only allow it while you’re in a game, or turn off either direction in **Settings → Clip Together**.
+- **What’s sent:** your username, your groups and how many seconds the clip is. Never video, sound, what you’re playing or a clip’s name. The server passes it on and doesn’t store it.
+- **While it’s on**, MimiClip stays connected to the server, and the others in your groups can see that you’re there.
+- **Clips a friend starts** are saved on your computer like any other, and nobody else gets them. You can mute people, switch off single groups, only allow it while you’re in a game, turn off either direction, or turn all of it off in **Settings → Clip Together**.
 
 ### Importing clips from other apps
 
-**Settings → Import** brings in clips from other clipping apps on your computer, such as Medal, SteelSeries Moments, NVIDIA, AMD and OBS Studio. To find them, MimiClip looks in the folders those apps save to by default, reads the recording folder from OBS Studio’s profile settings, and looks in any folder you add. Importing copies clips into your MimiClip folder and leaves the originals where they are, unless you choose to move them.
+**Settings → Import** brings in clips from other clipping apps on your computer, such as Medal, SteelSeries Moments, NVIDIA, AMD and OBS Studio. To find them, MimiClip looks in the folders those apps save to by default, reads the recording folder from OBS Studio’s profile settings, and looks in any folder you add. Importing copies clips into your MimiClip folder and leaves the originals where they are, unless you choose to move them, or to put the old ones in the trash once every copy has been compared with its original.
 
 **Tell me in the library when clips from other apps are found** is on by default. It makes MimiClip look in those folders when it starts, and only tells you what it found. All of this happens on your computer, and nothing is sent anywhere.
 
 ## Children
 
-MimiClip isn’t aimed at children and doesn’t knowingly collect information from them.
+MimiClip isn’t aimed at children and doesn’t knowingly collect information from them. You have to be at least 13 to make an account. Under 18, only friends can message you, invite you to a group chat, or see your local time and the badges you pick. Adults and under-18s can only join the same group chat if they’re friends. Under 18, your profile also starts out for friends only.
 
 ## Changes to this policy
 
@@ -188,4 +230,4 @@ If MimiClip or the website starts handling data differently, I’ll update this 
 
 ## Contact
 
-For privacy questions, please [open an issue on GitHub](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose). Issues are public, so don’t include personal information, clips or logs that show private details.
+For privacy questions, email [enquires@mimiclip.cc](mailto:enquires@mimiclip.cc). Cloudflare forwards it to my own inbox, and I only use what you send to answer you. For bugs, [open an issue on GitHub](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose). Issues are public, so don’t include personal information, clips or logs that show private details.
