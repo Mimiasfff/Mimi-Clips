@@ -6,6 +6,13 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.2.1",
+        &[
+            "Creating an account and signing in now work on PCs that showed \"A libcurl function was given a bad argument\"",
+            "Posting clips to Discord works on those PCs too, without a Windows update",
+        ],
+    ),
+    (
         "0.2.0 · Mimi Account Network",
         &[
             "Community: a free, optional account with a profile, friends, messages and posts",
