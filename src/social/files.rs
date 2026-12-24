@@ -40,17 +40,17 @@ impl Client {
     }
 
     fn downloads(&self, most: u64, most_secs: u32, wanted: &[(String, PathBuf)]) -> String {
-        let mut c = format!(
-            "parallel\nparallel-max = 6\ngloboff\nfail\nlocation\nmax-redirs = 3\nmax-filesize = {most}\nmax-time = {most_secs}\nwrite-out = \"%{{urlnum}} %{{exitcode}}\\n\"\n"
-        );
+        let mut c = format!("globoff\nfail\nlocation\nmax-redirs = 3\nmax-filesize = {most}\nmax-time = {most_secs}\n");
+        if wanted.len() > 1 {
+            c += "parallel\nparallel-max = 6\nwrite-out = \"%{urlnum} %{exitcode}\\n\"\n";
+        }
         for (address, to) in wanted {
             c += &format!("url = {}\noutput = {}\n", quote(address), quote(&slashes(&part(to))));
         }
         c
     }
 
-    fn download_all(&self, config: &str, count: usize, cancel: &AtomicBool, tick: impl FnMut()) -> Vec<bool> {
-        let mut good = vec![false; count];
+    fn load(&self, wanted: &[(String, PathBuf)], most: u64, most_secs: u32, cancel: &AtomicBool, tick: impl FnMut()) -> Option<curl::Said> {
         let proto = if self.secure() { "=https" } else { "=http,https" };
         let mut cmd = crate::process::command("curl");
         cmd.args([
@@ -71,16 +71,33 @@ impl Client {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-        let Ok(child) = cmd.spawn() else { return good };
-        let Some((said, _)) = curl::finish(child, config, cancel, tick) else { return good };
-        for line in said.lines() {
-            if let Some((n, "0")) = line.split_once(' ')
-                && let Some(slot) = n.parse().ok().and_then(|n: usize| good.get_mut(n))
-            {
-                *slot = true;
-            }
+        curl::finish(cmd.spawn().ok()?, &self.downloads(most, most_secs, wanted), cancel, tick)
+    }
+
+    fn load_each(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
+        let load = |w| self.load(std::slice::from_ref(w), most, 120, &AtomicBool::new(false), || {}).is_some_and(|s| s.code == Some(0));
+        let mut good = vec![];
+        for some in wanted.chunks(6) {
+            std::thread::scope(|s| {
+                let going: Vec<_> = some.iter().map(|w| s.spawn(move || load(w))).collect();
+                good.extend(going.into_iter().map(|g| g.join().unwrap_or(false)));
+            });
         }
         good
+    }
+
+    fn load_all(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
+        static EACH: AtomicBool = AtomicBool::new(false);
+        if wanted.len() > 1 && !EACH.load(Ordering::Relaxed) {
+            let said = self.load(wanted, most, 120, &AtomicBool::new(false), || {}).map(|s| s.out).unwrap_or_default();
+            let ends: Vec<(usize, u32)> =
+                said.lines().filter_map(|l| l.split_once(' ').and_then(|(n, code)| Some((n.parse().ok()?, code.parse().ok()?)))).collect();
+            if !ends.is_empty() && ends.iter().all(|e| e.1 != 43) {
+                return (0..wanted.len()).map(|n| ends.contains(&(n, 0))).collect();
+            }
+            EACH.store(true, Ordering::Relaxed);
+        }
+        self.load_each(wanted, most)
     }
 
     pub fn fetch(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
@@ -89,8 +106,7 @@ impl Client {
         if asked.is_empty() {
             return vec![false; wanted.len()];
         }
-        let got = self.download_all(&self.downloads(most, 120, &asked), asked.len(), &AtomicBool::new(false), || {});
-        let mut got = got.into_iter().zip(&asked).map(|(ok, (_, to))| settle(ok, to));
+        let mut got = self.load_all(&asked, most).into_iter().zip(&asked).map(|(ok, (_, to))| settle(ok, to));
         known.iter().map(|k| k.is_some() && got.next().unwrap_or(false)).collect()
     }
 
@@ -98,11 +114,10 @@ impl Client {
         let address = self.file_address(url).ok_or("That file's address looks wrong.")?;
         let part = part(to);
         let _ = std::fs::remove_file(&part);
-        let config = self.downloads(most, 1800, &[(address, to.to_path_buf())]);
-        let got = self.download_all(&config, 1, cancel, || {
+        let got = self.load(&[(address, to.to_path_buf())], most, 1800, cancel, || {
             done.store(std::fs::metadata(&part).map_or(0, |m| m.len()), Ordering::Relaxed);
         });
-        if settle(got[0], to) {
+        if settle(got.is_some_and(|s| s.code == Some(0)), to) {
             return Ok(());
         }
         Err(if cancel.load(Ordering::Relaxed) { "Stopped" } else { "It couldn't be loaded. Check your internet and try again." }.into())
@@ -257,14 +272,44 @@ mod tests {
 
     #[test]
     fn a_download_list_never_carries_the_sign_in() {
-        let c = Client::new("https://mine.example").downloads(
-            5,
-            6,
-            &[("https://mine.example/f/a".into(), PathBuf::from("C:\\a \"b\"\\c.png"))],
-        );
+        let one = ("https://mine.example/f/a".to_string(), PathBuf::from("C:\\a \"b\"\\c.png"));
+        let c = Client::new("https://mine.example").downloads(5, 6, &[one.clone(), one.clone()]);
+        assert!(!Client::new("https://mine.example").downloads(5, 6, &[one]).contains("write-out"));
         assert!(!c.contains("Authorization"));
         assert!(c.ends_with("url = \"https://mine.example/f/a\"\noutput = \"C:/a \\\"b\\\"/c.png.part\"\n"), "{c}");
         assert!(c.contains("max-filesize = 5\n") && c.contains("write-out = \"%{urlnum} %{exitcode}\\n\"\n"));
+    }
+
+    #[test]
+    fn pictures_load_together_and_one_by_one() {
+        use std::io::Write;
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", there.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            for mut caller in there.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut asked = [0; 1024];
+                    let n = caller.read(&mut asked).unwrap_or(0);
+                    let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
+                    let path = asked.split(' ').nth(1).unwrap_or_default();
+                    let status = if path.ends_with("gone") { "404 Not Found" } else { "200 OK" };
+                    let _ = write!(caller, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{path}", path.len());
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("mimiclip-together-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wanted: Vec<_> = (0..8)
+            .map(|i| if i == 3 { "gone".to_string() } else { format!("p{i}") })
+            .map(|n| (format!("{}/f/{n}", client.server), dir.join(n)))
+            .collect();
+        for got in [Client::load_all, Client::load_each].map(|how| how(&client, &wanted, 1000)) {
+            assert_eq!(got, (0..8).map(|i| i != 3).collect::<Vec<_>>());
+            for (url, to) in wanted.iter().filter(|w| !w.0.ends_with("gone")) {
+                assert!(url.ends_with(&std::fs::read_to_string(part(to)).unwrap()));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
