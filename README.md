@@ -27,7 +27,7 @@
 
 Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, the webcam layer, the button overlay, automatic clips, mic noise removal and lowering sound under voices are off until you turn them on.
 
-You never need an account. If you want one, it's free, and turns on two more things. **Settings → Account** hides both of them again.
+You never need an account. If you want one, it's free, and turns on two more things. Open **Community** to sign in or see whether you need an invite. **Settings → Account** hides both of them again.
 
 - **Community:** a profile with your own pictures, colours, badges, links and top 5 games, a user ID you can change, friends, messages, group chats, and posts with clips, screenshots, setups and configs. Paste pictures into a message or send any video from your PC. You can cut a clip before you post it, and you choose who sees each post. The [community rules](https://mimiasfff.xyz/rules) apply.
 - **Clip Together:** when one person in your group saves a clip, everyone's MimiClip saves the same moment from their own screen.
