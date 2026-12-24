@@ -19,9 +19,14 @@ colour_fns!(
     TEXT => text, DIM => dim, FAINT => faint, RED => red, GREEN => green,
 );
 
-pub const R_LG: u8 = 14;
-pub const R_MD: u8 = 10;
-pub const R_SM: u8 = 7;
+pub const R_LG: u8 = 16;
+pub const R_MD: u8 = 11;
+pub const R_SM: u8 = 8;
+pub const GAP: f32 = 16.0;
+pub const TALL: f32 = 40.0;
+pub const GRID: Vec2 = Vec2::new(20.0, 12.0);
+pub const EDGE: f32 = 28.0;
+const BAR: f32 = 16.0;
 
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -37,6 +42,9 @@ pub fn font_semi(size: f32) -> FontId {
 }
 pub fn font_bold(size: f32) -> FontId {
     FontId::new(size, bold())
+}
+pub fn slim(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("slim".into()))
 }
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -61,8 +69,10 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, with("inter"));
     fonts.families.insert(semi(), with("inter-semi"));
     fonts.families.insert(bold(), with("inter-bold"));
+    fonts.families.insert(FontFamily::Name("slim".into()), with("Ubuntu-Light"));
     fonts.families.insert(FontFamily::Monospace, with("jbm"));
     ctx.set_fonts(fonts);
+    crate::fonts::install(ctx);
     apply_style(ctx);
 }
 
@@ -78,11 +88,12 @@ pub fn apply_style(ctx: &egui::Context) {
             (TextStyle::Monospace, mono(13.0)),
         ]
         .into();
-        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        s.spacing.button_padding = Vec2::new(12.0, 6.0);
-        s.spacing.interact_size.y = 30.0;
-        s.spacing.slider_width = 160.0;
-        s.spacing.combo_width = 180.0;
+        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
+        s.spacing.button_padding = Vec2::new(14.0, 8.0);
+        s.spacing.interact_size.y = 34.0;
+        s.spacing.menu_margin = egui::Margin::same(8);
+        s.spacing.slider_width = 180.0;
+        s.spacing.combo_width = 190.0;
         s.spacing.icon_spacing = 8.0;
 
         let v = &mut s.visuals;
@@ -112,8 +123,8 @@ pub fn apply_style(ctx: &egui::Context) {
         w.noninteractive.fg_stroke = Stroke::new(1.0, DIM());
         w.noninteractive.corner_radius = r;
         w.inactive.bg_fill = BG3().lerp_to_gamma(DIM(), 0.3);
-        w.inactive.weak_bg_fill = BG3();
-        w.inactive.bg_stroke = Stroke::NONE;
+        w.inactive.weak_bg_fill = BG2();
+        w.inactive.bg_stroke = Stroke::new(1.0, LINE());
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT());
         w.inactive.corner_radius = r;
         w.hovered.bg_fill = pal.hover;
@@ -177,6 +188,194 @@ pub fn hgradient(p: &egui::Painter, rect: Rect, stops: &[Color32]) {
     p.add(egui::Shape::mesh(mesh));
 }
 
+pub fn corner_cut(rect: Rect, r: f32, x: f32) -> f32 {
+    let side = (r - (x - rect.left()).min(rect.right() - x)).clamp(0.0, r);
+    r - (r * r - side * side).max(0.0).sqrt()
+}
+
+pub fn round_hgradient(p: &egui::Painter, rect: Rect, r: f32, stops: &[Color32]) {
+    if stops.len() < 2 || !rect.is_positive() {
+        return;
+    }
+    let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let n = (stops.len() - 1) as f32;
+    let mut xs: Vec<f32> = (0..stops.len()).map(|i| rect.left() + rect.width() * i as f32 / n).collect();
+    for i in 0..=8 {
+        let k = r * (1.0 - (i as f32 / 8.0 * std::f32::consts::FRAC_PI_2).cos());
+        xs.extend([rect.left() + k, rect.right() - k]);
+    }
+    xs.sort_by(f32::total_cmp);
+    let mut mesh = Mesh::default();
+    for (i, x) in xs.iter().enumerate() {
+        let at = (x - rect.left()) / rect.width() * n;
+        let from = (at as usize).min(stops.len() - 2);
+        let color = stops[from].lerp_to_gamma(stops[from + 1], at - from as f32);
+        let cut = corner_cut(rect, r, *x);
+        for y in [rect.top() + cut, rect.bottom() - cut] {
+            mesh.vertices.push(Vertex { pos: Pos2::new(*x, y), uv: egui::epaint::WHITE_UV, color });
+        }
+        if i > 0 {
+            let a = i as u32 * 2 - 2;
+            mesh.add_triangle(a, a + 1, a + 2);
+            mesh.add_triangle(a + 1, a + 3, a + 2);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+pub fn one_line(p: &egui::Painter, left: Pos2, text: &str, font: FontId, color: Color32, most: f32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most.max(0.0));
+    let g = p.layout_job(job);
+    let size = g.size();
+    p.galley(left - Vec2::new(0.0, size.y / 2.0), g, color);
+    size.x
+}
+
+pub fn beside_bar<R>(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui, f32) -> R) -> R {
+    let (width, room) = (ui.available_width(), ui.available_rect_before_wrap());
+    let mut wide = ui.new_child(egui::UiBuilder::new().max_rect(room.with_max_x(room.right() + BAR)));
+    let shown = show(&mut wide, width);
+    ui.advance_cursor_after_rect(wide.min_rect().intersect(room));
+    shown
+}
+
+pub fn page<R>(ui: &mut egui::Ui, area: egui::ScrollArea, show: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    beside_bar(ui, |ui, width| {
+        area.auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(width);
+            show(ui)
+        })
+    })
+}
+
+pub fn dialog<R>(ctx: &egui::Context, id: &str, width: f32, show: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(20)).corner_radius(CornerRadius::same(R_LG));
+    let room = ctx.content_rect().size() - Vec2::splat(70.0);
+    egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
+        ui.set_width(width.min(room.x));
+        ui.set_max_height(room.y);
+        egui::ScrollArea::vertical().max_height(room.y).auto_shrink([false, true]).show(ui, show).inner
+    })
+}
+
+pub fn around_circle(p: &egui::Painter, rect: Rect, colour: Color32) {
+    const SIDES: u32 = 96;
+    let (middle, r) = (rect.center(), rect.width().min(rect.height()) / 2.0);
+    let mut mesh = Mesh::default();
+    for i in 0..=SIDES {
+        let d = Vec2::angled(i as f32 / SIDES as f32 * std::f32::consts::TAU);
+        mesh.colored_vertex(middle + d * r, colour);
+        mesh.colored_vertex(middle + d * (r / d.x.abs().max(d.y.abs())), colour);
+        if i > 0 {
+            let n = i * 2;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n, n + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+pub fn button_row<R>(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = TALL;
+        ui.horizontal(show).inner
+    })
+    .inner
+}
+
+pub fn segments<R>(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let frame = egui::Frame::new().fill(BG2()).stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(R_MD)).inner_margin(3);
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().interact_size.y = 28.0;
+        ui.spacing_mut().button_padding = Vec2::new(12.0, 4.0);
+        ui.horizontal(show).inner
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Look {
+    fill: Color32,
+    lit: Color32,
+    edge: Color32,
+    words: Color32,
+    round: u8,
+    glow: bool,
+}
+
+impl Look {
+    fn main(color: Color32) -> Self {
+        let lit = color.lerp_to_gamma(Color32::WHITE, 0.18);
+        Self { fill: color, lit, edge: lit, words: BG0(), round: R_MD, glow: true }
+    }
+
+    fn plain() -> Self {
+        Self { fill: BG2(), lit: palette().hover, edge: LINE(), words: TEXT(), round: R_SM, glow: false }
+    }
+
+    fn quiet() -> Self {
+        Self { fill: Color32::TRANSPARENT, lit: BG3(), edge: Color32::TRANSPARENT, words: DIM(), round: R_SM, glow: false }
+    }
+
+    fn choice(on: bool) -> Self {
+        if on { Self { glow: false, ..Self::main(WHITE()) } } else { Self::plain() }
+    }
+
+    fn off(self) -> Self {
+        Self { fill: BG2(), lit: BG2(), edge: LINE(), words: FAINT(), glow: false, ..self }
+    }
+}
+
+fn dressed(ui: &mut egui::Ui, text: egui::RichText, look: Look, least: Vec2, enabled: bool) -> egui::Response {
+    let look = if enabled { look } else { look.off() };
+    let under = ui.painter().add(egui::Shape::Noop);
+    let round = CornerRadius::same(look.round);
+    let text = (egui::Atom::grow(), text.color(look.words), egui::Atom::grow());
+    let button = egui::Button::new(text).gap(0.0).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(least);
+    let r = ui.add_enabled(enabled, button.corner_radius(round));
+    if !ui.is_rect_visible(r.rect) {
+        return r;
+    }
+    let lit = ui.ctx().animate_bool_responsive(r.id.with("lit"), enabled && r.hovered());
+    let mut fill = look.fill.lerp_to_gamma(look.lit, lit);
+    if r.is_pointer_button_down_on() {
+        fill = fill.lerp_to_gamma(BG0(), 0.2);
+    }
+    let edge = if r.has_focus() {
+        Stroke::new(1.5, WHITE())
+    } else {
+        Stroke::new(1.0, look.edge.lerp_to_gamma(if look.glow { look.edge } else { BLUE() }, lit * 0.6))
+    };
+    let body = egui::epaint::RectShape::new(r.rect, round, fill, edge, StrokeKind::Inside);
+    let mut shapes = vec![];
+    if look.glow && lit > 0.0 {
+        let glow = egui::epaint::RectShape::filled(r.rect.expand(2.0), round, look.fill.gamma_multiply(0.4 * lit));
+        shapes.push(glow.with_blur_width(14.0).into());
+    }
+    shapes.push(body.into());
+    ui.painter().set(under, egui::Shape::Vec(shapes));
+    r
+}
+
+pub fn choice(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
+    let look = Look { round: 255, ..Look::choice(on) };
+    let r = dressed(ui, egui::RichText::new(text).font(font_semi(13.0)), look, Vec2::ZERO, true);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    r
+}
+
+pub fn tab(ui: &mut egui::Ui, width: f32, text: &str, on: bool) -> egui::Response {
+    let look = Look { round: R_MD, ..Look::choice(on) };
+    let r = dressed(ui, egui::RichText::new(text).font(font_bold(14.0)), look, Vec2::new(width, TALL), true);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    r
+}
+
+pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    dressed(ui, egui::RichText::new(text).font(font_semi(13.0)), Look { round: 255, ..Look::main(color) }, Vec2::ZERO, true)
+}
+
 pub fn vgradient(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = Mesh::default();
     let uv = egui::epaint::WHITE_UV;
@@ -194,30 +393,93 @@ pub fn card_frame() -> egui::Frame {
         .fill(BG1())
         .stroke(Stroke::new(1.0, LINE()))
         .corner_radius(CornerRadius::same(R_LG))
-        .inner_margin(egui::Margin::same(16))
+        .inner_margin(egui::Margin::same(20))
 }
 
 pub fn primary_button(ui: &mut egui::Ui, text: &str, color: Color32, enabled: bool) -> egui::Response {
-    let txt = egui::RichText::new(text).font(font_bold(14.0)).color(if enabled { BG0() } else { DIM() });
-    let b = egui::Button::new(txt)
-        .fill(if enabled { color } else { BG3() })
-        .corner_radius(CornerRadius::same(R_MD))
-        .min_size(Vec2::new(0.0, 38.0));
-    ui.add_enabled(enabled, b)
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 20.0;
+        dressed(ui, egui::RichText::new(text).font(font_bold(14.0)), Look::main(color), Vec2::new(0.0, TALL), enabled)
+    })
+    .inner
+}
+
+pub fn wide_button(ui: &mut egui::Ui, text: &str, color: Color32, enabled: bool) -> egui::Response {
+    let least = Vec2::new(ui.available_width(), TALL);
+    dressed(ui, egui::RichText::new(text).font(font_bold(14.0)), Look::main(color), least, enabled)
+}
+
+pub fn wide_ghost(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    wide_ghost_if(ui, true, text)
+}
+
+pub fn wide_ghost_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    let least = Vec2::new(ui.available_width(), 0.0);
+    dressed(ui, egui::RichText::new(text).font(font_semi(13.0)), Look::plain(), least, enabled)
+}
+
+pub fn quiet_button(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
+        ui.spacing_mut().interact_size.y = 28.0;
+        dressed(ui, text, Look::quiet(), Vec2::splat(28.0), true)
+    })
+    .inner
+}
+
+pub fn face_button(ui: &mut egui::Ui, face: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 6.0;
+        dressed(ui, egui::RichText::new(face).size(17.0), Look::plain(), Vec2::splat(34.0), true)
+    })
+    .inner
 }
 
 pub fn ghost_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let b = egui::Button::new(egui::RichText::new(text).font(font_semi(13.0)))
-        .fill(BG2())
-        .stroke(Stroke::new(1.0, LINE()))
-        .corner_radius(CornerRadius::same(R_SM));
-    ui.add(b)
+    ghost_button_if(ui, true, text)
+}
+
+pub fn ghost_button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    dressed(ui, egui::RichText::new(text).font(font_semi(13.0)), Look::plain(), Vec2::ZERO, enabled)
+}
+
+pub fn tinted_button(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    dressed(ui, egui::RichText::new(text).font(font_semi(13.0)), Look { words: color, ..Look::plain() }, Vec2::ZERO, true)
+}
+
+pub fn mini_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    mini_button_if(ui, true, text)
+}
+
+pub fn mini_button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    mini(ui, text, Look::plain(), enabled)
+}
+
+pub fn mini_main(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    mini(ui, text, Look { round: R_SM, ..Look::main(color) }, true)
+}
+
+fn mini(ui: &mut egui::Ui, text: &str, look: Look, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
+        ui.spacing_mut().interact_size.y = 28.0;
+        dressed(ui, egui::RichText::new(text).font(font_semi(12.5)), look, Vec2::ZERO, enabled)
+    })
+    .inner
+}
+
+pub fn menu(ui: &mut egui::Ui, text: &str, name: &str, show: impl FnOnce(&mut egui::Ui)) {
+    let r = ghost_button(ui, text);
+    named(&r, name);
+    egui::Popup::menu(&r).show(show);
 }
 
 pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new().fill(bg).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
-        ui.label(egui::RichText::new(text).font(font_semi(11.5)).color(fg));
-    });
+    let words = ui.painter().layout(text.into(), font_semi(11.5), fg, (ui.available_width() - 18.0).max(40.0));
+    let (rect, resp) = ui.allocate_exact_size(words.size() + Vec2::new(18.0, 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter().galley(rect.min + Vec2::new(9.0, 3.0), words, fg);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
 #[derive(Clone)]
@@ -251,7 +513,7 @@ pub fn just_found(ui: &egui::Ui, card: &str) -> (bool, bool) {
 
 pub fn card_title(ui: &mut egui::Ui, text: &str) {
     let (lit, fresh) = just_found(ui, text);
-    let r = ui.label(egui::RichText::new(text).font(font_bold(15.0)).color(if lit { BLUE() } else { WHITE() }));
+    let r = ui.label(egui::RichText::new(text).font(font_bold(16.0)).color(if lit { BLUE() } else { WHITE() }));
     if fresh {
         ui.scroll_to_rect(r.rect.expand(17.0), Some(egui::Align::TOP));
     }
@@ -306,6 +568,17 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool, text: impl Into<egui::WidgetText
 
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text.to_uppercase()).font(font_bold(11.0)).color(DIM()).extra_letter_spacing(1.2));
+}
+
+pub fn field_row(ui: &mut egui::Ui, label: &str, field: egui::TextEdit<'_>) -> egui::Response {
+    let name = ui.label(label).id;
+    let r = ui.add(field).labelled_by(name);
+    ui.end_row();
+    r
+}
+
+pub fn named(resp: &egui::Response, name: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
 }
 
 pub fn stroke_rect(p: &egui::Painter, rect: Rect, r: u8, stroke: Stroke) {

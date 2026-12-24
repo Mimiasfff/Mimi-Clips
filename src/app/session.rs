@@ -242,17 +242,15 @@ impl App {
         self.refresh_disk(true);
     }
 
-    pub(super) fn session_button(&mut self, ui: &mut egui::Ui, width: f32) {
+    pub(super) fn session_button(&mut self, ui: &mut egui::Ui) {
         let on = self.in_session();
         let text = match self.session_length() {
             Some(secs) => format!("Stop · {} · {}", media::clock(secs), human_size(self.rec.recorded_bytes())),
             None => "Record full session".into(),
         };
-        let (fill, color) = if on { (PINK(), BG0()) } else { (BG3(), TEXT()) };
-        let button =
-            egui::Button::new(RichText::new(text).font(font_semi(12.5)).color(color)).fill(fill).corner_radius(CornerRadius::same(R_SM));
         let hint = "Records everything from start to stop, next to the replay buffer. Saving clips still works while it runs.";
-        if ui.add_sized([width, 28.0], button).on_hover_text(hint).clicked() {
+        let button = if on { theme::wide_button(ui, &text, PINK(), true) } else { theme::wide_ghost(ui, &text) };
+        if button.on_hover_text(hint).clicked() {
             self.toggle_session();
         }
         if on {
@@ -262,9 +260,7 @@ impl App {
 
     pub(super) fn session_card(&mut self, ui: &mut egui::Ui) {
         let include = cfg!(windows);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Full session recording");
+        settings::card(ui, "Full session recording", |ui| {
             let s = &mut self.cfg.session;
             theme::switch(ui, &mut s.every_game, "Record every game from start to finish");
             theme::switch(ui, &mut s.stop_with_game, "Stop recording when the game closes");
@@ -273,7 +269,7 @@ impl App {
             }
             theme::switch(ui, &mut s.notify, "Tell me when recording starts and stops");
             ui.add_space(6.0);
-            egui::Grid::new("session").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("session").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                 let minutes = |v: f64, off: &str| match v as u32 {
                     0 => off.to_string(),
                     m if m % 60 == 0 => format!("{} h", m / 60),

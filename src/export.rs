@@ -238,6 +238,7 @@ pub struct ExportSettings {
     pub gif: Option<GifSettings>,
     pub keep_hdr: bool,
     pub gentle: bool,
+    pub exact: bool,
 }
 
 impl ExportSettings {
@@ -246,6 +247,27 @@ impl ExportSettings {
             self.look.webcam.is_none() && self.look.presses.is_none() && self.look.overlays.is_empty() && self.look.effects.is_empty();
         self.keep_hdr && probe.hdr.is_some() && self.codec != Codec::H264 && self.gif.is_none() && plain
     }
+}
+
+#[derive(Clone)]
+pub struct Edit {
+    pub segments: Vec<(f64, f64, Speed)>,
+    pub volumes: Vec<f32>,
+    pub settings: ExportSettings,
+}
+
+impl Edit {
+    pub fn whole(probe: &Probe, settings: ExportSettings) -> Edit {
+        Edit { segments: vec![(0.0, probe.duration, Speed::Normal)], volumes: vec![1.0; probe.audio_streams], settings }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        length(&self.segments)
+    }
+}
+
+pub fn length(segments: &Segments) -> f64 {
+    segments.iter().map(|(a, b, s)| (b - a) / s.rate()).sum()
 }
 
 #[derive(Clone, Debug)]
@@ -313,7 +335,7 @@ fn gif_plan(s: &ExportSettings, gif: &GifSettings, probe: &Probe, base: Plan) ->
 }
 
 pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &Segments, volumes: &[f32], codec_eff: f64) -> Plan {
-    let duration: f64 = segments.iter().map(|(a, b, s)| (b - a) / s.rate()).sum::<f64>().max(0.05);
+    let duration = length(segments).max(0.05);
     let has_audio = volumes.iter().any(|v| *v > 0.001);
     let untouched_audio = volumes.iter().all(|v| (*v - 1.0).abs() < 0.001);
     let src_fps = if probe.fps > 0.0 { probe.fps } else { 60.0 };
@@ -349,6 +371,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &Segmen
     if s.preset == Preset::Original
         && segments.len() == 1
         && segments[0].2 == Speed::Normal
+        && !(s.exact && segments[0].0 > 0.01)
         && s.look.is_plain()
         && untouched_audio
         && s.res == Res::Source

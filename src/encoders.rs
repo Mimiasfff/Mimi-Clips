@@ -418,6 +418,12 @@ pub fn best_for(list: &[Encoder], codec: Codec) -> Option<&Encoder> {
     list.iter().filter(|e| e.codec == codec).min_by_key(|e| e.api.rank())
 }
 
+pub fn for_export(list: &[Encoder], key: &str, codec: Codec) -> (Option<Encoder>, Option<Encoder>) {
+    let main = list.iter().find(|e| e.key() == key && e.codec == codec).or_else(|| best_for(list, codec));
+    let software = list.iter().find(|e| e.api == Api::Software && e.codec == codec);
+    (main.cloned(), software.or_else(|| list.iter().find(|e| e.name == "libx264")).cloned())
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioDevice {
     pub id: String,

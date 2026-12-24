@@ -1,6 +1,6 @@
 use crate::config::{Config, Corner, WebcamLayer};
 use crate::dnd::DragOut;
-use crate::encoders::{self, Api, Codec, Encoder};
+use crate::encoders::{self, Codec, Encoder};
 use crate::export::{self, ExportSettings, Fps, Job, Plan, Preset, Res};
 use crate::icons::{self, Icon};
 use crate::image_overlay::{self, ImageOverlay};
@@ -45,6 +45,15 @@ pub struct EditorOut {
     pub exported: Option<PathBuf>,
     pub webcam: Option<WebcamLayer>,
     pub presses: Option<crate::config::PressLook>,
+    pub post: bool,
+    pub save: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Finish {
+    pub post: Option<&'static str>,
+    pub back: &'static str,
+    pub saving: Option<f32>,
 }
 
 pub struct Editor {
@@ -110,6 +119,12 @@ struct Share {
 }
 
 pub const SHARE_DIR: &str = ".share";
+
+pub fn render_folder(clips_dir: &Path, what: &impl std::fmt::Debug) -> PathBuf {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&format!("{what:?}"), &mut h);
+    clips_dir.join(SHARE_DIR).join(format!("{:016x}", std::hash::Hasher::finish(&h)))
+}
 
 pub fn clean_temp_files(clips_dir: &Path) {
     let day = std::time::Duration::from_secs(24 * 3600);
@@ -293,6 +308,7 @@ impl Editor {
                 gif: None,
                 keep_hdr: cfg.hdr.keep_in_exports,
                 gentle: false,
+                exact: false,
                 preset: preset_list[preset_ix].1,
                 res: Res::Source,
                 fps: Fps::Source,
@@ -421,11 +437,15 @@ impl Editor {
     }
 
     fn kept(&self) -> f64 {
-        self.segments.iter().map(|(a, b, s)| (b - a) / s.rate()).sum()
+        export::length(&self.segments)
     }
 
     fn seg_at(&self, t: f64) -> Option<usize> {
         self.segments.iter().position(|(a, b, _)| t >= *a && t < *b)
+    }
+
+    pub fn hush(&mut self) {
+        self.player = None;
     }
 
     fn is_playing(&self) -> bool {
@@ -600,7 +620,14 @@ impl Editor {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &mut Config, dnd: Option<&mut DragOut>) -> EditorOut {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        encoders: &[Encoder],
+        cfg: &mut Config,
+        dnd: Option<&mut DragOut>,
+        finish: Finish,
+    ) -> EditorOut {
         let mut out = EditorOut::default();
         let ctx = ui.ctx().clone();
         self.update_frames(&ctx);
@@ -656,7 +683,7 @@ impl Editor {
             }
         }
 
-        self.header(ui, &mut out);
+        self.header(ui, finish.back, &mut out);
         ui.add_space(12.0);
 
         egui::Panel::right("export_panel")
@@ -670,15 +697,19 @@ impl Editor {
                     self.panel_tabs(ui);
                     ui.add_space(4.0);
                 }
-                if cfg.editor.tabs && self.export_tab {
-                    egui::Panel::bottom("export_button")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 0 }))
-                        .show(ui, |ui| self.export_button(ui, encoders, cfg));
-                }
+                egui::Panel::bottom("export_button")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 0 }))
+                    .show(ui, |ui| {
+                        if cfg.editor.tabs && self.export_tab {
+                            self.export_button(ui, encoders, cfg);
+                        } else {
+                            self.finish_buttons(ui, finish, &mut out);
+                        }
+                    });
                 let (edit, export) = if cfg.editor.tabs { (!self.export_tab, self.export_tab) } else { (true, true) };
-                egui::ScrollArea::vertical().id_salt(("editor-panel", edit, export)).auto_shrink([false, false]).show(ui, |ui| {
+                theme::page(ui, egui::ScrollArea::vertical().id_salt(("editor-panel", edit, export)), |ui| {
                     self.share_chip(ui, encoders, cfg, &mut out, dnd);
                     ui.add_space(4.0);
                     if edit {
@@ -896,12 +927,9 @@ impl Editor {
             None => "Export".into(),
         };
         ui.horizontal(|ui| {
-            let size = Vec2::new((ui.available_width() - 8.0) / 2.0, 36.0);
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
             for (tab, name) in [(false, "Edit".to_string()), (true, export)] {
-                let on = self.export_tab == tab;
-                let (fill, color) = if on { (WHITE(), BG0()) } else { (BG2(), TEXT()) };
-                let text = RichText::new(name).font(font_bold(14.0)).color(color);
-                if ui.add_sized(size, egui::Button::new(text).fill(fill).corner_radius(CornerRadius::same(R_MD))).clicked() {
+                if theme::tab(ui, width, &name, self.export_tab == tab).clicked() {
                     self.export_tab = tab;
                 }
             }
@@ -914,9 +942,38 @@ impl Editor {
         self.settings.preset = list[self.preset_ix.min(list.len() - 1)].1;
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, out: &mut EditorOut) {
+    pub fn edit(&self) -> export::Edit {
+        export::Edit { segments: self.segments.clone(), volumes: self.gains(), settings: self.settings.clone() }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.history.changed() || !self.settings.look.overlays.is_empty()
+    }
+
+    fn finish_buttons(&mut self, ui: &mut egui::Ui, how: Finish, out: &mut EditorOut) {
+        if let Some(done) = how.saving {
+            ui.label(RichText::new(format!("Saving your edit · {:.0} %", done * 100.0)).font(font(12.0)).color(DIM()));
+            progress_bar(ui, done);
+        }
+        let ready = how.saving.is_none() && self.changed();
+        let about = "Makes a new clip in your library. The one you started from stays as it is.";
+        let Some(post) = how.post else {
+            let save = theme::wide_button(ui, "Save as a clip", BLUE(), ready);
+            out.save = save.on_hover_text(about).on_disabled_hover_text("Change something first").clicked();
+            return;
+        };
+        ui.columns(2, |half| {
+            half[0].spacing_mut().interact_size.y = theme::TALL;
+            let save = theme::wide_ghost_if(&mut half[0], ready, "Save as a clip");
+            out.save = save.on_hover_text(about).on_disabled_hover_text("Change something first").clicked();
+            let post = theme::wide_button(&mut half[1], post, PINK(), true);
+            out.post = post.on_hover_text("Goes with everything you changed here. The clip itself stays as it is.").clicked();
+        });
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, back: &str, out: &mut EditorOut) {
         ui.horizontal(|ui| {
-            if theme::ghost_button(ui, "‹  Clips").clicked() {
+            if theme::ghost_button(ui, back).clicked() {
                 out.back = true;
             }
             ui.add_space(6.0);
@@ -931,15 +988,8 @@ impl Editor {
                 self.clip.meta.title = self.title.trim().to_string();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let star =
-                    egui::Button::new(RichText::new(if self.favorite { "★" } else { "☆" }).font(font(18.0)).color(if self.favorite {
-                        PINK()
-                    } else {
-                        DIM()
-                    }))
-                    .fill(BG2())
-                    .corner_radius(CornerRadius::same(R_SM));
-                if ui.add(star).on_hover_text("Favorite").clicked() {
+                let (star, color) = if self.favorite { ("★", PINK()) } else { ("☆", DIM()) };
+                if theme::tinted_button(ui, star, color).on_hover_text("Favorite").clicked() {
                     self.favorite = !self.favorite;
                     out.favorite = Some(self.favorite);
                 }
@@ -1223,11 +1273,7 @@ impl Editor {
                 ("Undo", "Take back the last change (Ctrl+Z)", true, self.history.can_undo()),
                 ("Redo", "Put it back (Ctrl+Y or Ctrl+Shift+Z)", false, self.history.can_redo()),
             ] {
-                let button = egui::Button::new(RichText::new(label).font(font_semi(13.0)))
-                    .fill(BG2())
-                    .stroke(Stroke::new(1.0, LINE()))
-                    .corner_radius(CornerRadius::same(R_SM));
-                if ui.add_enabled(on, button).on_hover_text(hint).clicked() {
+                if theme::ghost_button_if(ui, on, label).on_hover_text(hint).clicked() {
                     self.step_history(back, out);
                 }
             }
@@ -1235,16 +1281,7 @@ impl Editor {
                 out.toasts.push(("Move the playhead inside a section to split it".into(), PINK()));
             }
             let can_del = self.segments.len() > 1 && self.selected.is_some();
-            if ui
-                .add_enabled(
-                    can_del,
-                    egui::Button::new(RichText::new("Remove section  (Del)").font(font_semi(13.0)))
-                        .fill(BG2())
-                        .stroke(Stroke::new(1.0, LINE()))
-                        .corner_radius(CornerRadius::same(R_SM)),
-                )
-                .clicked()
-            {
+            if theme::ghost_button_if(ui, can_del, "Remove section  (Del)").clicked() {
                 self.delete_selected();
             }
             if theme::ghost_button(ui, "Reset").clicked() {
@@ -1338,7 +1375,7 @@ impl Editor {
                     let percent = format!("{:.0}%", self.volumes[i] * 100.0);
                     ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, percent, mono(12.0), DIM());
                     let (icon, color, tip) = if muted { (Icon::Muted, PINK(), "Unmute") } else { (Icon::Speaker, TEXT(), "Mute") };
-                    if icons::button(ui, icon, 28.0, color, BG2()).on_hover_text(tip).clicked() {
+                    if icons::button(ui, icon, tip, 28.0, color, BG2()).clicked() {
                         self.muted[i] = !muted;
                     }
                 });
@@ -1443,10 +1480,7 @@ impl Editor {
                 let label = &self.settings.look.overlays[i].label;
                 ui.painter().text(rect.left_center() + Vec2::new(46.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(13.0), TEXT());
                 let remove_rect = Rect::from_center_size(rect.right_center() - Vec2::new(44.0, 0.0), Vec2::new(76.0, 26.0));
-                if ui
-                    .put(remove_rect, egui::Button::new(RichText::new("Remove").font(font(12.0))).wrap_mode(egui::TextWrapMode::Extend))
-                    .clicked()
-                {
+                if ui.put(remove_rect, |ui: &mut egui::Ui| theme::mini_button(ui, "Remove")).clicked() {
                     remove = Some(i);
                 } else if resp.clicked() {
                     self.select_picture(if sel { None } else { Some(i) });
@@ -1535,7 +1569,7 @@ impl Editor {
                 let name = self.preset_name.trim().to_string();
                 let existing = cfg.overlay_presets.iter().position(|p| !name.is_empty() && p.name.eq_ignore_ascii_case(&name));
                 let label = if existing.is_some() { "Update preset" } else { "Save preset" };
-                if ui.add_enabled(!name.is_empty(), egui::Button::new(label)).clicked() || (entered && !name.is_empty()) {
+                if theme::ghost_button_if(ui, !name.is_empty(), label).clicked() || (entered && !name.is_empty()) {
                     let mut overlay = self.settings.look.overlays[i].clone();
                     match existing {
                         Some(ix) => {
@@ -1575,7 +1609,7 @@ impl Editor {
                     cfg.overlay_presets[ix].name = image_overlay::free_name(&wanted, &cfg.overlay_presets, Some(ix));
                     changed = true;
                 }
-                if ui.small_button("Delete").clicked() {
+                if theme::mini_button(ui, "Delete").clicked() {
                     delete = Some(ix);
                 }
             });
@@ -1598,18 +1632,6 @@ impl Editor {
         if changed {
             cfg.save();
         }
-    }
-
-    fn resolve_encoders(&self, encoders: &[Encoder]) -> (Option<Encoder>, Option<Encoder>) {
-        let main = crate::recorder::pick_encoder(encoders, &self.settings.encoder_key, self.settings.codec)
-            .filter(|e| e.codec == self.settings.codec)
-            .or_else(|| encoders::best_for(encoders, self.settings.codec).cloned());
-        let fallback = encoders
-            .iter()
-            .find(|e| e.api == Api::Software && e.codec == self.settings.codec)
-            .or_else(|| encoders.iter().find(|e| e.name == "libx264"))
-            .cloned();
-        (main, fallback)
     }
 
     fn plan_for(&self, preset: Preset, codec_eff: f64) -> Plan {
@@ -1667,7 +1689,7 @@ impl Editor {
 
     fn export_options(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &mut Config) {
         let eff = self.settings.codec.efficiency();
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             ui.selectable_value(&mut self.gif_mode, false, "Video");
             ui.selectable_value(&mut self.gif_mode, true, "GIF").on_hover_text("A short, silent picture that plays by itself in chats");
         });
@@ -1745,7 +1767,7 @@ impl Editor {
         }
         if !self.gif_mode {
             egui::CollapsingHeader::new(RichText::new("Advanced").font(font_semi(13.0))).show(ui, |ui| {
-                egui::Grid::new("adv").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("adv").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                     if !vertical {
                         ui.label("Resolution");
                         egui::ComboBox::from_id_salt("res").width(170.0).selected_text(self.settings.res.label()).show_ui(ui, |ui| {
@@ -1784,7 +1806,7 @@ impl Editor {
                         }
                     }
                     ui.label("Encoder");
-                    let (main, _) = self.resolve_encoders(encoders);
+                    let (main, _) = encoders::for_export(encoders, &self.settings.encoder_key, self.settings.codec);
                     let auto_label =
                         format!("Auto · {}", encoders::best_for(encoders, self.settings.codec).map_or("none", |e| e.api.label()));
                     let cur = if self.settings.encoder_key == "auto" {
@@ -1822,7 +1844,7 @@ impl Editor {
         let eff = self.settings.codec.efficiency();
         self.sync_export();
         let plan = self.plan_for(self.settings.preset, eff);
-        let (main, fallback) = self.resolve_encoders(encoders);
+        let (main, fallback) = encoders::for_export(encoders, &self.settings.encoder_key, self.settings.codec);
         let enc_label = if plan.gif.is_some() {
             format!("{} colours", self.gif.colors)
         } else if plan.copy {
@@ -1857,6 +1879,10 @@ impl Editor {
                 });
             });
         });
+        if plan.copy && self.segments[0].0 > 0.01 {
+            let text = "A lossless cut can start up to 2 seconds early. Pick High for an exact one.";
+            ui.label(RichText::new(text).font(font(11.5)).color(DIM()));
+        }
         ui.add_space(8.0);
 
         if let Some(job) = &self.job {
@@ -1865,7 +1891,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&st.stage).font(font(12.0)).color(DIM()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Cancel").clicked() {
+                    if theme::mini_button(ui, "Cancel").clicked() {
                         job.cancel();
                     }
                     ui.label(RichText::new(format!("{:.0}%", st.progress * 100.0)).font(mono(12.0)));
@@ -1877,12 +1903,8 @@ impl Editor {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         } else {
             let can = plan.copy || plan.gif.is_some() || main.is_some();
-            let w = ui.available_width();
             let label = if plan.gif.is_some() { "Export GIF" } else { "Export clip" };
-            let btn = egui::Button::new(RichText::new(label).font(font_bold(15.0)).color(BG0()))
-                .fill(if can { BLUE() } else { BG3() })
-                .corner_radius(CornerRadius::same(R_MD));
-            let clicked = ui.add_enabled_ui(can, |ui| ui.add_sized([w, 42.0], btn)).inner.clicked();
+            let clicked = theme::wide_button(ui, label, BLUE(), can).clicked();
             let free = if clicked { crate::app::health::disk_space(&cfg.clips_dir).map(|d| d.0) } else { None };
             if let Some(f) = free.filter(|f| *f < plan.est_bytes + 200_000_000) {
                 self.result = Some(Err(format!(
@@ -1921,13 +1943,13 @@ impl Editor {
                             });
                             ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).font(font(11.5)).color(DIM()));
                             ui.horizontal(|ui| {
-                                if ui.small_button("Show in folder").clicked() {
+                                if theme::mini_button(ui, "Show in folder").clicked() {
                                     crate::app::reveal(path);
                                 }
-                                if ui.small_button("Play").clicked() {
+                                if theme::mini_button(ui, "Play").clicked() {
                                     crate::app::open_external(path);
                                 }
-                                if ui.small_button("Copy path").clicked() {
+                                if theme::mini_button(ui, "Copy path").clicked() {
                                     ui.ctx().copy_text(path.display().to_string());
                                 }
                             });
@@ -1950,7 +1972,7 @@ impl Editor {
 
     fn share_chip(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &Config, out: &mut EditorOut, dnd: Option<&mut DragOut>) {
         let plan = &self.plan_for(self.settings.preset, self.settings.codec.efficiency());
-        let (main, fallback) = self.resolve_encoders(encoders);
+        let (main, fallback) = encoders::for_export(encoders, &self.settings.encoder_key, self.settings.codec);
         let supported = dnd.as_ref().is_some_and(|d| d.supported());
         let why_not = dnd.as_ref().map_or_default(|d| d.why_not().to_string());
         self.dnd_ok = supported;
@@ -1985,9 +2007,7 @@ impl Editor {
         let want = supported && (resp.hovered() || resp.drag_started() || self.share_pending_drag);
         if want && self.share.is_none() {
             if plan.copy || plan.gif.is_some() || main.is_some() {
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                std::hash::Hash::hash(&format!("{key:?}"), &mut h);
-                let dir = cfg.clips_dir.join(SHARE_DIR).join(format!("{:016x}", std::hash::Hasher::finish(&h)));
+                let dir = render_folder(&cfg.clips_dir, &key);
                 let _ = std::fs::create_dir_all(&dir);
                 let outp = crate::library::unique_path(&dir, &crate::game::sanitize(&self.settings.name), self.extension());
                 let job = export::start(self.job_input(outp, plan, main, fallback), ui.ctx().clone());
@@ -2104,7 +2124,7 @@ impl Editor {
 }
 
 pub fn gif_controls(ui: &mut egui::Ui, gif: &mut GifSettings, id: &str) {
-    egui::Grid::new(id).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+    egui::Grid::new(id).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
         ui.label("Width");
         ui.add(egui::Slider::new(&mut gif.width, 160..=1280).step_by(20.0).suffix(" px"));
         ui.end_row();
@@ -2205,7 +2225,7 @@ mod picture_tests {
             };
             let (editor, cfg) = (&mut self.editor, &mut self.cfg);
             let mut output = self.ctx.run_ui(input, |ui| {
-                editor.ui(ui, &[], cfg, None);
+                editor.ui(ui, &[], cfg, None, Finish::default());
             });
             output.textures_delta.clear();
         }

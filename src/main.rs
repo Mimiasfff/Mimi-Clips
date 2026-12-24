@@ -18,6 +18,7 @@ mod editor;
 mod effects;
 mod encoders;
 mod export;
+mod fonts;
 mod game;
 mod gameicon;
 #[cfg(unix)]
@@ -33,6 +34,7 @@ mod media;
 mod moments;
 mod overlay;
 mod phone;
+mod played;
 mod presence;
 mod presses;
 mod process;
@@ -40,8 +42,10 @@ mod process;
 mod recorder;
 mod setup;
 mod shortcut;
+mod social;
 mod theme;
 mod themes;
+mod tray;
 mod uninstall;
 mod updater;
 mod updates;
@@ -63,7 +67,7 @@ USAGE:
     mimiclip quit       stop recording and close MimiClip completely
     mimiclip encoders   list the video encoders that work on this PC
     mimiclip --background
-                        start minimized (used for launching at login)
+                        start in the tray (used for launching at login)
 ";
 
 fn main() -> eframe::Result {
@@ -132,8 +136,15 @@ fn main() -> eframe::Result {
     let mut vp = egui::ViewportBuilder::default()
         .with_title("MimiClip")
         .with_app_id(hotkeys::APP_ID)
+        .with_active(std::env::var_os("MIMICLIP_SCREENSHOT").is_none())
         .with_inner_size([1320.0, 840.0])
         .with_min_inner_size([980.0, 640.0]);
+    #[cfg(debug_assertions)]
+    if let Some((w, h)) =
+        std::env::var("MIMICLIP_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+    {
+        vp = vp.with_inner_size([w, h]);
+    }
     if let Some(icon) = icon {
         vp = vp.with_icon(icon);
     }

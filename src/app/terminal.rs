@@ -84,8 +84,7 @@ impl Terminal {
         let Some(mut include) = self.export_options else { return };
         let mut save = false;
         let mut cancel = false;
-        let dialog = egui::Modal::new(egui::Id::unique("export-options")).show(ctx, |ui| {
-            ui.set_width(450.);
+        let dialog = theme::dialog(ctx, "export-options", 450.0, |ui| {
             ui.label(RichText::new("Export log").font(font_bold(20.)).color(WHITE()));
             ui.add_space(6.);
             ui.label(concat!(
@@ -185,7 +184,7 @@ impl Terminal {
         ui.horizontal_wrapped(|ui| {
             changed |=
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search messages or source").desired_width(226.)).changed();
-            if !self.search.is_empty() && ui.small_button("Clear").clicked() {
+            if !self.search.is_empty() && theme::mini_button(ui, "Clear").clicked() {
                 self.search.clear();
                 changed = true;
             }

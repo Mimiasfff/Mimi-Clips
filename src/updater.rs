@@ -48,6 +48,9 @@ impl Plan {
 }
 
 pub fn plan(rel: &Release, exe: &Path) -> Plan {
+    if let Some(why) = &rel.blocked {
+        return Plan::Manual(why.clone());
+    }
     let dir = exe.parent().unwrap_or(Path::new("."));
     #[cfg(windows)]
     {
@@ -76,6 +79,10 @@ pub fn linux_plan(rel: &Release, exe: &Path, writable: bool, flatpak: bool, carg
         ));
     }
     let binary = rel.asset(&linux_asset(&rel.version)).cloned().zip(rel.asset(SUMS).cloned());
+    let cargo = cargo.filter(|_| !rel.private());
+    if binary.is_none() && rel.private() {
+        return Plan::Manual("This beta has no Linux download yet.".into());
+    }
     if binary.is_none() && cargo.is_none() {
         return Plan::Manual(
             "This release has no Linux download, and Rust isn't installed to build it. Install Rust from rustup.rs, or update from the source with `./install.sh`.".into(),
@@ -94,7 +101,10 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
 pub fn windows_plan(rel: &Release, exe: &Path, installed: Option<&Path>, writable: bool) -> Plan {
     let dir = PathBuf::from(exe.to_string_lossy().rsplit_once(['\\', '/']).map_or("", |(d, _)| d));
     let sums = rel.asset(SUMS).cloned();
-    let none = || Plan::Manual("This release has no Windows download yet. Open the release page to see what's there.".into());
+    let none = || match rel.private() {
+        true => Plan::Manual("This beta has no Windows download yet.".into()),
+        false => Plan::Manual("This release has no Windows download yet. Open the release page to see what's there.".into()),
+    };
     if installed.is_some_and(|i| same_folder(i, &dir)) {
         return match (rel.asset(&windows_setup_asset(&rel.version)).cloned(), sums) {
             (Some(setup), Some(sums)) => Plan::WindowsSetup { setup, sums, dir },
@@ -153,7 +163,7 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(plan: Plan, version: String, ctx: eframe::egui::Context) -> Job {
+    pub fn start(plan: Plan, version: String, beta_key: Option<String>, ctx: eframe::egui::Context) -> Job {
         let stage = Arc::new(Mutex::new(Stage::Downloading { done: 0, total: 0 }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (s, c, v) = (stage.clone(), cancel.clone(), version.clone());
@@ -163,7 +173,8 @@ impl Job {
                 ctx.request_repaint();
             };
             let work = crate::config::cache_dir().join("updates");
-            let result = run(&plan, &v, &work, &set, &c);
+            let plan = beta_key.map_or(Ok(plan), |key| fresh_plan(&crate::updates::beta_server(), &key, &v));
+            let result = plan.and_then(|p| run(&p, &v, &work, &set, &c));
             set(match result {
                 Ok(f) => Stage::Ready(f),
                 Err(_) if c.load(Ordering::Relaxed) => Stage::Failed("Cancelled.".into()),
@@ -181,6 +192,12 @@ impl Job {
     pub fn busy(&self) -> bool {
         !matches!(self.stage(), Stage::Ready(_) | Stage::Failed(_))
     }
+}
+
+fn fresh_plan(server: &str, key: &str, version: &str) -> Result<Plan, String> {
+    let up = crate::updates::private(server, key)?.filter(|r| r.version == version);
+    let rel = up.ok_or("That beta isn't up any more. Check for updates again.")?;
+    Ok(plan(&rel, &std::env::current_exe().map_err(|e| e.to_string())?))
 }
 
 type Set<'a> = &'a dyn Fn(Stage);
@@ -347,29 +364,32 @@ fn wait(child: &mut Child, cancel: &AtomicBool, tick: impl Fn()) -> Result<bool,
     }
 }
 
-fn curl() -> std::process::Command {
+fn curl(url: &str) -> std::process::Command {
+    let testing = cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:");
+    let proto = if testing { "=http" } else { "=https" };
     let mut c = crate::process::command("curl");
     c.args([
         "-q",
         "-fsSL",
         "--proto",
-        "=https",
+        proto,
         "--proto-redir",
-        "=https",
+        proto,
         "--retry",
         "2",
         "--connect-timeout",
         "20",
         "-A",
         "MimiClip-updater",
+        url,
     ]);
     c
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
-    let out = curl().args(["--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|_| "curl isn't installed".to_string())?;
+    let out = curl(url).args(["--max-time", "30"]).stdin(Stdio::null()).output().map_err(|_| "curl isn't installed".to_string())?;
     if !out.status.success() {
-        return Err(format!("Couldn't reach GitHub ({})", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("Couldn't get the checksums ({})", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -378,10 +398,9 @@ fn download(url: &str, to: &Path, total: u64, set: Set, cancel: &AtomicBool) -> 
     let part = to.with_extension("part");
     let _ = std::fs::remove_file(&part);
     set(Stage::Downloading { done: 0, total });
-    let mut child = curl()
+    let mut child = curl(url)
         .arg("-o")
         .arg(&part)
-        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -615,6 +634,7 @@ mod tests {
             url: String::new(),
             notes: String::new(),
             prerelease: false,
+            blocked: None,
             assets: names.iter().map(|n| asset(n)).collect(),
         }
     }
@@ -645,6 +665,68 @@ mod tests {
         assert!(matches!(windows_plan(&rel, portable, Some(installed), true), Plan::WindowsPortable { .. }));
         assert!(matches!(windows_plan(&rel, portable, None, false), Plan::Manual(_)));
         assert!(matches!(windows_plan(&release(&[SUMS]), exe, Some(installed), true), Plan::Manual(_)));
+    }
+
+    #[test]
+    fn a_private_beta_never_builds_from_source_or_offers_a_page() {
+        let exe = Path::new("/home/u/.local/bin/mimiclip");
+        let cargo = || Some(PathBuf::from("/usr/bin/cargo"));
+        let private = |names: &[&str]| Release { tag: String::new(), url: String::new(), ..release(names) };
+        let Plan::Linux { binary: Some(_), cargo: None, .. } =
+            linux_plan(&private(&[&linux_asset("1.0.0"), SUMS]), exe, true, false, cargo())
+        else {
+            panic!("the Linux download is used")
+        };
+        let none = private(&[&windows_setup_asset("1.0.0"), SUMS]);
+        assert_eq!(linux_plan(&none, exe, true, false, cargo()), Plan::Manual("This beta has no Linux download yet.".into()));
+        let windows = windows_plan(&none, Path::new(r"D:\Tools\MimiClip\MimiClip.exe"), None, true);
+        assert_eq!(windows, Plan::Manual("This beta has no Windows download yet.".into()));
+        let blocked = Release { blocked: Some("Used up.".into()), ..none };
+        assert_eq!(plan(&blocked, exe), Plan::Manual("Used up.".into()));
+    }
+
+    #[test]
+    #[ignore = "needs the account server running at MIMICLIP_TEST_SERVER, with a beta build of 9.9.9-beta.1 and two keys"]
+    fn a_private_beta_downloads_with_its_key() {
+        let server = std::env::var("MIMICLIP_TEST_SERVER").unwrap();
+        let keys = std::env::var("MIMICLIP_TEST_KEYS").unwrap();
+        let (key, off) = keys.split_once(' ').unwrap();
+        let ask = |key: &str| crate::updates::private(&server, key);
+        for wrong in ["", "MIMI-AAAA-AAAA-AAAA-AAAA", off] {
+            assert_eq!(ask(wrong).unwrap_err(), "That beta key doesn't work. Check it for typos, or ask for a new one.");
+        }
+        let rel = ask(&key.to_lowercase()).unwrap().unwrap();
+        assert_eq!((rel.version.as_str(), rel.blocked.as_deref()), ("9.9.9-beta.1", None));
+        assert_eq!(rel.notes, "- Something new\n- \"Quotes\" & <tags>");
+
+        let dir = std::env::temp_dir().join(format!("mimiclip-beta-{}", std::process::id()));
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = app.join("MimiClip.exe");
+        let seen = Mutex::new(vec![]);
+        let set = |s: Stage| seen.lock().unwrap().push(s);
+        let go = |plan: &Plan, name: &str| run(plan, &rel.version, &dir.join(name), &set, &AtomicBool::new(false));
+        let Finish::Setup { package, .. } = go(&windows_plan(&rel, &exe, Some(&app), true), "one").unwrap() else {
+            panic!("the installer")
+        };
+        assert_eq!(std::fs::read_to_string(&package).unwrap(), "the installer");
+        let Finish::Portable { package, .. } = go(&windows_plan(&rel, &exe, None, true), "two").unwrap() else { panic!("the ZIP") };
+        assert_eq!(std::fs::read_to_string(&package).unwrap(), "the zip");
+        assert!(seen.lock().unwrap().contains(&Stage::Verifying));
+
+        assert!(!matches!(fresh_plan(&server, key, "9.9.9-beta.1").unwrap(), Plan::Manual(_)));
+        assert_eq!(fresh_plan(&server, key, "9.9.9-beta.0").unwrap_err(), "That beta isn't up any more. Check for updates again.");
+        assert!(fresh_plan(&server, off, "9.9.9-beta.1").unwrap_err().starts_with("That beta key doesn't work"));
+
+        let broken = Asset { name: "broken.zip".into(), ..rel.asset(&windows_portable_asset(&rel.version)).unwrap().clone() };
+        let plan = Plan::WindowsPortable { zip: broken, sums: rel.asset(SUMS).unwrap().clone(), dir: app.clone() };
+        assert!(go(&plan, "three").unwrap_err().contains("doesn't list broken.zip"));
+        for i in 0..3 {
+            let _ = fresh_plan(&server, key, &rel.version).and_then(|p| go(&p, &format!("more-{i}")));
+        }
+        let Plan::Manual(why) = fresh_plan(&server, key, &rel.version).unwrap() else { panic!("a key runs out") };
+        assert_eq!(why, "This key was already used for all of its downloads of this version. Ask for a new one.");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -768,7 +850,8 @@ mod tests {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "old").unwrap();
         let beta = std::env::var_os("MIMICLIP_UPDATE_TEST_BETA").is_some();
-        let rel = crate::updates::check(beta).unwrap().expect("set MIMICLIP_PRETEND_VERSION=0.0.1 to see a release");
+        let key = std::env::var("MIMICLIP_UPDATE_TEST_KEY").unwrap_or_default();
+        let rel = crate::updates::check(beta, &key).unwrap().expect("set MIMICLIP_PRETEND_VERSION=0.0.1 to see a release");
         let plan = linux_plan(&rel, &exe, true, false, find_cargo());
         println!("plan: {}", plan.summary());
         let last = Mutex::new(String::new());

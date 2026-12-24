@@ -10,7 +10,7 @@ pub(super) struct Buttons {
 
 pub fn look_controls(ui: &mut egui::Ui, look: &mut PressLook, id: &str) -> bool {
     let mut keep = false;
-    egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+    egui::Grid::new(id).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
         let mut slider = |ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
             ui.label(name);
             let r = ui.add(egui::Slider::new(v, range).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
@@ -34,7 +34,7 @@ pub fn look_controls(ui: &mut egui::Ui, look: &mut PressLook, id: &str) -> bool 
         });
         ui.end_row();
         ui.label("Controller");
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             keep |= ui.selectable_value(&mut look.playstation, false, "Xbox").changed();
             keep |= ui.selectable_value(&mut look.playstation, true, "PlayStation").changed();
         });

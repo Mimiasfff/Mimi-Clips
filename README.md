@@ -27,7 +27,14 @@
 
 Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, the webcam layer, the button overlay, automatic clips, mic noise removal and lowering sound under voices are off until you turn them on.
 
-**Clip Together** saves a clip for everyone in your group when one of you saves one. It's finished in the app but needs an account server, which isn't open yet. Everything else works without an account.
+You never need an account. If you want one, it's free, and turns on two more things. **Settings → Account** hides both of them again.
+
+- **Community:** a profile with your own pictures, colours, badges, links and top 5 games, a user ID you can change, friends, messages, group chats, and posts with clips, screenshots, setups and configs. Paste pictures into a message or send any video from your PC. You can cut a clip before you post it, and you choose who sees each post. The [community rules](https://mimiasfff.xyz/rules) apply.
+- **Clip Together:** when one person in your group saves a clip, everyone's MimiClip saves the same moment from their own screen.
+
+Click your picture in the top left to view your saved profile. Choose **Edit profile** to make changes or **Close** to return to your clip. To hide your name and picture from the sidebar, turn off **Show my name and profile picture in the sidebar** in **Settings → Account → Looks**.
+
+Find **Furry** in **Settings → Appearance → Cute**. Its foxes and paw prints are static. You can switch them off under **Decorations** or change the accents under **Colours**.
 
 ## Install
 
@@ -47,7 +54,11 @@ To update, use **Settings → Updates → Download and install**, which installs
 
 ### Linux
 
-Build MimiClip from source. Use a recent stable Rust toolchain from [rustup](https://rustup.rs/), Git, a C compiler, pkg-config and the Wayland and xkbcommon development libraries. Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots. The app calls the command-line tools directly.
+Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots.
+
+On x86-64 with glibc 2.43 or later, download the **Linux-x86_64.tar.gz** file from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Clips/releases). Extract it, open a terminal in the extracted folder and run `./install.sh` as your regular user. The installer adds MimiClip to your application menu. No Rust toolchain is needed for this download.
+
+To build from source, use a recent stable Rust toolchain from [rustup](https://rustup.rs/), Git, a C compiler, pkg-config and the Wayland and xkbcommon development libraries. This also works on systems with older glibc.
 
 On Arch Linux or CachyOS, install the system dependencies first.
 
@@ -71,7 +82,7 @@ The installer adds a desktop launcher and places the executable in `~/.local/bin
 1. Open **Settings → Recording** and choose a capture source. On Windows, start with **Auto** and **H.264**. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
 2. On the **Clips** page, choose **Clip games only** to record just while a game is open, or **Full desktop capture** to record everything. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
 3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
-4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it.
+4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it. **Save as a clip** keeps your edit as a new clip, and the one you started from stays as it is.
 5. Open the **Export** tab and pick a preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
 
 > [!TIP]
@@ -89,7 +100,7 @@ To get a clip onto your phone, right-click it and choose **Send to phone**, then
 
 To post clips straight to a Discord channel, create a webhook in Discord under **Server Settings → Integrations → Webhooks**, paste its link in **Settings → Sharing**, then right-click a clip and choose **Post to Discord…**. MimiClip makes a smaller copy if the clip is over the channel's upload limit. You can also have every new clip posted to a channel automatically. While a game is open, copies for those posts are made slowly, so your game stays smooth.
 
-Clips from another app can come along too. Open **Settings → Import** to see what MimiClip found. It copies clips by default, so the other app keeps its own.
+Clips from another app can come along too. Open **Settings → Import** to see what MimiClip found. It copies clips by default, so the other app keeps its own. It can also compare every copy with its original and put the old ones in the trash, but only if every single one matched.
 
 <details>
 <summary><strong>Browse the library</strong> · Click to see the full view</summary>
@@ -113,7 +124,7 @@ Check **Settings → Hotkeys** to see which shortcuts registered. On Windows, cl
 | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F10</kbd> | Start or stop the buffer | `mimiclip toggle` |
 | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> | Start or stop recording a full session | `mimiclip session` |
 
-By default, closing the window keeps an active recording running in the background. Use `mimiclip show` to bring it back. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer.
+Closing the window moves MimiClip to the tray, where it keeps running. Click its icon to open it again, or right-click the icon to save a clip, stop or start the buffer, or quit. If you'd rather have the X quit MimiClip, turn off **Closing the window moves MimiClip to the tray** in **Settings → General**. On a Linux desktop without a tray, closing minimizes MimiClip while it records. GNOME needs an extension such as AppIndicator to show tray icons. **Quit** or `mimiclip quit` stops recording and clears the unsaved buffer, and `mimiclip show` brings the window back.
 
 To use a controller, turn on **Use controller buttons as shortcuts** in **Settings → Hotkeys** and choose a button combo for each action. On Windows, MimiClip reads Xbox controllers and controllers that act like one (XInput), and can rumble when it saves. PlayStation and other controllers need a tool that presents them as an Xbox controller. On Linux, it reads any gamepad. Your account needs access to `/dev/input`, usually through the `input` group.
 
@@ -178,11 +189,11 @@ On Windows, clips default to **Videos → MimiClip**, grouped by game. Settings 
 | Library metadata | `~/.local/share/mimiclip/library.json` |
 | Thumbnails and cache | `~/.cache/mimiclip/` |
 
-MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. **Send to phone** only works on your own network, and **Post to Discord** only uploads to channels you add. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
+MimiClip checks running processes locally to identify games. Screen capture can include notifications and private conversations. Review the image and audio before sharing. Exporting a Discord copy saves a local file. You choose where to send it. **Send to phone** only works on your own network, and **Post to Discord** only uploads to channels you add. With an account, only what you put on your profile, post or send to a friend is uploaded. MimiClip has no telemetry or analytics. See the [privacy policy](PRIVACY.md) for details.
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots, exports and session recordings are excluded. You can include session recordings.
 
-**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. If another program is using MimiClip's files, it waits up to a minute. If that doesn't help, you keep the version you have and MimiClip tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
+**Settings → Updates** uses `curl` to check GitHub Releases. Startup checks are off by default. If you were given a key for a private beta, choose **Beta** there and enter it. When a new version is out, **Download and install** updates MimiClip from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens MimiClip. If another program is using MimiClip's files, it waits up to a minute. If that doesn't help, you keep the version you have and MimiClip tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download, or builds the release's source if there isn't one or it can't run on your system (this needs Rust and about 3 GB of free space). Copies from a package manager or Flatpak are updated there instead. To update a source checkout by hand, quit MimiClip, run `git pull --ff-only`, then run `./install.sh` again. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall`. Clips and settings stay on disk.
 
 </details>
 
@@ -192,6 +203,6 @@ See the [development and testing guide](CONTRIBUTING.md). When [reporting an iss
 
 ## Credits and licensing
 
-## This project uses the SignPath Foundation for code signing.
+Windows downloads are unsigned. The [release page](https://github.com/Mimiasfff/Mimi-Clips/releases) includes SHA-256 checksums for all three downloads.
 
 MimiClip is written in Rust with [egui](https://github.com/emilk/egui). The code uses [GPL-3.0-or-later](LICENSE). [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound. The artwork in `assets/brand/` belongs to Mimi and is excluded from the code licence. Please replace it in forks.

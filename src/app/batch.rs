@@ -150,8 +150,7 @@ impl App {
         let channels: Vec<(String, String)> = self.cfg.post.channels.iter().map(|c| (posting::id_of(c), c.name.clone())).collect();
         let (mut keep, mut go) = (!clips.is_empty(), false);
         let before = self.cfg.batch.clone();
-        egui::Modal::new(egui::Id::unique("batch-export")).show(ctx, |ui| {
-            ui.set_width(460.0);
+        theme::dialog(ctx, "batch-export", 460.0, |ui| {
             let n = clips.len();
             ui.label(RichText::new(format!("Export {n} {}", if n == 1 { "clip" } else { "clips" })).font(font_bold(18.0)));
             let length: f64 = clips.iter().map(Clip::duration).sum();
@@ -173,7 +172,7 @@ impl App {
             }
             settings::hint(ui, "They're made one after another and saved in Exports. The originals aren't changed.");
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            theme::button_row(ui, |ui| {
                 go = theme::primary_button(ui, "Export", BLUE(), n > 0).clicked();
                 if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     keep = false;
@@ -193,7 +192,7 @@ impl App {
 
     fn batch_options(&mut self, ui: &mut egui::Ui, channels: &[(String, String)]) {
         let b = &mut self.cfg.batch;
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             ui.selectable_value(&mut b.gif, false, "Video");
             ui.selectable_value(&mut b.gif, true, "GIF");
         });
@@ -201,7 +200,7 @@ impl App {
         if b.gif {
             crate::editor::gif_controls(ui, &mut self.cfg.gif, "batch-gif");
         } else {
-            egui::Grid::new("batch").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("batch").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                 let list = crate::editor::presets(b.custom_mb);
                 ui.label("Quality");
                 egui::ComboBox::from_id_salt("batch-preset")

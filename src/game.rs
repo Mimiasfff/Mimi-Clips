@@ -228,15 +228,19 @@ fn environ(pid: u32) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
-fn steam_folders() -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"].iter().map(|p| home.join(p)).collect()
-}
-
-#[cfg(windows)]
-fn steam_folders() -> Vec<PathBuf> {
-    crate::desktop::steam_folder().into_iter().collect()
+pub fn steam_folders() -> Vec<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(pretend) = std::env::var_os("MIMICLIP_STEAM") {
+        return vec![pretend.into()];
+    }
+    #[cfg(unix)]
+    let found = [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
+        .iter()
+        .map(|p| dirs::home_dir().unwrap_or_default().join(p))
+        .collect();
+    #[cfg(windows)]
+    let found = crate::desktop::steam_folder().into_iter().collect();
+    found
 }
 
 pub fn steam_roots() -> Vec<PathBuf> {
@@ -256,8 +260,7 @@ pub fn steam_roots() -> Vec<PathBuf> {
     roots
 }
 
-#[cfg(unix)]
-fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
+pub fn steam_name(appid: &str, roots: &[PathBuf]) -> Option<String> {
     if appid.is_empty() || appid == "0" || !appid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

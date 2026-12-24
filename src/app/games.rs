@@ -55,8 +55,7 @@ impl App {
         ui.horizontal(|ui| {
             theme::section_title(ui, "Folders");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add = ui.add(egui::Button::new(RichText::new("+").font(font_bold(15.0)).color(DIM())).frame(false));
-                if add.on_hover_text("New folder").clicked() {
+                if theme::quiet_button(ui, RichText::new("+").font(font_bold(15.0))).on_hover_text("New folder").clicked() {
                     self.edit = Some(Edit::Folder(None, String::new()));
                 }
             });
@@ -69,7 +68,7 @@ impl App {
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
         for f in &folders {
             let sel = self.folder_filter.as_deref() == Some(f.as_str());
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
             let p = ui.painter();
             if sel {
                 p.rect_filled(rect, CornerRadius::same(R_SM), BG3());
@@ -278,8 +277,7 @@ impl App {
             Edit::Folder(old, _) => cfg.folders.iter().any(|f| f.eq_ignore_ascii_case(t) && old.as_deref() != Some(f.as_str())),
             _ => false,
         };
-        egui::Modal::new(egui::Id::unique("games-edit")).show(ctx, |ui| {
-            ui.set_width(400.0);
+        theme::dialog(ctx, "games-edit", 400.0, |ui| {
             ui.label(RichText::new(title).font(font_bold(18.0)));
             if let Edit::AddGame(p, _) = &edit {
                 ui.label(RichText::new(p.display().to_string()).font(mono(11.5)).color(DIM()));
@@ -299,7 +297,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for g in &known {
-                        if ui.small_button(g).clicked() {
+                        if theme::mini_button(ui, g).clicked() {
                             text = g.clone();
                             commit = true;
                         }
@@ -311,7 +309,7 @@ impl App {
                 ui.label(RichText::new("There's already a folder with that name.").font(font(12.0)).color(PINK()));
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            theme::button_row(ui, |ui| {
                 if theme::primary_button(ui, button, BLUE(), !text.trim().is_empty() && !clash).clicked() {
                     commit = true;
                 }
@@ -383,14 +381,13 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
 
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Automatic detection");
+        settings::card(ui, "Automatic detection", |ui| {
             settings::hint(
                 ui,
                 if cfg!(windows) {
                     "MimiClip names each clip after the game you're playing. It knows games from Steam, Epic, GOG, EA, Ubisoft, Riot, Xbox and the Microsoft Store, Minecraft, Roblox and every game Windows recognises, even while you're in another window. Launchers and tools don't count."
-                } else { "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar."
+                } else {
+                    "While the replay buffer runs, MimiClip spots the game you're playing every few seconds: Steam games by their store name, Lutris, Heroic and other Wine / Proton games, and native Linux games by how hard they use the graphics card. Clips are tagged with it, and its icon is shown in the sidebar."
                 },
             );
             ui.add_space(6.0);
@@ -429,10 +426,7 @@ impl App {
             }
         });
         if !self.cfg.not_games.is_empty() {
-            ui.add_space(12.0);
-            theme::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::card_title(ui, "Not games");
+            settings::card(ui, "Not games", |ui| {
                 settings::hint(ui, "MimiClip ignores these. Click one to count it as a game again.");
                 let before = self.cfg.not_games.len();
                 ui.horizontal_wrapped(|ui| self.cfg.not_games.retain(|name| !theme::ghost_button(ui, &format!("{name}  ×")).clicked()));
@@ -441,13 +435,8 @@ impl App {
                 }
             });
         }
-        ui.add_space(12.0);
         self.profiles_card(ui);
-        ui.add_space(12.0);
-
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Your games");
+        settings::card(ui, "Your games", |ui| {
             settings::hint(
                 ui,
                 "Something not detected, or detected with the wrong name? Add its program file (the game executable) and give it a name.",

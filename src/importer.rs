@@ -2,6 +2,7 @@ use crate::config::ImportMode;
 use crate::game::{DESKTOP, sanitize};
 use crate::library::{is_video, unique_path};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -179,14 +180,39 @@ fn dest_for(clips: &Path, by_game: bool, game: &str, when: SystemTime, ext: &str
     dir.join(format!("{clean} {stamp}.{ext}"))
 }
 
-fn already_there(dest: &Path, size: u64) -> bool {
-    let same = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == size);
-    if same(dest) {
-        return true;
+fn same_size(dest: &Path, size: u64) -> Vec<PathBuf> {
+    let (dir, stem, ext) = (dest.parent(), dest.file_stem(), dest.extension());
+    let numbered = (2..10).filter_map(|n| Some(dir?.join(format!("{} ({n}).{}", stem?.to_string_lossy(), ext?.to_string_lossy()))));
+    let all = std::iter::once(dest.to_path_buf()).chain(numbered.take_while(|p| p.exists()));
+    all.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == size)).collect()
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => true,
     }
-    let (Some(dir), Some(stem), Some(ext)) = (dest.parent(), dest.file_stem(), dest.extension()) else { return false };
-    let (stem, ext) = (stem.to_string_lossy(), ext.to_string_lossy());
-    (2..10).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).take_while(|p| p.exists()).any(|p| same(&p))
+}
+
+fn same_bytes(a: &Path, b: &Path, stop: &AtomicBool) -> std::io::Result<bool> {
+    const CHUNK: usize = 1 << 20;
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut x, mut y) = (Vec::with_capacity(CHUNK), Vec::with_capacity(CHUNK));
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("stopped"));
+        }
+        x.clear();
+        y.clear();
+        a.by_ref().take(CHUNK as u64).read_to_end(&mut x)?;
+        b.by_ref().take(CHUNK as u64).read_to_end(&mut y)?;
+        if x != y {
+            return Ok(false);
+        }
+        if x.is_empty() {
+            return Ok(true);
+        }
+    }
 }
 
 fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -205,9 +231,11 @@ fn scan(source: &Source, clips: &Path) -> Vec<Item> {
     let mut files = vec![];
     collect(&source.root, source.depth, &mut files);
     let now = SystemTime::now();
+    let real = clips.canonicalize().ok();
+    let ours = |p: &Path| p.starts_with(clips) || real.as_ref().zip(p.canonicalize().ok()).is_some_and(|(r, p)| p.starts_with(r));
     let mut out = vec![];
     for path in files {
-        if path.starts_with(clips) || source.suffix.is_some_and(|s| !path.to_string_lossy().ends_with(s)) {
+        if ours(&path) || source.suffix.is_some_and(|s| !path.to_string_lossy().ends_with(s)) {
             continue;
         }
         let Ok(m) = std::fs::metadata(&path) else { continue };
@@ -250,7 +278,7 @@ fn place(found: &mut [Found], known: &[String], clips: &Path, by_game: bool) {
         }
         let ext = i.path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().to_lowercase());
         i.dest = dest_for(clips, by_game, &i.game, i.modified, &ext);
-        i.done = already_there(&i.dest, i.size);
+        i.done = !same_size(&i.dest, i.size).is_empty();
     }
 }
 
@@ -265,9 +293,27 @@ pub fn find(sources: Vec<Source>, clips: &Path, by_game: bool, known: &[String])
     found
 }
 
-pub enum Event {
-    Clip { item: Item, source: String, result: Result<Option<PathBuf>, String> },
+struct Brought {
+    copy: PathBuf,
+    new: bool,
+}
+
+enum Event {
+    Clip { item: Item, source: String, result: Result<Brought, String> },
     Finished,
+}
+
+pub struct Pair {
+    old: PathBuf,
+    copy: PathBuf,
+    size: u64,
+}
+
+impl Pair {
+    fn still_safe(&self) -> bool {
+        let whole = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == self.size);
+        whole(&self.old) && whole(&self.copy) && !same_file(&self.old, &self.copy)
+    }
 }
 
 pub struct Job {
@@ -278,10 +324,13 @@ pub struct Job {
     pub done: usize,
     pub done_bytes: u64,
     pub imported: usize,
+    pub imported_bytes: u64,
     pub skipped: usize,
     pub failed: Vec<String>,
     pub finished: bool,
     pub cancelled: bool,
+    tidy: bool,
+    pairs: Vec<Pair>,
 }
 
 impl Job {
@@ -298,7 +347,7 @@ impl Job {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let result = bring(&item, mode);
+                    let result = if mode == ImportMode::Tidy { bring_checked(&item, &stop) } else { bring(&item, mode) };
                     if tx.send(Event::Clip { item, source, result }).is_err() {
                         return;
                     }
@@ -316,16 +365,28 @@ impl Job {
             done: 0,
             done_bytes: 0,
             imported: 0,
+            imported_bytes: 0,
             skipped: 0,
             failed: vec![],
             finished: false,
             cancelled: false,
+            tidy: mode == ImportMode::Tidy,
+            pairs: vec![],
         }
     }
 
     pub fn cancel(&mut self) {
         self.cancelled = true;
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn tidies(&self) -> bool {
+        self.tidy
+    }
+
+    pub fn checked_pairs(self, listed: impl Fn(&Path) -> bool) -> Option<Vec<Pair>> {
+        let every = self.tidy && self.finished && !self.cancelled && self.failed.is_empty() && self.done == self.total;
+        (every && !self.pairs.is_empty() && self.pairs.iter().all(|p| listed(&p.copy))).then_some(self.pairs)
     }
 
     pub fn poll(&mut self) -> Vec<(PathBuf, Item, String)> {
@@ -336,14 +397,19 @@ impl Job {
                     self.done += 1;
                     self.done_bytes += item.size;
                     match result {
-                        Ok(Some(dest)) => {
-                            self.imported += 1;
-                            out.push((dest, item, source));
+                        Ok(Brought { copy, new }) => {
+                            self.pairs.push(Pair { old: item.path.clone(), copy: copy.clone(), size: item.size });
+                            if new {
+                                self.imported += 1;
+                                self.imported_bytes += item.size;
+                                out.push((copy, item, source));
+                            } else {
+                                self.skipped += 1;
+                            }
                         }
-                        Ok(None) => self.skipped += 1,
                         Err(e) => {
                             crate::diagnostics::warn("Import", format!("Couldn't import a clip ({e})"));
-                            self.failed.push(e);
+                            self.failed.push(item.path.file_name().unwrap_or_default().to_string_lossy().into_owned());
                         }
                     }
                 }
@@ -354,21 +420,70 @@ impl Job {
     }
 }
 
-fn bring(item: &Item, mode: ImportMode) -> Result<Option<PathBuf>, String> {
+pub fn remove_old(pairs: Vec<Pair>, ctx: eframe::egui::Context) -> Receiver<Vec<String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let (safe, kept): (Vec<Pair>, Vec<Pair>) = pairs.into_iter().partition(Pair::still_safe);
+        if let Err(e) = trash::delete_all(safe.iter().map(|p| &p.old)) {
+            crate::diagnostics::warn("Import", format!("Not every old clip went to the trash ({})", kind_of(&e)));
+        }
+        let left = safe.iter().chain(&kept).filter(|p| p.old.exists());
+        let _ = tx.send(left.map(|p| p.old.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect());
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn kind_of(e: &trash::Error) -> String {
+    match e {
+        trash::Error::Os { code, .. } => format!("{code:#x}"),
+        _ => "the trash said no".into(),
+    }
+}
+
+fn free_spot(item: &Item) -> Result<PathBuf, String> {
     let Some(dir) = item.dest.parent() else { return Err("no folder".into()) };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut dest = item.dest.clone();
-    if let Ok(m) = std::fs::metadata(&dest) {
-        if m.len() == item.size {
-            return Ok(None);
+    let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+    Ok(unique_path(dir, &part(item.dest.file_stem()), &part(item.dest.extension())))
+}
+
+fn bring_checked(item: &Item, stop: &AtomicBool) -> Result<Brought, String> {
+    for copy in same_size(&item.dest, item.size) {
+        if same_file(&item.path, &copy) {
+            return Err("it's the same file as the one in MimiClip".into());
         }
-        let stem = dest.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let ext = dest.extension().unwrap_or_default().to_string_lossy().into_owned();
-        dest = unique_path(dir, &stem, &ext);
+        if same_bytes(&item.path, &copy, stop).map_err(|e| e.to_string())? {
+            return Ok(Brought { copy, new: false });
+        }
     }
+    let copy = free_spot(item)?;
+    copy_over(item, &copy)?;
+    match same_bytes(&item.path, &copy, stop) {
+        Ok(true) => Ok(Brought { copy, new: true }),
+        other => {
+            let _ = std::fs::remove_file(&copy);
+            Err(other.map_or_else(|e| e.to_string(), |_| "the copy isn't the same as the original".into()))
+        }
+    }
+}
+
+fn bring(item: &Item, mode: ImportMode) -> Result<Brought, String> {
+    if std::fs::metadata(&item.dest).is_ok_and(|m| m.len() == item.size) {
+        return Ok(Brought { copy: item.dest.clone(), new: false });
+    }
+    let dest = free_spot(item)?;
     if mode == ImportMode::Move && std::fs::rename(&item.path, &dest).is_ok() {
-        return Ok(Some(dest));
+        return Ok(Brought { copy: dest, new: true });
     }
+    copy_over(item, &dest)?;
+    if mode == ImportMode::Move {
+        let _ = std::fs::remove_file(&item.path);
+    }
+    Ok(Brought { copy: dest, new: true })
+}
+
+fn copy_over(item: &Item, dest: &Path) -> Result<(), String> {
     let part = dest.with_extension("part");
     let copied = std::fs::copy(&item.path, &part).map_err(|e| e.to_string()).and_then(|n| {
         if n != item.size {
@@ -377,16 +492,12 @@ fn bring(item: &Item, mode: ImportMode) -> Result<Option<PathBuf>, String> {
         let file = std::fs::OpenOptions::new().write(true).open(&part).map_err(|e| e.to_string())?;
         let _ = file.set_modified(item.modified);
         drop(file);
-        std::fs::rename(&part, &dest).map_err(|e| e.to_string())
+        std::fs::rename(&part, dest).map_err(|e| e.to_string())
     });
-    if let Err(e) = copied {
+    if copied.is_err() {
         let _ = std::fs::remove_file(&part);
-        return Err(e);
     }
-    if mode == ImportMode::Move {
-        let _ = std::fs::remove_file(&item.path);
-    }
-    Ok(Some(dest))
+    copied
 }
 
 #[cfg(test)]
@@ -430,7 +541,7 @@ mod tests {
         assert!(items[0].dest.starts_with(clips.join("Valorant")));
         assert!(!items[0].done);
 
-        let dest = bring(&items[0], ImportMode::Copy).unwrap().unwrap();
+        let dest = bring(&items[0], ImportMode::Copy).unwrap().copy;
         assert_eq!(std::fs::read(&dest).unwrap(), b"not really a video");
         assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), when);
         assert!(clip.exists(), "copying keeps the original");
@@ -438,10 +549,121 @@ mod tests {
 
         let again = find(vec![source], &clips, true, &[]).remove(0).items;
         assert!(again[0].done);
-        assert_eq!(bring(&again[0], ImportMode::Copy).unwrap(), None);
+        assert!(!bring(&again[0], ImportMode::Copy).unwrap().new);
 
-        let moved = bring(&Item { dest: clips.join("Valorant").join("moved.mp4"), ..again[0].clone() }, ImportMode::Move).unwrap().unwrap();
-        assert!(moved.exists() && !clip.exists());
+        let moved = bring(&Item { dest: clips.join("Valorant").join("moved.mp4"), ..again[0].clone() }, ImportMode::Move).unwrap();
+        assert!(moved.copy.exists() && !clip.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn made_up(name: &str, clips: &[(&str, &[u8])]) -> (PathBuf, PathBuf, Source) {
+        let dir = std::env::temp_dir().join(format!("mimiclip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("Medal").join("Valorant");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(dir.join("MimiClip")).unwrap();
+        for (i, (file, bytes)) in clips.iter().enumerate() {
+            std::fs::write(old.join(file), bytes).unwrap();
+            let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64);
+            std::fs::OpenOptions::new().write(true).open(old.join(file)).unwrap().set_modified(when).unwrap();
+        }
+        let source = Source::new("Medal", dir.join("Medal"), 2, Naming::GameFolders);
+        (dir, old, source)
+    }
+
+    fn run(source: &Source, clips: &Path, break_one: impl Fn(&[Item])) -> Job {
+        let items = find(vec![source.clone()], clips, true, &[]).remove(0).items;
+        break_one(&items);
+        let mut job = Job::start(items.into_iter().map(|i| (i, "Medal".to_string())).collect(), ImportMode::Tidy, Default::default());
+        while !job.finished {
+            job.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        job
+    }
+
+    #[test]
+    fn old_clips_may_only_go_when_every_copy_is_right() {
+        let (dir, old, source) = made_up("tidy", &[("a.mp4", b"first clip"), ("b.mp4", b"second one"), ("c.mp4", b"third")]);
+        let clips = dir.join("MimiClip");
+
+        let job = run(&source, &clips, |items| std::fs::remove_file(&items[1].path).unwrap());
+        assert_eq!((job.imported, &job.failed[..]), (2, &["b.mp4".to_string()][..]));
+        assert!(job.checked_pairs(|_| true).is_none(), "one is missing, so none may go");
+
+        std::fs::write(old.join("b.mp4"), b"second one").unwrap();
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_001);
+        std::fs::OpenOptions::new().write(true).open(old.join("b.mp4")).unwrap().set_modified(when).unwrap();
+        let job = run(&source, &clips, |_| {});
+        assert_eq!((job.imported, job.skipped), (1, 2), "the two from before are compared again, not copied again");
+        assert!(job.checked_pairs(|p| !p.to_string_lossy().contains("Valorant")).is_none(), "the library has to know them");
+
+        let mut stopped = run(&source, &clips, |_| {});
+        stopped.cancel();
+        assert!(stopped.checked_pairs(|_| true).is_none(), "stopping early removes nothing");
+
+        let pairs = run(&source, &clips, |_| {}).checked_pairs(|_| true).unwrap();
+        assert!(pairs.len() == 3 && pairs.iter().all(Pair::still_safe));
+        std::fs::write(&pairs[0].copy, b"cut").unwrap();
+        assert!(!pairs[0].still_safe(), "a copy that changed since isn't safe any more");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_different_clip_of_the_same_size_is_no_copy() {
+        let (dir, _, source) = made_up("twins", &[("a.mp4", b"clip number 1")]);
+        let clips = dir.join("MimiClip");
+        let item = find(vec![source.clone()], &clips, true, &[]).remove(0).items.remove(0);
+        std::fs::create_dir_all(item.dest.parent().unwrap()).unwrap();
+        std::fs::write(&item.dest, b"clip number 2").unwrap();
+        let got = bring_checked(&item, &AtomicBool::new(false)).unwrap();
+        assert!(got.new && got.copy != item.dest);
+        assert_eq!(std::fs::read(&got.copy).unwrap(), b"clip number 1");
+        assert_eq!(std::fs::read(&item.dest).unwrap(), b"clip number 2", "what was there stays");
+        assert!(!bring_checked(&item, &AtomicBool::new(false)).unwrap().new);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mimiclips_own_clips_are_never_taken_for_old_ones() {
+        let (dir, _, _) = made_up("link", &[]);
+        let clips = dir.join("MimiClip");
+        std::fs::create_dir_all(clips.join("Valorant")).unwrap();
+        let mine = clips.join("Valorant").join("Valorant 2026-12-20 01-02-49.mp4");
+        std::fs::write(&mine, b"the only one").unwrap();
+        let when = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::OpenOptions::new().write(true).open(&mine).unwrap().set_modified(when).unwrap();
+        let door = dir.join("Door");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&clips, &door).unwrap();
+        #[cfg(windows)]
+        assert!(crate::process::command("cmd").args(["/c", "mklink", "/J"]).arg(&door).arg(&clips).output().unwrap().status.success());
+        assert!(door.join("Valorant").join(mine.file_name().unwrap()).exists());
+        assert!(find(vec![Source::folder(door.clone())], &clips, true, &[]).is_empty());
+        assert!(same_file(&mine, &door.join("Valorant").join(mine.file_name().unwrap())));
+        #[cfg(windows)]
+        std::fs::remove_dir(&door).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&door).unwrap();
+        assert!(mine.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "puts two made-up files in the trash and takes them out again"]
+    fn the_old_ones_go_to_the_trash_and_can_come_back() {
+        let (dir, old, source) = made_up("bin", &[("a.mp4", b"first clip"), ("b.mp4", b"second one")]);
+        let pairs = run(&source, &dir.join("MimiClip"), |_| {}).checked_pairs(|_| true).unwrap();
+        let copies: Vec<PathBuf> = pairs.iter().map(|p| p.copy.clone()).collect();
+        assert_eq!(remove_old(pairs, Default::default()).recv().unwrap(), Vec::<String>::new());
+        assert!(!old.join("a.mp4").exists() && !old.join("b.mp4").exists() && copies.iter().all(|c| c.exists()));
+        let ours = trash::os_limited::list().unwrap().into_iter().filter(|i| {
+            i.original_parent.ends_with("Valorant")
+                && i.original_parent.starts_with(dir.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"))
+        });
+        trash::os_limited::restore_all(ours).unwrap();
+        assert_eq!(std::fs::read(old.join("a.mp4")).unwrap(), b"first clip");
+        assert!(old.join("b.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

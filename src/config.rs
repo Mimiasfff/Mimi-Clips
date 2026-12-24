@@ -293,6 +293,7 @@ pub struct Config {
     pub notifications: bool,
     pub ingame_popup: bool,
     pub close_to_background: bool,
+    pub tray_told: bool,
     pub organize_by_game: bool,
     pub export_encoder: String,
 
@@ -338,6 +339,7 @@ pub struct Config {
 
     pub update_check: bool,
     pub update_channel: UpdateChannel,
+    pub beta_key: String,
     pub last_update_check: Option<i64>,
     pub skipped_version: Option<String>,
 
@@ -381,10 +383,96 @@ impl Default for ControllerSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirstPage {
+    #[default]
+    Posts,
+    Friends,
+    Messages,
+    Lfg,
+    Me,
+}
+
+impl FirstPage {
+    pub const ALL: [FirstPage; 5] = [FirstPage::Posts, FirstPage::Friends, FirstPage::Messages, FirstPage::Lfg, FirstPage::Me];
+    pub fn label(self) -> &'static str {
+        match self {
+            FirstPage::Posts => "Posts",
+            FirstPage::Friends => "Friends",
+            FirstPage::Messages => "Messages",
+            FirstPage::Lfg => "LFG",
+            FirstPage::Me => "My profile",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AccountSettings {
+    pub enabled: bool,
+    pub sidebar_profile: bool,
     pub server: String,
+    pub live: bool,
+    pub first_page: FirstPage,
+    pub notify_messages: bool,
+    pub notify_groups: bool,
+    pub notify_requests: bool,
+    pub notify_posts: bool,
+    pub notify_text: bool,
+    pub notify_in_game: bool,
+    pub pictures: bool,
+    pub moving: bool,
+    pub styles: bool,
+    pub badges: bool,
+    pub cache_mb: u32,
+    pub post_who: String,
+    pub post_mb: u32,
+    pub post_game: bool,
+    pub gentle: bool,
+    pub enter_sends: bool,
+    pub paste: bool,
+    pub autoplay: bool,
+    pub lfg: bool,
+    pub volume: u32,
+}
+
+impl AccountSettings {
+    pub fn pages(&self) -> impl Iterator<Item = FirstPage> + use<> {
+        let lfg = self.lfg;
+        FirstPage::ALL.into_iter().filter(move |p| lfg || *p != FirstPage::Lfg)
+    }
+}
+
+impl Default for AccountSettings {
+    fn default() -> Self {
+        AccountSettings {
+            enabled: true,
+            sidebar_profile: true,
+            server: String::new(),
+            live: true,
+            first_page: FirstPage::Posts,
+            notify_messages: true,
+            notify_groups: true,
+            notify_requests: true,
+            notify_posts: false,
+            notify_text: false,
+            notify_in_game: false,
+            pictures: true,
+            moving: true,
+            styles: true,
+            badges: true,
+            cache_mb: 300,
+            post_who: "friends".into(),
+            post_mb: 50,
+            post_game: true,
+            gentle: true,
+            enter_sends: true,
+            paste: true,
+            autoplay: true,
+            lfg: true,
+            volume: 70,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -476,7 +564,9 @@ pub enum ClipLength {
 #[serde(default)]
 pub struct TogetherSettings {
     pub enabled: bool,
-    pub group: String,
+    #[serde(rename = "group", skip_serializing_if = "String::is_empty")]
+    pub picked_before: String,
+    pub paused: Vec<String>,
     pub send: bool,
     pub receive: bool,
     pub only_in_game: bool,
@@ -492,7 +582,8 @@ impl Default for TogetherSettings {
     fn default() -> Self {
         TogetherSettings {
             enabled: false,
-            group: String::new(),
+            picked_before: String::new(),
+            paused: vec![],
             send: true,
             receive: true,
             only_in_game: false,
@@ -980,6 +1071,7 @@ impl Default for PhoneSettings {
 pub enum ImportMode {
     #[default]
     Copy,
+    Tidy,
     Move,
 }
 
@@ -1098,6 +1190,7 @@ impl Default for Config {
             notifications: true,
             ingame_popup: true,
             close_to_background: true,
+            tray_told: false,
             organize_by_game: true,
             export_encoder: "auto".into(),
             welcome_seen: false,
@@ -1145,6 +1238,7 @@ impl Default for Config {
             overlay_presets: Vec::new(),
             update_check: false,
             update_channel: UpdateChannel::Stable,
+            beta_key: String::new(),
             last_update_check: None,
             skipped_version: None,
             account: AccountSettings::default(),

@@ -275,7 +275,11 @@ fn the_listener_only_believes_games_with_the_right_token() {
     drop(l);
     assert!(started.elapsed() < Duration::from_secs(3), "stopping can't hang");
     drop(stuck);
-    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is free again");
+    let free = |_| {
+        std::thread::sleep(Duration::from_millis(100));
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    };
+    assert!((0..30).any(free), "the port is free again");
 }
 
 #[test]

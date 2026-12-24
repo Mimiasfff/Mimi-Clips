@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
 const MOST: u64 = 4 << 20;
@@ -33,40 +34,73 @@ pub fn command(https_only: bool, max_secs: u32) -> Command {
     c
 }
 
-pub fn run(mut cmd: Command, config: &str, cancel: &AtomicBool, who: &str) -> Result<(u16, String), String> {
-    let mut child = cmd.spawn().map_err(|_| "curl isn't installed".to_string())?;
+fn read(pipe: Option<impl Read + Send + 'static>, then: impl FnOnce(String) + Send + 'static) {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(p) = pipe {
+            let _ = p.take(MOST).read_to_string(&mut text);
+        }
+        then(text);
+    });
+}
+
+pub fn finish(mut child: Child, config: &str, cancel: &AtomicBool, mut tick: impl FnMut()) -> Option<(String, String)> {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes());
     }
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        pipe.map(|p| {
-            std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = p.take(MOST).read_to_string(&mut s);
-                s
-            })
-        })
+    let ((said, out), (moaned, err)) = (channel(), channel());
+    read(child.stdout.take(), move |text| _ = said.send(text));
+    read(child.stderr.take(), move |text| _ = moaned.send(text));
+    let out = loop {
+        match out.recv_timeout(Duration::from_millis(100)) {
+            Ok(text) => break text,
+            Err(RecvTimeoutError::Disconnected) => break String::new(),
+            Err(RecvTimeoutError::Timeout) if cancel.load(Ordering::Relaxed) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Err(RecvTimeoutError::Timeout) => tick(),
+        }
     };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Stopped".into());
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let out = out.and_then(|h| h.join().ok()).unwrap_or_default();
-    let err = err.and_then(|h| h.join().ok()).unwrap_or_default();
+    let _ = child.wait();
+    Some((out, err.recv().unwrap_or_default()))
+}
+
+pub fn run(mut cmd: Command, config: &str, cancel: &AtomicBool, who: &str) -> Result<(u16, String), String> {
+    let child = cmd.spawn().map_err(|_| "curl isn't installed".to_string())?;
+    let (out, err) = finish(child, config, cancel, || {}).ok_or("Stopped")?;
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", out.as_str()));
     match code.trim().parse::<u16>() {
         Ok(code) if code > 0 => Ok((code, body.to_string())),
         _ if err.trim().is_empty() => Err(format!("Couldn't reach {who}")),
         _ => Err(format!("Couldn't reach {who} ({})", err.trim().trim_start_matches("curl: "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn answers_come_through_and_waiting_can_be_stopped() {
+        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ask = format!("url = \"http://{}/\"\n", there.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (mut first, _) = there.accept().unwrap();
+                let _ = first.read(&mut [0; 1024]);
+                first.write_all(b"HTTP/1.1 418 No\r\nContent-Length: 3\r\nConnection: close\r\n\r\nhey").unwrap();
+                let _never_answered = there.accept();
+                stop.store(true, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(1));
+            });
+            assert_eq!(run(command(false, 20), &ask, &AtomicBool::new(false), "it"), Ok((418, "hey".into())));
+            let start = Instant::now();
+            assert_eq!(run(command(false, 20), &ask, &stop, "it"), Err("Stopped".into()));
+            assert!(start.elapsed() < Duration::from_secs(5));
+        });
     }
 }

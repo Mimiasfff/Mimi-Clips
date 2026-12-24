@@ -428,7 +428,7 @@ impl Editor {
         let (dur, at) = (self.dur(), self.playhead);
         egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 4, top: 2, bottom: 8 }).show(ui, |ui| {
             let h = &mut self.settings.look.effects.hides[i];
-            ui.horizontal(|ui| {
+            theme::segments(ui, |ui| {
                 for style in HideStyle::ALL {
                     ui.selectable_value(&mut h.style, style, style.label());
                 }
@@ -507,8 +507,7 @@ fn fx_row(ui: &mut egui::Ui, title: &str, on: bool, color: Color32) -> Row {
     ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 9.0), Vec2::new(4.0, 16.0)), CornerRadius::same(2), color);
     ui.painter().text(rect.left_center() + Vec2::new(20.0, 0.0), egui::Align2::LEFT_CENTER, title, font_semi(12.5), TEXT());
     let button = Rect::from_center_size(rect.right_center() - Vec2::new(42.0, 0.0), Vec2::new(72.0, 24.0));
-    let remove =
-        ui.put(button, egui::Button::new(RichText::new("Remove").font(font(12.0))).wrap_mode(egui::TextWrapMode::Extend)).clicked();
+    let remove = ui.put(button, |ui: &mut egui::Ui| theme::mini_button(ui, "Remove")).clicked();
     ui.add_space(2.0);
     if remove {
         Row::Remove
@@ -529,10 +528,10 @@ fn span_controls(ui: &mut egui::Ui, start: &mut f64, end: &mut f64, at: f64, dur
         seconds(ui, end, earliest..=dur);
     });
     ui.horizontal(|ui| {
-        if ui.add_enabled(at < *end - MIN_LENGTH, egui::Button::new("Start here").small()).clicked() {
+        if theme::mini_button_if(ui, at < *end - MIN_LENGTH, "Start here").clicked() {
             *start = at;
         }
-        if ui.add_enabled(at > *start + MIN_LENGTH, egui::Button::new("End here").small()).clicked() {
+        if theme::mini_button_if(ui, at > *start + MIN_LENGTH, "End here").clicked() {
             *end = at;
         }
     });

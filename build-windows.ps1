@@ -13,19 +13,29 @@ if ($NvencArchive) {
         throw 'Expected the WinGet Gyan.FFmpeg 8.1.1 full x64 build archive.'
     }
 }
+$savedFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location $PSScriptRoot
 try {
     $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
     $ffprobe = (Get-Command ffprobe.exe -CommandType Application | Select-Object -First 1).Source
     $filters = & $ffmpeg -hide_banner -filters 2>&1 | Out-String
     if ($filters -notmatch '\bgfxcapture\b') { throw 'Use a full FFmpeg build with the gfxcapture video source.' }
+    $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
+    $flags = @()
+    if ($savedFlags) { $flags += $savedFlags }
+    elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+    $roots = @($env:USERPROFILE, $env:CARGO_HOME, $PSScriptRoot, $metadata.target_directory)
+    foreach ($root in $roots) {
+        if ($root) { $flags += "--remap-path-prefix=$root=/build" }
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     if ($Test) {
         cargo test --release --locked -- --test-threads=1
         if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
     }
     cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-    $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
     $exe = Join-Path $metadata.target_directory 'release\mimiclip.exe'
     $licenses = Join-Path $Destination 'Licenses'
     New-Item -ItemType Directory -Force -Path $Destination, $licenses | Out-Null
@@ -62,5 +72,6 @@ try {
     }
     Write-Output "Ready to launch from $Destination\MimiClip.exe"
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $savedFlags
     Pop-Location
 }

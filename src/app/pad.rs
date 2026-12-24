@@ -22,9 +22,7 @@ impl App {
     }
 
     pub(super) fn controller_card(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Controller");
+        settings::card(ui, "Controller", |ui| {
             theme::switch(ui, &mut self.cfg.controller.enabled, "Use controller buttons as shortcuts");
             if !self.cfg.controller.enabled {
                 settings::hint(ui, "Hold buttons together, like View + RB, to save a clip without reaching for the keyboard.");
@@ -54,14 +52,17 @@ impl App {
             }
             ui.add_space(8.0);
             let mut start = None;
-            egui::Grid::new("pad-combos").num_columns(3).spacing([18.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("pad-combos").num_columns(3).spacing(theme::GRID).show(ui, |ui| {
                 for a in Action::ALL {
                     ui.label(a.label());
                     let combo = self.cfg.controller.combo(a).clone();
                     if self.pad_capture == Some(a) {
                         let live = controller::buttons(self.controller.captured());
-                        let text =
-                            if live.is_empty() { "Hold the buttons, then let go…".to_string() } else { controller::combo_label(&live, family) };
+                        let text = if live.is_empty() {
+                            "Hold the buttons, then let go…".to_string()
+                        } else {
+                            controller::combo_label(&live, family)
+                        };
                         ui.label(RichText::new(text).font(font_semi(13.0)).color(PINK()));
                         if theme::ghost_button(ui, "Cancel").clicked() {
                             self.pad_capture = None;

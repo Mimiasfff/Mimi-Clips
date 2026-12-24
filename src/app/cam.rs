@@ -147,14 +147,12 @@ impl App {
             self.list_cameras();
         }
         let recording = self.cam.rec.running();
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Webcam layer");
+        settings::card(ui, "Webcam layer", |ui| {
             theme::switch(ui, &mut self.cfg.webcam.enabled, "Record my webcam with my clips");
             settings::when(ui, self.cfg.webcam.enabled, |ui| {
                 let w = &mut self.cfg.webcam;
                 let mut refresh = false;
-                egui::Grid::new("webcam").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("webcam").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                     ui.label("Camera");
                     ui.horizontal(|ui| {
                         let shown = cameras
@@ -186,11 +184,14 @@ impl App {
                     ui.end_row();
                     ui.label("New clips put it");
                     ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("webcam-corner").width(130.0).selected_text(w.layer.corner.label()).show_ui(ui, |ui| {
-                            for c in Corner::ALL {
-                                ui.selectable_value(&mut w.layer.corner, c, c.label());
-                            }
-                        });
+                        egui::ComboBox::from_id_salt("webcam-corner").width(130.0).selected_text(w.layer.corner.label()).show_ui(
+                            ui,
+                            |ui| {
+                                for c in Corner::ALL {
+                                    ui.selectable_value(&mut w.layer.corner, c, c.label());
+                                }
+                            },
+                        );
                         ui.add(egui::Slider::new(&mut w.layer.size, 0.1..=0.5).custom_formatter(|v, _| format!("{:.0}% wide", v * 100.0)));
                     });
                     ui.end_row();

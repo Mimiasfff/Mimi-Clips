@@ -12,12 +12,13 @@ enum Page {
     Export,
     Effects,
     Share,
+    Community,
     Together,
     Themes,
     Ready,
 }
 
-const PAGES: [Page; 11] = [
+const PAGES: [Page; 12] = [
     Page::Hello,
     Page::Buffer,
     Page::Hotkey,
@@ -26,13 +27,14 @@ const PAGES: [Page; 11] = [
     Page::Export,
     Page::Effects,
     Page::Share,
+    Page::Community,
     Page::Together,
     Page::Themes,
     Page::Ready,
 ];
 
 fn pages(accounts: bool) -> Vec<Page> {
-    PAGES.into_iter().filter(|p| accounts || *p != Page::Together).collect()
+    PAGES.into_iter().filter(|p| accounts || !matches!(p, Page::Community | Page::Together)).collect()
 }
 
 const SLIDE: f32 = 0.5;
@@ -136,6 +138,10 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         Page::Share => (
             "Drag clips straight into any app".into(),
             "Grab a clip and drop it into Discord, a browser or a folder – no exporting first. Right-click a clip for more: send it to your phone with a QR code, post it to a Discord channel or make a small copy.".into(),
+        ),
+        Page::Community => (
+            "Bring your friends along".into(),
+            "A free account gives you a profile, a user ID, friends, messages and a place to post clips, screenshots, setups and configs. Pick your own look and show your top 5 games. You never need one: the rest of MimiClip works without it, and Settings › Account hides it all.".into(),
         ),
         Page::Together => (
             "Clip together with friends".into(),
@@ -328,7 +334,7 @@ impl App {
                 if page > 0 && theme::ghost_button(ui, "Back").clicked() {
                     act = Act::Go(page - 1);
                 }
-                if !last && ui.add(egui::Button::new(RichText::new("Skip tour").font(font(13.0)).color(FAINT())).frame(false)).clicked() {
+                if !last && theme::quiet_button(ui, RichText::new("Skip tour").font(font(13.0))).clicked() {
                     act = Act::Close;
                 }
             });
@@ -360,6 +366,7 @@ fn draw_page(p: &egui::Painter, page: Page, r: Rect, t: f32, f: &Facts) {
         Page::Export => art_export(p, r, t),
         Page::Effects => art_effects(p, r, t),
         Page::Share => art_share(p, r, t),
+        Page::Community => art_community(p, r, t, f),
         Page::Together => art_together(p, r, t),
         Page::Themes => art_themes(p, r, t),
         Page::Ready => art_ready(p, r, t, f),
@@ -963,6 +970,54 @@ fn art_effects(p: &egui::Painter, r: Rect, t: f32) {
     }
 }
 
+fn art_community(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
+    let come = ease_out(span(t, 0.0, 0.5));
+    let card = Rect::from_min_size(Pos2::new(r.left() + 12.0, r.center().y - 104.0 + 16.0 * (1.0 - come)), Vec2::new(236.0, 208.0));
+    let round = 14;
+    let below = Rect::from_min_max(Pos2::new(card.left(), card.top() + 60.0), card.max);
+    let banner = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(card.min, below.right_top())));
+    theme::round_hgradient(&banner, card, f32::from(round), &[BLUE().gamma_multiply(come), PINK().gamma_multiply(come)]);
+    p.rect_filled(below, CornerRadius { nw: 0, ne: 0, sw: round, se: round }, BG2().gamma_multiply(come));
+    theme::stroke_rect(p, card, round, Stroke::new(1.0, LINE().gamma_multiply(come)));
+    let face = Pos2::new(card.left() + 48.0, below.top());
+    let pop = ease_back(span(t, 0.25, 0.5));
+    p.circle_filled(face, 35.0 * pop, BG2());
+    avatar(p, f.profile, face, 30.0 * pop);
+    let left = card.left() + 18.0;
+    let name = p.text(Pos2::new(left, below.top() + 42.0), egui::Align2::LEFT_TOP, "Mimi", font_bold(18.0), TEXT().gamma_multiply(come));
+    let id = name.right_bottom() + Vec2::new(8.0, -3.0);
+    p.text(id, egui::Align2::LEFT_BOTTOM, "ID mimi", font(12.0), DIM().gamma_multiply(come));
+    p.text(Pos2::new(left, below.top() + 74.0), egui::Align2::LEFT_TOP, "MOST PLAYED", font_bold(10.0), DIM().gamma_multiply(come));
+    for (i, col) in [GREEN(), WHITE(), PINK(), BLUE(), RED()].into_iter().enumerate() {
+        let k = ease_back(span(t, 0.7 + i as f32 * 0.12, 0.4));
+        let c = Pos2::new(left + 16.0 + i as f32 * 41.0, below.top() + 110.0);
+        p.rect_filled(Rect::from_center_size(c, Vec2::splat(32.0 * k)), CornerRadius::same(8), col);
+        icons::paint(p, Icon::Gamepad, c, 17.0 * k, BG0());
+    }
+    let (from, to) = (card.right() + 26.0, r.right() - 12.0);
+    let mut y = card.top() + 8.0;
+    for (at, mine, text) in [(0.9, false, "that last round was unreal"), (1.5, true, "I got it, look")] {
+        let k = ease_out(span(t, at, 0.35));
+        let ink = if mine { BG0() } else { TEXT() };
+        let words = p.layout_no_wrap(text.into(), font(13.5), ink.gamma_multiply(k));
+        let size = words.size() + Vec2::new(24.0, 16.0);
+        let x = if mine { to - size.x } else { from };
+        let bubble = Rect::from_min_size(Pos2::new(x, y + 12.0 * (1.0 - k)), size);
+        p.rect_filled(bubble, CornerRadius::same(12), (if mine { BLUE() } else { BG2() }).gamma_multiply(k));
+        p.galley(bubble.min + Vec2::new(12.0, 8.0), words, ink);
+        y += size.y + 10.0;
+    }
+    let k = ease_out(span(t, 2.0, 0.4));
+    let clip =
+        Rect::from_min_max(Pos2::new((to - 176.0).max(from), y + 12.0 * (1.0 - k)), Pos2::new(to, card.bottom() - 4.0 + 12.0 * (1.0 - k)));
+    if k > 0.0 {
+        frame_tile(p, clip, 6, k);
+        theme::stroke_rect(p, clip, 8, Stroke::new(1.5, BLUE().gamma_multiply(k)));
+        p.circle_filled(clip.center(), 20.0 * k, BG0().gamma_multiply(0.75 * k));
+        icons::paint(p, Icon::Play, clip.center() + Vec2::new(1.5, 0.0), 16.0 * k, WHITE());
+    }
+}
+
 fn art_together(p: &egui::Painter, r: Rect, t: f32) {
     let ph = t % 4.6;
     let fade = 1.0 - span(ph, 4.2, 0.35);
@@ -1021,8 +1076,9 @@ mod tests {
     }
 
     #[test]
-    fn clip_together_waits_for_accounts() {
-        assert!(!pages(false).contains(&Page::Together) && pages(true).contains(&Page::Together));
+    fn some_pages_wait_for_accounts() {
+        assert_eq!((pages(false).len(), pages(true).len()), (PAGES.len() - 2, PAGES.len()));
+        assert!(!pages(false).iter().any(|p| matches!(p, Page::Community | Page::Together)));
         assert_eq!((pages(false)[0], *pages(false).last().unwrap()), (Page::Hello, Page::Ready));
     }
 

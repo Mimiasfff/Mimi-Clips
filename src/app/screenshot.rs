@@ -155,14 +155,12 @@ impl App {
         let monitors: Vec<_> = crate::desktop::monitors().into_iter().map(|m| (m.name, format!("{}×{}", m.width, m.height))).collect();
         #[cfg(unix)]
         let monitors: Vec<(String, String)> = self.gsr.capture_options.iter().filter(|(_, v)| v.contains('x')).cloned().collect();
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Screenshots");
+        settings::card(ui, "Screenshots", |ui| {
             settings::note(ui, "Screenshots are saved in your clips folder, under Screenshots.");
             ui.add_space(6.0);
-            egui::Grid::new("shots").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
+            egui::Grid::new("shots").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                 ui.label("Format");
-                ui.horizontal(|ui| {
+                theme::segments(ui, |ui| {
                     ui.selectable_value(&mut self.cfg.screenshot_format, ShotFormat::Png, "PNG").on_hover_text("Lossless, larger files");
                     ui.selectable_value(&mut self.cfg.screenshot_format, ShotFormat::Jpg, "JPG").on_hover_text("Smaller, quicker to share");
                 });
@@ -430,7 +428,7 @@ impl App {
                     if ui.button("Open in image viewer").clicked() {
                         act = Some("open");
                     }
-                    if ui.add_enabled(tex.is_some(), egui::Button::new("Edit")).clicked() {
+                    if theme::ghost_button_if(ui, tex.is_some(), "Edit").clicked() {
                         v.edit = Some(ShotEdit::default());
                     }
                     if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
@@ -519,8 +517,10 @@ struct ShotEdit {
 
 impl ShotEdit {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.selectable_value(&mut self.pen, false, "Crop");
-        ui.selectable_value(&mut self.pen, true, "Pen");
+        theme::segments(ui, |ui| {
+            ui.selectable_value(&mut self.pen, false, "Crop");
+            ui.selectable_value(&mut self.pen, true, "Pen");
+        });
         for &color in theme::current_theme().ribbon {
             let selected = self.pen && self.color.unwrap_or(theme::current_theme().ribbon[0]) == color;
             let stroke = Stroke::new(if selected { 2.5 } else { 1. }, if selected { WHITE() } else { LINE() });
@@ -529,10 +529,10 @@ impl ShotEdit {
                 self.pen = true;
             }
         }
-        if ui.add_enabled(!self.lines.is_empty(), egui::Button::new("Undo pen")).clicked() {
+        if theme::ghost_button_if(ui, !self.lines.is_empty(), "Undo pen").clicked() {
             self.lines.pop();
         }
-        if ui.add_enabled(self.crop.is_some(), egui::Button::new("Reset crop")).clicked() {
+        if theme::ghost_button_if(ui, self.crop.is_some(), "Reset crop").clicked() {
             self.crop = None;
         }
     }

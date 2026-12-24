@@ -129,9 +129,7 @@ impl App {
         });
         let active = self.profiles.active.as_ref().map(|p| p.game.clone());
         let base = self.cfg.clone();
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Settings per game");
+        settings::card(ui, "Settings per game", |ui| {
             settings::hint(
                 ui,
                 "Give a game its own replay length, quality and more. Anything you leave off follows your usual settings. They're used while the game runs.",
@@ -159,7 +157,7 @@ impl App {
                 self.cfg.game_profiles.remove(i);
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            theme::button_row(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.profiles.adding).hint_text("Game name").desired_width(220.0));
                 egui::ComboBox::from_id_salt("profile-known").width(150.0).selected_text("Pick a game").show_ui(ui, |ui| {
                     for g in &known {
@@ -207,7 +205,7 @@ fn choice<T: Clone + PartialEq>(
 }
 
 fn profile_options(ui: &mut egui::Ui, i: usize, p: &mut GameProfile, base: &Config) {
-    egui::Grid::new(("profile", i)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+    egui::Grid::new(("profile", i)).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
         choice(ui, "Replay length", &mut p.replay_seconds, &base.replay_seconds, |ui, v| {
             ui.add(egui::Slider::new(v, 10..=600).suffix(" s").step_by(5.0));
         });

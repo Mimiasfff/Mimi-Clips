@@ -139,9 +139,7 @@ impl App {
     }
 
     pub(super) fn when_to_record_card(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "When to record");
+        settings::card(ui, "When to record", |ui| {
             let mut when = self.cfg.record_when;
             ui.radio_value(&mut when, RecordWhen::GamesOnly, "Games only: start when a game opens, stop after it closes");
             ui.radio_value(&mut when, RecordWhen::Always, "Full desktop: whenever the replay buffer is on");
@@ -149,7 +147,10 @@ impl App {
                 self.record_when(when);
             }
             if !self.games_only() {
-                settings::hint(ui, "Full desktop records everything on screen, games or not, from when the buffer starts until you stop it.");
+                settings::hint(
+                    ui,
+                    "Full desktop records everything on screen, games or not, from when the buffer starts until you stop it.",
+                );
                 return;
             }
             ui.add_space(6.0);

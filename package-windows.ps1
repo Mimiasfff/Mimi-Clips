@@ -16,7 +16,8 @@ try {
     $meta = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
     $version = $meta.packages[0].version
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Setup requires a numeric major.minor.patch version.' }
+    if ($version -notmatch '^(\d+\.\d+\.\d+)(-beta\.\d+)?$') { throw 'Setup requires a version such as 1.2.3 or 1.2.3-beta.1.' }
+    $numbers = $Matches[1]
     $name = "MimiClip-$version-Windows-x64"
     $staging = Join-Path $meta.target_directory ("package-" + [guid]::NewGuid().ToString('N'))
     $payload = Join-Path $staging $name
@@ -34,7 +35,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Source archive failed.' }
     $size = [math]::Ceiling((Get-ChildItem $payload -Recurse -File | Measure-Object Length -Sum).Sum / 1KB)
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-    & $compiler /V2 "/DVERSION=$version" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DOUTPUT=$setup" 'packaging\MimiClip-Setup.nsi'
+    & $compiler /V2 "/DVERSION=$version" "/DNUMBERS=$numbers" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DOUTPUT=$setup" 'packaging\MimiClip-Setup.nsi'
     if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($payload, $portable, [System.IO.Compression.CompressionLevel]::Optimal, $true)

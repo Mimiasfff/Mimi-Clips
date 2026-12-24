@@ -30,6 +30,7 @@ pub struct Palette {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deco {
     Paws,
+    Fox,
     Hearts,
     Sparkles,
     Petals,
@@ -380,6 +381,16 @@ pub static THEMES: &[Theme] = &[
         ears: false,
     },
     Theme {
+        id: "furry",
+        name: "Furry",
+        blurb: "Apricot foxes and mint paws on deep violet",
+        group: "Cute",
+        pal: look(0x150F24, 0xFAF1FF, 0xFFB36E, 0x66E5CB, 0xC29BFF),
+        ribbon: &[hex(0x8156D9), hex(0xC29BFF), hex(0xFFE3C2), hex(0xFFB36E), hex(0x66E5CB)],
+        deco: &[Deco::Fox, Deco::Paws],
+        ears: true,
+    },
+    Theme {
         id: "catgirl",
         name: "Catgirl",
         blurb: "Strawberry pink, lilac and paw prints",
@@ -660,10 +671,14 @@ pub struct DecoOpts {
 
 pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) {
     let kinds: Vec<Deco> = theme.deco.iter().copied().filter(|d| !d.is_scene()).collect();
+    let pal = palette();
+    scatter_of(p, rect, &kinds, [pal.accent, pal.accent2, pal.hi], pal.bg0, o, seed);
+}
+
+pub fn scatter_of(p: &Painter, rect: Rect, kinds: &[Deco], tints: [Color32; 3], bg: Color32, o: &DecoOpts, seed: u32) {
     if kinds.is_empty() || o.density <= 0.0 {
         return;
     }
-    let pal = palette();
     let cell = (110.0 / o.density.sqrt()).clamp(60.0, 260.0);
     let cols = (rect.width() / cell).ceil() as i32 + 1;
     let rows = (rect.height() / cell).ceil() as i32 + 1;
@@ -678,13 +693,7 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
             let mut c = Pos2::new(rect.left() + (gx as f32 + rnd(k ^ 3)) * cell, rect.top() + (gy as f32 + rnd(k ^ 5)) * cell);
             let rot = (rnd(k ^ 13) - 0.5) * 1.2;
             let col_pick = rnd(k ^ 17);
-            let base = if col_pick < 0.45 {
-                pal.accent
-            } else if col_pick < 0.85 {
-                pal.accent2
-            } else {
-                pal.hi
-            };
+            let base = tints[usize::from(col_pick >= 0.45) + usize::from(col_pick >= 0.85)];
             let mut alpha = o.strength * (0.55 + rnd(k ^ 19) * 0.45);
             let mut spin = rot;
             if o.animate && kind.animated() {
@@ -716,7 +725,7 @@ pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) 
             if !rect.expand(size).contains(c) {
                 continue;
             }
-            draw(p, kind, c, size, spin, base.gamma_multiply(alpha.clamp(0.0, 1.0)), pal.bg0);
+            draw(p, kind, c, size, spin, base.gamma_multiply(alpha.clamp(0.0, 1.0)), bg);
         }
     }
 }
@@ -823,15 +832,19 @@ fn ridge(p: &Painter, rect: Rect, col: Color32, height: impl Fn(f32) -> f32) {
 
 pub fn ears(p: &Painter, center: Pos2, radius: f32) {
     let pal = palette();
+    ears_of(p, center, radius, [pal.accent, pal.accent2, pal.bg1]);
+}
+
+pub fn ears_of(p: &Painter, center: Pos2, radius: f32, [outer, inner, edge]: [Color32; 3]) {
     for side in [-1.0f32, 1.0] {
         let base_a = center + Vec2::angled(-PI / 2.0 + side * 0.95) * radius * 0.98;
         let base_b = center + Vec2::angled(-PI / 2.0 + side * 0.30) * radius * 0.98;
         let tip = center + Vec2::new(side * radius * 0.78, -radius * 1.45);
-        p.add(Shape::convex_polygon(vec![base_a, tip, base_b], pal.accent, Stroke::new(2.0, pal.bg1)));
+        p.add(Shape::convex_polygon(vec![base_a, tip, base_b], outer, Stroke::new(2.0, edge)));
         let inner_a = base_a + (tip - base_a) * 0.22 + (base_b - base_a) * 0.18;
         let inner_b = base_b + (tip - base_b) * 0.22 + (base_a - base_b) * 0.18;
         let inner_t = tip + (center - tip) * 0.18;
-        p.add(Shape::convex_polygon(vec![inner_a, inner_t, inner_b], pal.accent2, Stroke::NONE));
+        p.add(Shape::convex_polygon(vec![inner_a, inner_t, inner_b], inner, Stroke::NONE));
     }
 }
 
@@ -843,6 +856,24 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn draw(p: &Painter, kind: Deco, c: Pos2, s: f32, rot: f32, col: Color32, bg: Color32) {
     let r = |v: Vec2| rotate(v, rot);
     match kind {
+        Deco::Fox => {
+            let at = |x, y| c + r(Vec2::new(x, y) * s);
+            let mark = |points: &[(f32, f32)], ink| {
+                p.add(Shape::convex_polygon(points.iter().map(|&(x, y)| at(x, y)).collect(), ink, Stroke::NONE));
+            };
+            let dark = bg.gamma_multiply(f32::from(col.a()) / 255.0);
+            let light = Color32::from_white_alpha(col.a());
+            for k in [-1.0, 1.0] {
+                mark(&[(0.13 * k, -0.34), (0.83 * k, -1.0), (0.72 * k, 0.08)], col);
+                mark(&[(0.41 * k, -0.37), (0.71 * k, -0.73), (0.62 * k, -0.13)], dark);
+            }
+            mark(&[(-0.96, 0.27), (-0.45, -0.46), (0.45, -0.46), (0.96, 0.27), (0.0, 0.91)], col);
+            for k in [-1.0, 1.0] {
+                mark(&[(0.96 * k, 0.27), (0.5 * k, 0.23), (0.0, 0.64), (0.0, 0.91)], light);
+                ellipse(p, at(0.35 * k, 0.08), Vec2::new(0.08, 0.115) * s, rot, dark);
+            }
+            mark(&[(-0.16, 0.54), (0.16, 0.54), (0.0, 0.74)], dark);
+        }
         Deco::Paws => {
             ellipse(p, c + r(Vec2::new(0.0, s * 0.25)), Vec2::new(s * 0.55, s * 0.45), rot, col);
             for (dx, dy, k) in [(-0.62, -0.28, 0.22), (-0.24, -0.66, 0.24), (0.24, -0.66, 0.24), (0.62, -0.28, 0.22)] {

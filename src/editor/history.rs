@@ -13,6 +13,7 @@ pub(super) struct Edit {
 
 #[derive(Default)]
 pub(super) struct History {
+    first: Option<Edit>,
     now: Option<Edit>,
     past: Vec<Edit>,
     future: Vec<Edit>,
@@ -27,6 +28,10 @@ impl History {
         !self.future.is_empty()
     }
 
+    pub fn changed(&self) -> bool {
+        self.now != self.first
+    }
+
     fn note(&mut self, edit: Edit, limit: usize) {
         match &self.now {
             Some(now) if *now == edit => return,
@@ -36,7 +41,7 @@ impl History {
                 let extra = self.past.len().saturating_sub(limit.max(1));
                 self.past.drain(..extra);
             }
-            None => {}
+            None => self.first = Some(edit.clone()),
         }
         self.now = Some(edit);
     }
@@ -66,6 +71,13 @@ impl Editor {
             let edit = self.snapshot();
             self.history.note(edit, limit as usize);
         }
+    }
+
+    pub fn resume(&mut self, edit: &export::Edit) {
+        self.history.note(self.snapshot(), usize::MAX);
+        self.segments.clone_from(&edit.segments);
+        self.volumes.clone_from(&edit.volumes);
+        self.settings.look.clone_from(&edit.settings.look);
     }
 
     pub(super) fn step_history(&mut self, back: bool, out: &mut EditorOut) {
@@ -132,5 +144,8 @@ mod tests {
         h.note(edit(9.0), 3);
         assert!(!h.can_redo(), "a new change clears redo");
         assert_eq!(back(&mut h), Some(3.0));
+        assert!(h.changed());
+        h.note(edit(0.0), 3);
+        assert!(!h.changed(), "back to how it started");
     }
 }

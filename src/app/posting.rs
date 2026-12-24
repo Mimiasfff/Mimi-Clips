@@ -315,7 +315,7 @@ impl App {
 
     fn add_channel_ui(&mut self, ui: &mut egui::Ui) {
         let busy = self.posts.checking.is_some();
-        ui.horizontal(|ui| {
+        theme::button_row(ui, |ui| {
             let r = ui.add_enabled(
                 !busy,
                 egui::TextEdit::singleline(&mut self.posts.link).password(true).hint_text("Paste a webhook link").desired_width(280.0),
@@ -362,7 +362,7 @@ impl App {
                         });
                     });
                     ui.add_space(4.0);
-                    egui::Grid::new(("post-channel", &id)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    egui::Grid::new(("post-channel", &id)).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                         ui.label("Message");
                         ui.add(egui::TextEdit::singleline(&mut ch.message).desired_width(320.0).hint_text("No message, just the clip"));
                         ui.end_row();
@@ -417,8 +417,7 @@ impl App {
         let Some(mut d) = self.posts.dialog.take() else { return };
         let clip = self.lib.clips.iter().find(|c| c.path == d.path).cloned();
         let (mut keep, mut send, mut manage) = (true, false, false);
-        egui::Modal::new(egui::Id::unique("post-to-discord")).show(ctx, |ui| {
-            ui.set_width(440.0);
+        theme::dialog(ctx, "post-to-discord", 440.0, |ui| {
             ui.label(RichText::new("Post to Discord").font(font_bold(18.0)));
             ui.add(egui::Label::new(RichText::new(&d.title).color(DIM())).truncate());
             ui.add_space(10.0);
@@ -427,7 +426,7 @@ impl App {
                 ui.add_space(4.0);
                 self.add_channel_ui(ui);
             } else {
-                egui::Grid::new("post-dialog").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("post-dialog").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                     ui.label("Channel");
                     let current =
                         self.cfg.post.channels.iter().find(|c| id_of(c) == d.hook).map_or("Pick one".to_string(), |c| c.name.clone());
@@ -468,7 +467,7 @@ impl App {
                     settings::hint(ui, "New clips already go to this channel by themselves.");
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                theme::button_row(ui, |ui| {
                     if theme::primary_button(ui, "Post", BLUE(), ch.is_some() && clip.is_some()).clicked() {
                         send = true;
                     }
@@ -563,6 +562,7 @@ mod tests {
             audio_titles: vec![],
             hdr: None,
             only_changes: false,
+            odd: false,
             rev: 1,
         };
         Clip {

@@ -3,6 +3,7 @@ mod auto_record;
 mod batch;
 mod buttons;
 mod cam;
+mod community;
 mod find;
 mod games;
 #[cfg(windows)]
@@ -37,10 +38,11 @@ use crate::media::{self, human_size};
 use crate::moments::Cause;
 use crate::recorder::{RecEvent, RecState, Recorder};
 use crate::theme::{self, *};
+use crate::tray::{self, Tray};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +51,7 @@ pub enum View {
     Library,
     Screenshots,
     Editor,
+    Community,
     Settings,
 }
 
@@ -113,6 +116,14 @@ impl Toast {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Away {
+    #[default]
+    No,
+    Minimized,
+    InTray,
+}
+
 pub struct App {
     terminal: Arc<Mutex<terminal::Terminal>>,
     cfg: Config,
@@ -136,7 +147,10 @@ pub struct App {
     thumb_missing: HashSet<PathBuf>,
     brand: Brand,
     editor: Option<Editor>,
+    cmd_tx: Sender<HotCmd>,
     cmd_rx: Receiver<HotCmd>,
+    tray: Option<Tray>,
+    away: Away,
     portal: Arc<Mutex<PortalState>>,
     toasts: Vec<Toast>,
     rename: Option<(PathBuf, String)>,
@@ -167,13 +181,13 @@ pub struct App {
     window_focused: bool,
     motion: crate::themes::Motion,
     ctx: egui::Context,
-    discord_jobs: Vec<share::DiscordJob>,
+    copies: Vec<share::CopyJob>,
     marks: Vec<Instant>,
     #[cfg(unix)]
     save_req: Option<(Instant, u32, Cause)>,
     #[cfg(unix)]
     meter: crate::gpu::Meter,
-    shot_tx: std::sync::mpsc::Sender<screenshot::ShotResult>,
+    shot_tx: Sender<screenshot::ShotResult>,
     shot_rx: Receiver<screenshot::ShotResult>,
     games: crate::game::Watch,
     game_icons: HashMap<String, Option<TextureHandle>>,
@@ -194,6 +208,7 @@ pub struct App {
     buttons: buttons::ButtonState,
     setups: setups::SetupState,
     accounts: account::AccountState,
+    community: community::Community,
     together: together::TogetherState,
     moments: moments::MomentState,
     profiles: profiles::ProfileState,
@@ -258,6 +273,8 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         theme::install(&ctx);
         let (mut cfg, cfg_warning) = Config::load();
+        let was_in_group = !std::mem::take(&mut cfg.together.picked_before).is_empty();
+        let now_together = was_in_group && !std::mem::replace(&mut cfg.together.enabled, true);
         let updated = crate::updater::outcome();
         let news = updated.as_ref().map(|u| match u {
             Ok(version) => {
@@ -315,7 +332,7 @@ impl App {
         hotkeys::listen(ctx_tx.clone(), ctx.clone());
         let controller = crate::controller::Controller::start(&cfg.controller, ctx_tx.clone(), ctx.clone());
         let buttons = buttons::ButtonState::new(&games, &controller);
-        let portal = hotkeys::register_portal(ctx_tx, ctx.clone(), &cfg.hotkeys);
+        let portal = hotkeys::register_portal(ctx_tx.clone(), ctx.clone(), &cfg.hotkeys);
         let leftovers = session::leftovers(&cfg.clips_dir);
 
         let icon_path = config::cache_dir().join("mimiclip.png");
@@ -327,6 +344,8 @@ impl App {
         crate::editor::clean_temp_files(&cfg.clips_dir);
         phone_ui::clear_copies();
         posting::clear_copies();
+        community::clear_copies();
+        let community = community::Community::new(&ctx, cfg.account.first_page, None);
         let lib = Library::new(cfg.clips_dir.clone(), ctx.clone());
         lib.drop_old_thumbs();
         App {
@@ -352,7 +371,10 @@ impl App {
             thumb_missing: HashSet::new(),
             brand,
             editor: None,
+            cmd_tx: ctx_tx,
             cmd_rx,
+            tray: None,
+            away: Away::No,
             portal,
             toasts: cfg_warning
                 .iter()
@@ -362,6 +384,7 @@ impl App {
                     Toast::new(w, RED(), LONG_TOAST)
                 })
                 .chain(news.map(|(text, color)| Toast::new(text, color, LONG_TOAST)))
+                .chain(now_together.then(|| Toast::new(together::TURNED_ON, BLUE(), LONG_TOAST)))
                 .collect(),
             rename: None,
             confirm_trash: None,
@@ -388,7 +411,7 @@ impl App {
             window_focused: true,
             motion: Default::default(),
             ctx: cc.egui_ctx.clone(),
-            discord_jobs: Vec::new(),
+            copies: Vec::new(),
             marks: Vec::new(),
             #[cfg(unix)]
             save_req: None,
@@ -415,6 +438,7 @@ impl App {
             buttons,
             setups: Default::default(),
             accounts: account::AccountState::load(),
+            community,
             together: Default::default(),
             moments: Default::default(),
             profiles: Default::default(),
@@ -436,6 +460,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        self.tray = None;
         self.session = Default::default();
         self.together = Default::default();
         self.rec.stop_and_wait();
@@ -646,14 +671,22 @@ impl App {
         }
     }
 
+    fn finish(&self) -> crate::editor::Finish {
+        let Some(clip) = self.editor.as_ref().map(|e| &e.clip.path) else { return Default::default() };
+        let waiting = self.post_waits();
+        crate::editor::Finish {
+            post: self.account().map(|_| if waiting { "Use in your post" } else { "Post" }),
+            back: if waiting { "‹  Your post" } else { "‹  Clips" },
+            saving: self.saving_edit(clip),
+        }
+    }
+
     fn open_editor(&mut self, clip: &Clip, ctx: &egui::Context) {
-        let Some(probe) = clip.meta.probe.clone() else {
-            self.toast("Still reading this clip – try again in a second", PINK());
-            return;
-        };
+        let Some(probe) = self.probe_of(clip) else { return };
         log::info("Editor", "Opened clip for editing");
         self.editor = Some(Editor::new(clip.clone(), probe, &self.cfg, ctx));
         self.view = View::Editor;
+        self.community.drop_draft();
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -661,6 +694,7 @@ impl App {
             self.screenshot_done(r);
         }
         self.poll_account();
+        self.poll_community();
         self.poll_together();
         self.games.set_active(self.rec.is_running() || self.games_only());
         if self.game_rules_at.is_none_or(|at| at.elapsed().as_secs() >= 3) {
@@ -732,6 +766,8 @@ impl App {
                 HotCmd::Toggle => self.toggle_buffer(),
                 HotCmd::Session => self.toggle_session(),
                 HotCmd::Show(token) => {
+                    self.away = Away::No;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     let raised = self.dnd.as_mut().is_some_and(|d| d.activate(token));
                     if !raised {
@@ -741,6 +777,7 @@ impl App {
                 HotCmd::Quit => self.quit(ctx),
             }
         }
+        self.sync_tray(ctx);
         let was = self.rec.state.clone();
         self.rec.poll();
         if let (RecState::Running { .. }, RecState::Failed(e)) = (&was, &self.rec.state) {
@@ -763,7 +800,7 @@ impl App {
         self.poll_posts();
         self.sync_cam();
         self.sync_buttons();
-        self.poll_discord();
+        self.poll_copies();
         self.refresh_disk(false);
         crate::hdr::set_brightness(self.cfg.hdr.brightness);
         #[cfg(windows)]
@@ -774,6 +811,64 @@ impl App {
         self.save_settings_soon(ctx);
         self.poll_update_check();
         self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < t.stays);
+    }
+
+    fn sync_tray(&mut self, ctx: &egui::Context) {
+        let wanted = self.cfg.close_to_background && !self.quitting && !cfg!(test);
+        if wanted != self.tray.is_some() {
+            self.tray = wanted.then(|| Tray::start(self.cmd_tx.clone(), ctx.clone()));
+        }
+        let Some(tray) = &self.tray else { return };
+        tray.say(match self.rec.is_running() {
+            true => tray::State::On,
+            false if self.games_only() => tray::State::Waiting,
+            false => tray::State::Off,
+        });
+        match self.away {
+            Away::Minimized if self.can_hide() && ctx.input(|i| i.viewport().minimized == Some(true)) => self.put_away(ctx),
+            Away::InTray if !self.can_hide() => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                self.put_away(ctx);
+            }
+            _ => {}
+        }
+    }
+
+    fn can_hide(&self) -> bool {
+        tray::hides_windows() && self.tray.as_ref().is_some_and(Tray::there)
+    }
+
+    fn put_away(&mut self, ctx: &egui::Context) {
+        if self.can_hide() {
+            self.away = Away::InTray;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            self.away = Away::Minimized;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn close_window(&mut self, ctx: &egui::Context) {
+        let tray = self.tray.as_ref().is_some_and(Tray::there);
+        if !tray && !self.rec.is_running() && !self.games_only() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.put_away(ctx);
+        self.hush();
+        if !self.cfg.notifications || (tray && self.cfg.tray_told) {
+            return;
+        }
+        let goes_on = if self.rec.is_running() { "The replay buffer keeps running." } else { "Recording starts when you open a game." };
+        let (title, body) = if tray {
+            self.cfg.tray_told = true;
+            self.cfg_changed = Some(Instant::now());
+            let goes_on = if self.rec.is_running() || self.games_only() { goes_on } else { "It's still open." };
+            ("MimiClip is in the tray", format!("{goes_on} Click its icon by the clock to open it, or right-click the icon to quit."))
+        } else {
+            ("MimiClip keeps running", format!("{goes_on} To close it completely, use Quit in the sidebar."))
+        };
+        hotkeys::notify(title, &body, Some(&self.icon_path));
     }
 
     fn finish_saves(&mut self) {
@@ -892,32 +987,24 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.away == Away::InTray {
+            self.window_focused = false;
+            self.terminal_window(&ctx);
+            return;
+        }
         self.window_focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        if self.window_focused {
+            self.away = Away::No;
+        }
         let (now, touched) = ctx.input(|i| (i.time, !i.events.is_empty()));
         self.motion.tick(now, self.window_focused, touched);
 
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quitting
-            && self.cfg.close_to_background
-            && (self.rec.is_running() || self.games_only())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            if self.cfg.notifications {
-                let (title, body) = if self.rec.is_running() {
-                    ("MimiClip is still recording", "The replay buffer keeps running. To close it completely, use Quit in the sidebar.")
-                } else {
-                    (
-                        "MimiClip is waiting for a game",
-                        "Recording starts when you open one. To close it completely, use Quit in the sidebar.",
-                    )
-                };
-                hotkeys::notify(title, body, Some(&self.icon_path));
-            }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.cfg.close_to_background {
+            self.close_window(&ctx);
         }
 
         egui::Panel::left("sidebar")
-            .exact_size(232.0)
+            .exact_size(240.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(BG1()).inner_margin(egui::Margin { left: 14, right: 14, top: 0, bottom: 14 }))
@@ -928,30 +1015,32 @@ impl eframe::App for App {
             });
 
         self.ensure_user_images(&ctx);
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin::same(22))).show(ui, |ui| {
-            let r = ui.max_rect().expand(22.0);
-            if let Some((_, Some(t))) = &self.bg_tex {
-                let p = ui.painter_at(r);
-                paint_cover(&p, t, r, Color32::WHITE.gamma_multiply(self.cfg.bg_opacity.clamp(0.0, 1.0)));
-            }
-            if matches!(self.view, View::Library | View::Screenshots) {
-                self.decorate(ui, r, 0.06, 29);
-            }
-            if let Some(h) = &mut self.hover {
-                h.visible = false;
-            }
-            self.main_view(ui);
-            if self.hover.as_ref().is_some_and(|h| !h.visible) {
-                self.hover = None;
-            }
-        });
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::new().fill(BG0()).inner_margin(egui::Margin::symmetric(theme::EDGE as i8, 22)))
+            .show(ui, |ui| {
+                let r = ui.max_rect().expand2(Vec2::new(theme::EDGE, 22.0));
+                if let Some((_, Some(t))) = &self.bg_tex {
+                    let p = ui.painter_at(r);
+                    paint_cover(&p, t, r, Color32::WHITE.gamma_multiply(self.cfg.bg_opacity.clamp(0.0, 1.0)));
+                }
+                if matches!(self.view, View::Library | View::Screenshots) {
+                    self.decorate(ui, r, 0.06, 29);
+                }
+                if let Some(h) = &mut self.hover {
+                    h.visible = false;
+                }
+                self.main_view(ui);
+                if self.hover.as_ref().is_some_and(|h| !h.visible) {
+                    self.hover = None;
+                }
+            });
 
         self.overlays(&ctx);
         self.terminal_window(&ctx);
 
         if self.start_hidden {
             self.start_hidden = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            self.put_away(&ctx);
         }
     }
 
@@ -996,11 +1085,12 @@ impl App {
                 self.library_view(ui);
             }
             View::Editor => {
-                let back;
+                let finish = self.finish();
+                let (mut back, mut post, mut save) = (true, false, false);
                 let mut msgs = vec![];
                 if let Some(ed) = &mut self.editor {
-                    let out = ed.ui(ui, &self.encoders, &mut self.cfg, self.dnd.as_mut());
-                    back = out.back;
+                    let out = ed.ui(ui, &self.encoders, &mut self.cfg, self.dnd.as_mut(), finish);
+                    (back, post, save) = (out.back, out.post, out.save);
                     msgs = out.toasts;
                     if let Some((path, title)) = out.renamed {
                         self.lib.update_meta(&path, |m| m.title = title);
@@ -1023,17 +1113,21 @@ impl App {
                             reveal(p);
                         }
                     }
-                } else {
-                    back = true;
                 }
                 for (t, c) in msgs {
                     self.toast(t, c);
                 }
-                if back {
+                if save {
+                    self.save_edit();
+                }
+                if post {
+                    self.post_edit();
+                } else if back && !self.back_to_post() {
                     self.editor = None;
                     self.view = View::Library;
                 }
             }
+            View::Community => self.community_view(ui),
             View::Settings => self.settings_view(ui),
         }
     }
@@ -1055,6 +1149,7 @@ impl App {
         self.post_dialog(ctx);
         self.batch_dialog(ctx);
         self.games_dialogs(ctx);
+        self.community_dialogs(ctx);
         self.welcome_overlay(ctx);
         self.draw_toasts(ctx);
         self.dev_hooks(ctx);
@@ -1096,6 +1191,12 @@ impl App {
                             }
                         }
                         self.dev_view = None;
+                    }
+                    #[cfg(debug_assertions)]
+                    Some("community") => {
+                        if self.dev_community(parts.next().unwrap_or_default(), parts.next().unwrap_or_default()) {
+                            self.dev_view = None;
+                        }
                     }
                     Some("logs") => {
                         self.open_terminal(ctx);
@@ -1193,27 +1294,10 @@ impl App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(20.0);
-
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-            if crate::themes::current_theme().ears {
-                crate::themes::ears(ui.painter(), r.center(), 22.0);
-            }
-            ui.painter().circle_filled(r.center(), 22.0, WHITE());
-            egui::Image::new(&self.brand.kitty).corner_radius(CornerRadius::same(22)).paint_at(ui, r.shrink(1.0));
-            ui.painter().circle_stroke(r.center(), 22.0, Stroke::new(2.0, PINK()));
-            ui.vertical(|ui| {
-                ui.add_space(2.0);
-                ui.label(RichText::new("MimiClip").font(font_bold(19.0)).color(WHITE()));
-                ui.label(
-                    RichText::new(if cfg!(windows) { "game clips for windows" } else { "game clips for linux" })
-                        .font(font(11.5))
-                        .color(DIM()),
-                );
-            });
-        });
         ui.add_space(14.0);
+        self.sidebar_profile(ui);
+        ui.add_space(6.0);
+        let roomy = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 4.0);
 
         let editor_open = self.editor.is_some();
         let n_clips = self.lib.clips.iter().filter(|c| !c.is_shot && !c.is_export).count();
@@ -1222,9 +1306,10 @@ impl App {
             (View::Library, "Clips", Icon::Grid, false, Some(n_clips)),
             (View::Screenshots, "Screenshots", Icon::Picture, true, Some(n_shots)),
             (View::Editor, "Editor", Icon::Scissors, false, None),
+            (View::Community, "Community", Icon::People, false, Some(self.community.count()).filter(|n| *n > 0)),
             (View::Settings, "Settings", Icon::Gear, false, None),
         ] {
-            if view == View::Editor && !editor_open {
+            if (view == View::Editor && !editor_open) || (view == View::Community && !self.community_on()) {
                 continue;
             }
             if nav_item(ui, icon, label, self.view == view, sub, count) {
@@ -1239,7 +1324,8 @@ impl App {
                 self.open_terminal(ui.ctx());
             }
         }
-        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.y = roomy;
+        ui.add_space(10.0);
         let games = self.lib.games(self.last_shots);
         let home = self.home_view();
         let ctx = ui.ctx().clone();
@@ -1250,7 +1336,7 @@ impl App {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 self.sidebar_folders(ui);
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 theme::section_title(ui, "Games");
                 ui.add_space(2.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -1280,7 +1366,7 @@ impl App {
             ui.label(RichText::new(format!("Clips: {}", human_size(self.lib.total_size()))).font(font(11.5)).color(FAINT()))
                 .on_hover_text("The size of all your saved clips. The replay buffer isn't part of it.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Quit").font(font_semi(11.5)).color(DIM())).frame(false)).clicked() {
+                if theme::quiet_button(ui, RichText::new("Quit").font(font_semi(12.0))).clicked() {
                     self.quitting = true;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1349,17 +1435,15 @@ impl App {
                     }
                     self.now_playing(ui);
                     ui.add_space(6.0);
-                    let w = ui.available_width();
                     let (txt, color) = if running { ("Save clip", BLUE()) } else { ("Start buffer", WHITE()) };
-                    let main = egui::Button::new(RichText::new(txt).font(font_bold(14.0)).color(BG0()));
-                    if ui.add_sized([w, 36.0], main.fill(color).corner_radius(CornerRadius::same(R_MD))).clicked() {
+                    if theme::wide_button(ui, txt, color, true).clicked() {
                         if running {
                             self.save_clip(None);
                         } else {
                             self.toggle_buffer();
                         }
                     }
-                    self.session_button(ui, w);
+                    self.session_button(ui);
                     if let Some(key) = self.save_key() {
                         ui.label(RichText::new(format!("{key} saves a clip")).font(font(11.5)).color(DIM()));
                     } else {
@@ -1390,14 +1474,15 @@ fn kept(up: u64, keep: u32) -> String {
 fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, sub: bool, count: Option<usize>) -> bool {
     let full = ui.available_width();
     let indent = if sub { 18.0 } else { 0.0 };
-    let (row, _) = ui.allocate_exact_size(Vec2::new(full, if sub { 32.0 } else { 36.0 }), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(Vec2::new(full, if sub { 34.0 } else { 38.0 }), Sense::hover());
     let rect = Rect::from_min_max(row.min + Vec2::new(indent, 0.0), row.max);
     let resp = ui.interact(rect, ui.scope_id().with(("nav", label)), Sense::click());
+    theme::named(&resp, label);
     let p = ui.painter();
     if sub {
         let x = row.left() + 22.0;
         let st = Stroke::new(1.5, LINE());
-        p.line_segment([Pos2::new(x, row.top() - 8.0), Pos2::new(x, row.center().y)], st);
+        p.line_segment([Pos2::new(x, row.top() - 6.0), Pos2::new(x, row.center().y)], st);
         p.line_segment([Pos2::new(x, row.center().y), Pos2::new(rect.left() + 6.0, row.center().y)], st);
     }
     if selected {
@@ -1417,7 +1502,8 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, sub: boo
 }
 
 fn game_item(ui: &mut egui::Ui, label: &str, n: usize, selected: bool, icon: Option<&TextureHandle>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    theme::named(&resp, label);
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(R_SM), BG3());
@@ -1466,7 +1552,7 @@ impl App {
         self.size_banner(ui);
         self.low_space_banner(ui);
         self.import_banner(ui);
-        self.discord_progress(ui);
+        self.copy_progress(ui);
         self.post_progress(ui);
         self.batch_progress(ui);
 
@@ -1479,29 +1565,18 @@ impl App {
                 &[(Tab::All, "All clips"), (Tab::Favorites, "Favorites"), (Tab::Exports, "Exports")]
             };
             for &(tab, label) in tabs {
-                let sel = self.tab == tab;
-                let b = egui::Button::new(RichText::new(label).font(font_semi(13.0)).color(if sel { BG0() } else { TEXT() }))
-                    .fill(if sel { WHITE() } else { BG2() })
-                    .corner_radius(CornerRadius::same(255));
-                if ui.add(b).clicked() {
+                if theme::choice(ui, label, self.tab == tab).clicked() {
                     self.tab = tab;
                 }
             }
-            if let Some(g) = self.game_filter.clone() {
-                ui.add_space(4.0);
-                let b = egui::Button::new(RichText::new(format!("{g}  ✕")).font(font_semi(12.5)).color(BG0()))
-                    .fill(PINK())
-                    .corner_radius(CornerRadius::same(255));
-                if ui.add(b).on_hover_text("Clear game filter").clicked() {
-                    self.game_filter = None;
-                }
+            if let Some(g) = &self.game_filter
+                && theme::chip(ui, &format!("{g}  ✕"), PINK()).on_hover_text("Clear game filter").clicked()
+            {
+                self.game_filter = None;
             }
             if let Some(f) = self.folder_filter.clone() {
-                ui.add_space(4.0);
-                let b = egui::Button::new(RichText::new(format!("{f}  ✕")).font(font_semi(12.5)).color(BG0()))
-                    .fill(games::folder_color(&self.cfg.folders, &f))
-                    .corner_radius(CornerRadius::same(255));
-                if ui.add(b).on_hover_text("Clear folder filter").clicked() {
+                let color = games::folder_color(&self.cfg.folders, &f);
+                if theme::chip(ui, &format!("{f}  ✕"), color).on_hover_text("Clear folder filter").clicked() {
                     self.folder_filter = None;
                 }
             }
@@ -1524,7 +1599,7 @@ impl App {
                     });
                 let hint = if shots { "Search screenshots…" } else { "Search clips…" };
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(220.0));
-                if icons::button(ui, Icon::Refresh, 30.0, DIM(), BG2()).on_hover_text("Rescan clips folder").clicked() {
+                if icons::button(ui, Icon::Refresh, "Rescan clips folder", 30.0, DIM(), BG2()).clicked() {
                     self.lib.rescan();
                     self.thumb_missing.clear();
                 }
@@ -1571,6 +1646,7 @@ impl App {
         let mut discord: Option<Clip> = None;
         let mut to_phone: Option<Clip> = None;
         let mut to_post: Option<Clip> = None;
+        let mut to_community: Option<Clip> = None;
         if !typing && self.confirm_trash.is_none() && self.edit.is_none() && self.viewer.is_none() {
             if ctrl_a {
                 select_all = true;
@@ -1606,63 +1682,71 @@ impl App {
 
         let mut drag: Option<Clip> = None;
         let mut trash_now: Option<PathBuf> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, seen| {
-            let grid = Grid::fit(ui.available_width(), self.cfg.card_size.min_width());
-            ui.set_height(grid.height(order.len()));
-            let visible = grid.visible(seen.y_range(), order.len());
-            let start = ui.max_rect().min;
-            let mut budget = 4u32;
-            for (at, i) in visible.clone().map(|at| (at, order[at])) {
-                let clip = self.lib.clips[i].clone();
-                let tex = self.thumb(&ctx, &clip, &mut budget);
-                let icon = if clip.is_export { None } else { self.game_icon(&ctx, clip.game()) };
-                let sel = (selecting || modifiers.command || modifiers.shift).then(|| self.selected.contains(&clip.path));
-                let preview = self.hover.as_ref().filter(|h| h.path == clip.path).and_then(|h| h.texture.as_ref());
-                let action = clip_card(
-                    ui,
-                    &clip,
-                    (tex.as_ref(), preview),
-                    icon.as_ref(),
-                    &CardMenu { folders: &self.cfg.folders, phone: self.cfg.phone.enabled, post: self.cfg.post.enabled },
-                    sel,
-                    grid.card(at).translate(start.to_vec2()),
-                );
-                match action {
-                    CardAction::Hover if self.window_focused && self.viewer.is_none() => {
-                        HoverPreview::update(&mut self.hover, &ctx, &clip);
-                    }
-                    CardAction::None | CardAction::Hover => {}
-                    CardAction::Select => pick = Some((at, modifiers.shift)),
-                    CardAction::Open if modifiers.shift || modifiers.command || selecting => pick = Some((at, modifiers.shift)),
-                    CardAction::Open if clip.is_shot => {
-                        view_shot = Some((clip.path, order.iter().map(|i| self.lib.clips[*i].path.clone()).collect()));
-                    }
-                    CardAction::Open => open = Some(clip),
-                    CardAction::Favorite => self.lib.update_meta(&clip.path, |m| m.favorite = !m.favorite),
-                    CardAction::Rename => self.rename = Some((clip.path.clone(), clip.title())),
-                    CardAction::Reveal => reveal(&clip.path),
-                    CardAction::Play => open_external(&clip.path),
-                    CardAction::Trash => {
-                        if self.cfg.confirm_trash {
-                            self.confirm_trash = Some(vec![clip.path]);
-                        } else {
-                            trash_now = Some(clip.path);
+        theme::beside_bar(ui, |ui, width| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, seen| {
+                let grid = Grid::fit(width, self.cfg.card_size.min_width());
+                ui.set_height(grid.height(order.len()));
+                let visible = grid.visible(seen.y_range(), order.len());
+                let start = ui.max_rect().min;
+                let mut budget = 4u32;
+                for (at, i) in visible.clone().map(|at| (at, order[at])) {
+                    let clip = self.lib.clips[i].clone();
+                    let tex = self.thumb(&ctx, &clip, &mut budget);
+                    let icon = if clip.is_export { None } else { self.game_icon(&ctx, clip.game()) };
+                    let sel = (selecting || modifiers.command || modifiers.shift).then(|| self.selected.contains(&clip.path));
+                    let preview = self.hover.as_ref().filter(|h| h.path == clip.path).and_then(|h| h.texture.as_ref());
+                    let action = clip_card(
+                        ui,
+                        &clip,
+                        (tex.as_ref(), preview),
+                        icon.as_ref(),
+                        &CardMenu {
+                            folders: &self.cfg.folders,
+                            phone: self.cfg.phone.enabled,
+                            post: self.cfg.post.enabled,
+                            community: self.community_on(),
+                        },
+                        sel,
+                        grid.card(at).translate(start.to_vec2()),
+                    );
+                    match action {
+                        CardAction::Hover if self.window_focused && self.viewer.is_none() => {
+                            HoverPreview::update(&mut self.hover, &ctx, &clip);
                         }
+                        CardAction::None | CardAction::Hover => {}
+                        CardAction::Select => pick = Some((at, modifiers.shift)),
+                        CardAction::Open if modifiers.shift || modifiers.command || selecting => pick = Some((at, modifiers.shift)),
+                        CardAction::Open if clip.is_shot => {
+                            view_shot = Some((clip.path, order.iter().map(|i| self.lib.clips[*i].path.clone()).collect()));
+                        }
+                        CardAction::Open => open = Some(clip),
+                        CardAction::Favorite => self.lib.update_meta(&clip.path, |m| m.favorite = !m.favorite),
+                        CardAction::Rename => self.rename = Some((clip.path.clone(), clip.title())),
+                        CardAction::Reveal => reveal(&clip.path),
+                        CardAction::Play => open_external(&clip.path),
+                        CardAction::Trash => {
+                            if self.cfg.confirm_trash {
+                                self.confirm_trash = Some(vec![clip.path]);
+                            } else {
+                                trash_now = Some(clip.path);
+                            }
+                        }
+                        CardAction::DragOut => drag = Some(clip),
+                        CardAction::Copy => copy = Some(vec![clip.path]),
+                        CardAction::Discord => discord = Some(clip),
+                        CardAction::Phone => to_phone = Some(clip),
+                        CardAction::Post => to_post = Some(clip),
+                        CardAction::Community => to_community = Some(clip),
+                        CardAction::ToggleFolder(f) => self.toggle_folder(&clip.path, &f),
+                        CardAction::NewFolder => self.edit = Some(games::Edit::Folder(None, String::new())),
+                        CardAction::ChangeGame => self.edit = Some(games::Edit::Game(vec![clip.path], clip.meta.game)),
                     }
-                    CardAction::DragOut => drag = Some(clip),
-                    CardAction::Copy => copy = Some(vec![clip.path]),
-                    CardAction::Discord => discord = Some(clip),
-                    CardAction::Phone => to_phone = Some(clip),
-                    CardAction::Post => to_post = Some(clip),
-                    CardAction::ToggleFolder(f) => self.toggle_folder(&clip.path, &f),
-                    CardAction::NewFolder => self.edit = Some(games::Edit::Folder(None, String::new())),
-                    CardAction::ChangeGame => self.edit = Some(games::Edit::Game(vec![clip.path], clip.meta.game)),
                 }
-            }
-            self.drop_unseen_thumbs(visible.len());
-            if budget == 0 {
-                ctx.request_repaint();
-            }
+                self.drop_unseen_thumbs(visible.len());
+                if budget == 0 {
+                    ctx.request_repaint();
+                }
+            })
         });
         if let Some(files) = copy {
             self.copy_files(&files);
@@ -1675,6 +1759,9 @@ impl App {
         }
         if let Some(c) = to_post {
             self.open_post(&c);
+        }
+        if let Some(c) = to_community {
+            self.share_clip(&c);
         }
         if let Some((i, range)) = pick {
             let path_of = |i: &usize| &self.lib.clips[*i].path;
@@ -1833,7 +1920,7 @@ struct Grid {
 }
 
 impl Grid {
-    const GAP: f32 = 14.0;
+    const GAP: f32 = theme::GAP;
 
     fn fit(room: f32, least: f32) -> Grid {
         let cols = ((room + Self::GAP) / (least + Self::GAP)).floor().max(1.0);
@@ -1923,6 +2010,7 @@ enum CardAction {
     Discord,
     Phone,
     Post,
+    Community,
     ToggleFolder(String),
     NewFolder,
     ChangeGame,
@@ -1932,6 +2020,7 @@ struct CardMenu<'a> {
     folders: &'a [String],
     phone: bool,
     post: bool,
+    community: bool,
 }
 
 fn clip_card(
@@ -2134,6 +2223,13 @@ fn clip_card(
             action = CardAction::Post;
             ui.close();
         }
+        if menu.community
+            && !crate::library::is_gif(&clip.path)
+            && ui.button("Post to community…").on_hover_text("Shares it with your MimiClip friends").clicked()
+        {
+            action = CardAction::Community;
+            ui.close();
+        }
         if !clip.is_export {
             ui.menu_button("Folders", |ui| {
                 for f in menu.folders {
@@ -2205,8 +2301,7 @@ impl App {
         if let Some((path, mut name)) = self.rename.take() {
             let mut keep = true;
             let mut commit = false;
-            egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
-                ui.set_width(380.0);
+            theme::dialog(ctx, "rename", 380.0, |ui| {
                 ui.label(RichText::new("Rename clip").font(font_bold(18.0)));
                 ui.add_space(6.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
@@ -2215,7 +2310,7 @@ impl App {
                     commit = true;
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                theme::button_row(ui, |ui| {
                     if theme::primary_button(ui, "Rename", BLUE(), !name.trim().is_empty()).clicked() {
                         commit = true;
                     }
@@ -2236,8 +2331,7 @@ impl App {
 
         if let Some(paths) = self.confirm_trash.clone() {
             let mut close = false;
-            egui::Modal::new(egui::Id::unique("trash")).show(ctx, |ui| {
-                ui.set_width(380.0);
+            theme::dialog(ctx, "trash", 380.0, |ui| {
                 let title =
                     if paths.len() == 1 { "Move clip to trash?".to_string() } else { format!("Move {} clips to trash?", paths.len()) };
                 ui.label(RichText::new(title).font(font_bold(18.0)));
@@ -2249,7 +2343,7 @@ impl App {
                 }
                 ui.label(RichText::new("You can restore them from your desktop's trash.").color(DIM()));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                theme::button_row(ui, |ui| {
                     if theme::primary_button(ui, "Move to trash", RED(), true).clicked() {
                         self.trash_clips(&paths);
                         close = true;
@@ -2306,7 +2400,7 @@ impl App {
     fn recording_engine(&mut self, ui: &mut egui::Ui) {
         theme::card_title(ui, "Recording engine");
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             ui.selectable_value(&mut self.cfg.backend, Backend::Gsr, "GPU Screen Recorder");
             ui.selectable_value(&mut self.cfg.backend, Backend::Ffmpeg, "FFmpeg (X11)");
         });
@@ -2330,7 +2424,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(distro).font(font_semi(12.5)));
                             ui.label(RichText::new(cmd).font(mono(12.0)).color(BLUE()));
-                            if ui.small_button("Copy").clicked() {
+                            if theme::mini_button(ui, "Copy").clicked() {
                                 ui.ctx().copy_text(cmd.to_string());
                             }
                         });
@@ -2352,7 +2446,7 @@ impl App {
     fn hdr_rows(&mut self, ui: &mut egui::Ui) {
         use config::HdrMode;
         ui.label("HDR monitor");
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             let mode = &mut self.cfg.hdr.mode;
             #[cfg(windows)]
             let normal = "Record normal colours so clips don't look washed out anywhere";
@@ -2395,17 +2489,13 @@ impl App {
 
         #[cfg(unix)]
         {
-            theme::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            settings::card(ui, "", |ui| {
                 self.recording_engine(ui);
             });
-            ui.add_space(12.0);
         }
 
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Video");
-            egui::Grid::new("video").num_columns(2).spacing([24.0, 12.0]).show(ui, |ui| {
+        settings::card(ui, "Video", |ui| {
+            egui::Grid::new("video").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                 #[cfg(windows)]
                 {
                     ui.label("Monitor");
@@ -2432,10 +2522,9 @@ impl App {
                         }
                     });
                     ui.end_row();
-
                 }
                 ui.label("Quality");
-                ui.horizontal(|ui| {
+                theme::segments(ui, |ui| {
                     for q in Quality::ALL {
                         ui.selectable_value(&mut self.cfg.quality, q, q.label());
                     }
@@ -2446,7 +2535,7 @@ impl App {
                 self.size_rows(ui);
 
                 ui.label("Frame rate");
-                ui.horizontal(|ui| {
+                theme::segments(ui, |ui| {
                     for f in [30, 60, 120, 144, 165, 240] {
                         ui.selectable_value(&mut self.cfg.fps, f, f.to_string());
                     }
@@ -2462,14 +2551,13 @@ impl App {
                 ui.label("Cursor");
                 theme::switch(ui, &mut self.cfg.show_cursor, "Show mouse cursor");
                 ui.end_row();
-
             });
             ui.add_space(4.0);
             settings::more(ui, "More video options", |ui| {
-                egui::Grid::new("cap").num_columns(2).spacing([24.0, 12.0]).show(ui, |ui| {
+                egui::Grid::new("cap").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                     if self.cfg.backend == Backend::Gsr {
                         ui.label("Encoder");
-                        ui.horizontal(|ui| {
+                        theme::segments(ui, |ui| {
                             ui.selectable_value(&mut self.cfg.gsr_encoder, GsrEncoder::Gpu, "GPU")
                                 .on_hover_text("NVENC on NVIDIA, VA-API on AMD / Intel");
                             ui.selectable_value(&mut self.cfg.gsr_encoder, GsrEncoder::Vulkan, "Vulkan Video");
@@ -2501,7 +2589,7 @@ impl App {
                     }
 
                     ui.label("Codec");
-                    ui.horizontal(|ui| {
+                    theme::segments(ui, |ui| {
                         for c in Codec::ALL {
                             let ok = match self.cfg.backend {
                                 Backend::Gsr => {
@@ -2527,7 +2615,7 @@ impl App {
                     self.effort_rows(ui);
 
                     ui.label("Buffer in");
-                    ui.horizontal(|ui| {
+                    theme::segments(ui, |ui| {
                         ui.selectable_value(&mut self.cfg.replay_in_ram, true, "RAM");
                         ui.selectable_value(&mut self.cfg.replay_in_ram, false, "Disk");
                     });
@@ -2542,7 +2630,7 @@ impl App {
                         ui.end_row();
 
                         ui.label("Max resolution");
-                        ui.horizontal(|ui| {
+                        theme::segments(ui, |ui| {
                             for r in MaxRes::ALL {
                                 ui.selectable_value(&mut self.cfg.max_res, r, r.label());
                             }
@@ -2588,33 +2676,23 @@ impl App {
                 }
             }
         });
-
-        ui.add_space(12.0);
         self.when_to_record_card(ui);
-        ui.add_space(12.0);
         self.session_card(ui);
-        ui.add_space(12.0);
         self.webcam_card(ui);
-        ui.add_space(12.0);
         self.buttons_card(ui);
 
         #[cfg(unix)]
         if self.cfg.backend == Backend::Gsr {
-            ui.add_space(12.0);
             self.usage_card(ui);
         }
 
         if let RecState::Failed(e) = &self.rec.state {
-            ui.add_space(12.0);
-            theme::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                theme::card_title(ui, "Last recorder error");
+            settings::card(ui, "Last recorder error", |ui| {
                 ui.label(RichText::new(e).font(mono(12.0)).color(RED()));
             });
         } else if running {
             let tail = self.rec.log_tail();
             if !tail.is_empty() {
-                ui.add_space(12.0);
                 egui::CollapsingHeader::new("Recorder log").show(ui, |ui| {
                     for l in tail.iter().rev().take(20).rev() {
                         ui.label(RichText::new(l).font(mono(11.5)).color(DIM()));
@@ -2655,9 +2733,7 @@ impl App {
     fn usage_card(&mut self, ui: &mut egui::Ui) {
         let gpu = self.gsr.gpu.clone();
         let u = self.meter.tick(ui.ctx(), self.rec.pid(), gpu.as_ref());
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Resource usage");
+        settings::card(ui, "Resource usage", |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Graphics card").color(DIM()));
                 let label = gpu.as_ref().map_or("Not detected", |g| g.family.label());
@@ -2712,9 +2788,7 @@ impl App {
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Audio channels");
+        settings::card(ui, "Audio channels", |ui| {
             #[cfg(unix)]
             let gsr = self.cfg.backend == Backend::Gsr;
             settings::hint(
@@ -2768,7 +2842,9 @@ impl App {
                             }
                             let mut s = t.apps.join(", ");
                             if ui
-                                .add(egui::TextEdit::singleline(&mut s).desired_width(f32::INFINITY).hint_text("app names, comma separated"))
+                                .add(
+                                    egui::TextEdit::singleline(&mut s).desired_width(f32::INFINITY).hint_text("app names, comma separated"),
+                                )
                                 .changed()
                             {
                                 t.apps = s.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
@@ -2784,10 +2860,7 @@ impl App {
                 self.gsr_rx = Some(look_for_gsr(ui.ctx()));
             }
         });
-        ui.add_space(12.0);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Apps playing audio right now");
+        settings::card(ui, "Apps playing audio right now", |ui| {
             ui.label(RichText::new("Click an app to send it to Chat or Music.").color(DIM()));
             if theme::ghost_button(ui, "Refresh").clicked() {
                 #[cfg(windows)]
@@ -2814,7 +2887,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&app).font(mono(12.5)));
                     for kind in [TrackKind::Chat, TrackKind::Music] {
-                        if ui.small_button(format!("→ {}", kind.label())).clicked() {
+                        if theme::mini_button(ui, &format!("→ {}", kind.label())).clicked() {
                             let lower = app.to_lowercase();
                             for t in &mut self.cfg.audio_tracks {
                                 t.apps.retain(|a| *a != lower);
@@ -2827,10 +2900,7 @@ impl App {
                 });
             }
         });
-        ui.add_space(12.0);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Mic noise removal");
+        settings::card(ui, "Mic noise removal", |ui| {
             theme::switch(ui, &mut self.cfg.mic_cleanup.enabled, "Clean up background noise on the mic track when I export or share");
             settings::when(ui, self.cfg.mic_cleanup.enabled, |ui| {
                 ui.add_space(4.0);
@@ -2844,7 +2914,6 @@ impl App {
                 "Takes out steady noise like fans, hum and hiss. Your clips keep their original sound: the cleaning happens in exports, Discord copies and posts, and phone copies, and you can switch it on or off for each clip in the editor's Audio mix. It needs the mic on its own track. Noise as loud as your voice can't be fully removed.",
             );
         });
-        ui.add_space(12.0);
         settings::ducking_card(ui, &mut self.cfg.ducking);
         if self.rec.is_running() {
             ui.add_space(8.0);
@@ -2854,9 +2923,7 @@ impl App {
 
     fn page_hotkeys(&mut self, ui: &mut egui::Ui) {
         let p = self.portal.lock().unwrap().clone();
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Global shortcuts");
+        settings::card(ui, "Global shortcuts", |ui| {
             ui.horizontal(|ui| {
                 if p.ok {
                     theme::pill(ui, "Active", BG0(), GREEN());
@@ -2868,32 +2935,27 @@ impl App {
             ui.add_space(6.0);
             self.shortcut_rows(ui, &p);
         });
-        ui.add_space(12.0);
         self.controller_card(ui);
-        ui.add_space(12.0);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Short clips and marks");
+        settings::card(ui, "Short clips and marks", |ui| {
             ui.horizontal(|ui| {
                 ui.label("\u{201c}Save a short clip\u{201d} saves the last");
                 let max = self.cfg.replay_seconds;
-                egui::ComboBox::from_id_salt("short-save").width(90.0).selected_text(format!("{} s", self.cfg.short_save_seconds)).show_ui(ui, |ui| {
-                    for s in [5, 10, 15, 20, 30, 45, 60, 90, 120].into_iter().filter(|s| *s < max) {
-                        ui.selectable_value(&mut self.cfg.short_save_seconds, s, format!("{s} s"));
-                    }
-                });
+                egui::ComboBox::from_id_salt("short-save").width(90.0).selected_text(format!("{} s", self.cfg.short_save_seconds)).show_ui(
+                    ui,
+                    |ui| {
+                        for s in [5, 10, 15, 20, 30, 45, 60, 90, 120].into_iter().filter(|s| *s < max) {
+                            ui.selectable_value(&mut self.cfg.short_save_seconds, s, format!("{s} s"));
+                        }
+                    },
+                );
             });
             settings::hint(
                 ui,
                 "\u{201c}Mark this moment\u{201d} drops a marker into the replay buffer. When you save, the marks inside the clip show up on its timeline in the editor.",
             );
         });
-        ui.add_space(12.0);
         self.screenshot_settings(ui);
-        ui.add_space(12.0);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Command line");
+        settings::card(ui, "Command line", |ui| {
             ui.label(RichText::new("Run these commands from the app folder or assign them to a shortcut.").color(DIM()));
             for (cmd, what) in [
                 ("mimiclip save", "save a clip"),
@@ -2913,9 +2975,7 @@ impl App {
     }
 
     fn page_storage(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Clips folder");
+        settings::card(ui, "Clips folder", |ui| {
             ui.label(RichText::new(self.cfg.clips_dir.display().to_string()).font(mono(12.5)));
             ui.horizontal(|ui| {
                 if theme::ghost_button(ui, "Change…").clicked()
@@ -2945,9 +3005,7 @@ impl App {
     }
 
     fn page_encoders(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Encoders detected on this PC");
+        settings::card(ui, "Encoders detected on this PC", |ui| {
             ui.label(RichText::new("MimiClip runs a tiny test encode with every encoder ffmpeg offers and only shows the ones that work. These are used for exporting (and for recording with the FFmpeg engine).").color(DIM()));
             ui.add_space(8.0);
             if self.enc_rx.is_some() {
@@ -2963,7 +3021,7 @@ impl App {
                 crate::encoders::Api::Vulkan,
                 crate::encoders::Api::Software,
             ];
-            egui::Grid::new("enc").num_columns(4).spacing([20.0, 10.0]).show(ui, |ui| {
+            egui::Grid::new("enc").num_columns(4).spacing(theme::GRID).show(ui, |ui| {
                 ui.label(RichText::new("API").font(font_bold(12.0)).color(DIM()));
                 for c in Codec::ALL {
                     ui.label(RichText::new(c.label()).font(font_bold(12.0)).color(DIM()));
@@ -2976,7 +3034,12 @@ impl App {
                         if list.is_empty() {
                             ui.label(RichText::new("—").color(FAINT()));
                         } else {
-                            let devs: Vec<String> = list.iter().filter_map(|e| e.device.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().replace("renderD", "GPU "))).collect();
+                            let devs: Vec<String> = list
+                                .iter()
+                                .filter_map(|e| {
+                                    e.device.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().replace("renderD", "GPU "))
+                                })
+                                .collect();
                             let t = if devs.is_empty() { "✓".to_string() } else { format!("✓ {}", devs.join(", ")) };
                             ui.label(RichText::new(t).color(GREEN()).font(font_semi(12.5)));
                         }
@@ -2992,8 +3055,7 @@ impl App {
     }
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        settings::card(ui, "", |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(110.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 55.0, WHITE());

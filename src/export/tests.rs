@@ -34,6 +34,7 @@ fn settings(preset: Preset) -> ExportSettings {
         gif: None,
         keep_hdr: false,
         gentle: false,
+        exact: false,
         preset,
         res: Res::Source,
         fps: Fps::Source,
@@ -360,6 +361,7 @@ fn noise_comes_out_of_the_mic_track_only() {
         audio_titles: vec![],
         hdr: None,
         only_changes: false,
+        odd: false,
         rev: 1,
     };
     let segs = [(0.0, 10.0, crate::media::Speed::Normal)];

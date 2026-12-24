@@ -17,6 +17,11 @@ pub enum Icon {
     Gamepad,
     Monitor,
     Record,
+    People,
+    Send,
+    Pin,
+    File,
+    Plus,
 }
 
 pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
@@ -134,6 +139,43 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.line_segment([c + Vec2::new(0.0, s * 0.45), c + Vec2::new(0.0, s * 0.85)], st);
             p.line_segment([c + Vec2::new(-s * 0.45, s * 0.85), c + Vec2::new(s * 0.45, s * 0.85)], st);
         }
+        Icon::People => {
+            let head = |x: f32, k: f32| {
+                let at = c + Vec2::new(x * s, 0.0);
+                p.circle_filled(at + Vec2::new(0.0, -s * 0.42 * k), s * 0.36 * k, col);
+                let body: Vec<Pos2> = (0..=12)
+                    .map(|i| {
+                        at + Vec2::new(0.0, s * 0.72)
+                            + Vec2::angled(-TAU / 2.0 * (1.0 - i as f32 / 12.0)) * Vec2::new(s * 0.62 * k, s * 0.66 * k)
+                    })
+                    .collect();
+                p.add(Shape::convex_polygon(body, col, Stroke::NONE));
+            };
+            head(0.5, 0.78);
+            head(-0.28, 1.0);
+        }
+        Icon::Send => {
+            let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
+            p.add(Shape::convex_polygon(vec![at(-0.85, -0.8), at(0.95, 0.0), at(-0.5, -0.08)], col, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![at(-0.5, 0.08), at(0.95, 0.0), at(-0.85, 0.8)], col, Stroke::NONE));
+        }
+        Icon::Pin => {
+            let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
+            p.rect_filled(Rect::from_two_pos(at(-0.3, -0.9), at(0.3, 0.1)), CornerRadius::same(2), col);
+            p.line_segment([at(-0.6, 0.15), at(0.6, 0.15)], Stroke::new(w * 1.3, col));
+            p.line_segment([at(0.0, 0.15), at(0.0, 0.95)], st);
+        }
+        Icon::File => {
+            let r = Rect::from_center_size(c, Vec2::new(size * 0.74, size * 0.94));
+            p.rect_stroke(r, CornerRadius::same(2), st, eframe::egui::StrokeKind::Inside);
+            for y in [-0.4, 0.0, 0.4] {
+                p.line_segment([c + Vec2::new(-s * 0.38, y * s), c + Vec2::new(s * 0.38, y * s)], st);
+            }
+        }
+        Icon::Plus => {
+            p.line_segment([c - Vec2::new(s * 0.75, 0.0), c + Vec2::new(s * 0.75, 0.0)], Stroke::new(w * 1.3, col));
+            p.line_segment([c - Vec2::new(0.0, s * 0.75), c + Vec2::new(0.0, s * 0.75)], Stroke::new(w * 1.3, col));
+        }
         Icon::Record => {
             p.circle_stroke(c, s * 0.9, st);
             p.circle_filled(c, s * 0.48, col);
@@ -153,10 +195,11 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
     }
 }
 
-pub fn button(ui: &mut eframe::egui::Ui, icon: Icon, size: f32, fg: Color32, bg: Color32) -> eframe::egui::Response {
+pub fn button(ui: &mut eframe::egui::Ui, icon: Icon, name: &str, size: f32, fg: Color32, bg: Color32) -> eframe::egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), eframe::egui::Sense::click());
     let fill = if resp.hovered() { crate::theme::BG3() } else { bg };
     ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::R_SM), fill);
     paint(ui.painter(), icon, rect.center(), size * 0.5, if resp.hovered() { crate::theme::WHITE() } else { fg });
-    resp
+    crate::theme::named(&resp, name);
+    resp.on_hover_text(name)
 }

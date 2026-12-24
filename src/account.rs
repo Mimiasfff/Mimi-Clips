@@ -1,6 +1,10 @@
 use crate::curl::{self, quote};
+use crate::social::{News, Waiting};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -9,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const SERVER: &str = "";
+pub const SERVER: &str = "https://mimiclip.cc";
 const ROUNDS: u32 = 600_000;
 pub const SHORTEST_PASSWORD: usize = 10;
 const DEVICE: &str = if cfg!(windows) { "Windows" } else { "Linux" };
@@ -154,10 +158,25 @@ impl From<String> for Trouble {
     }
 }
 
+fn odd() -> Trouble {
+    "The account server sent something odd. Try again in a bit.".to_string().into()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Client {
-    server: String,
+    pub(crate) server: String,
     token: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct About {
+    pub signups: String,
+    pub youngest: i64,
+    pub clip_bytes: u64,
+    pub clip_minutes: u32,
+    pub picture_bytes: u64,
+    pub reasons: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -172,7 +191,11 @@ pub struct Device {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Me {
+    pub key: String,
     pub name: String,
+    pub id: String,
+    pub adult: bool,
+    pub stopped: Option<Stopped>,
     pub email: Option<String>,
     pub two_factor: bool,
     pub recovery_left: u32,
@@ -180,9 +203,24 @@ pub struct Me {
     pub sessions: Vec<Device>,
 }
 
+impl Me {
+    pub fn on_hold(&self) -> Option<&Stopped> {
+        self.stopped.as_ref().filter(|s| s.until > jiff::Timestamp::now().as_second())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Stopped {
+    pub until: i64,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Member {
+    pub key: String,
+    pub id: String,
     pub name: String,
     pub owner: bool,
 }
@@ -197,14 +235,18 @@ pub struct Group {
     pub members: Vec<Member>,
 }
 
-type Json = serde_json::Value;
+pub type Json = serde_json::Value;
 
 impl Client {
     pub fn new(server: &str) -> Client {
         Client { server: server.into(), token: String::new() }
     }
 
-    fn options(&self, path: &str, live: bool) -> String {
+    pub(crate) fn secure(&self) -> bool {
+        self.server.starts_with("https://")
+    }
+
+    pub(crate) fn options(&self, path: &str, live: bool) -> String {
         let address = format!("{}{path}", self.server);
         let address = if live { address.replacen("http", "ws", 1) } else { address };
         let mut c = format!("url = {}\n", quote(&address));
@@ -219,17 +261,17 @@ impl Client {
         if let Some(body) = body {
             c += &format!("header = \"Content-Type: application/json\"\ndata-raw = {}\n", quote(&body.to_string()));
         }
-        let secure = self.server.starts_with("https://");
-        let (code, text) = curl::run(curl::command(secure, 30), &c, &AtomicBool::new(false), "the account server")?;
+        self.ask(&c, 30, &AtomicBool::new(false))
+    }
+
+    pub(crate) fn reach(&self, config: &str, most_secs: u32, cancel: &AtomicBool) -> Result<(u16, String), Trouble> {
+        Ok(curl::run(curl::command(self.secure(), most_secs), config, cancel, "the account server")?)
+    }
+
+    pub(crate) fn ask(&self, config: &str, most_secs: u32, cancel: &AtomicBool) -> Result<Json, Trouble> {
+        let (code, text) = self.reach(config, most_secs, cancel)?;
         let v: Json = serde_json::from_str(&text).unwrap_or_default();
-        if code == 200 && v.is_object() {
-            return Ok(v);
-        }
-        let said = |k: &str| v[k].as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>());
-        Err(Trouble {
-            code: said("error").unwrap_or_else(|| "server".into()),
-            message: said("message").unwrap_or_else(|| format!("The account server answered {code}. Try again in a bit.")),
-        })
+        if code == 200 && v.is_object() { Ok(v) } else { Err(refusal(code, &v)) }
     }
 
     fn enter(&self, path: &str, mut body: Json) -> Result<Saved, Trouble> {
@@ -238,13 +280,13 @@ impl Client {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let token = text("token");
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) || !valid_name(&text("name")) {
-            return Err("The account server sent something odd. Try again in a bit.".to_string().into());
+            return Err(odd());
         }
         Ok(Saved { server: self.server.clone(), name: text("name"), token })
     }
 
-    pub fn sign_up(&self, name: &str, key: &str) -> Result<Saved, Trouble> {
-        self.enter("/v1/signup", serde_json::json!({ "name": name, "key": key }))
+    pub fn sign_up(&self, name: &str, key: &str, born: &str, invite: &str) -> Result<Saved, Trouble> {
+        self.enter("/v1/signup", serde_json::json!({ "name": name, "key": key, "born": born, "invite": invite }))
     }
 
     pub fn sign_in(&self, name: &str, key: &str, code: &str) -> Result<Saved, Trouble> {
@@ -259,40 +301,74 @@ impl Client {
         self.call(path, Some(body))
     }
 
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Trouble> {
+        serde_json::from_value(self.call(path, None)?).map_err(|_| odd())
+    }
+
+    pub fn send<T: DeserializeOwned>(&self, path: &str, body: Json) -> Result<T, Trouble> {
+        serde_json::from_value(self.call(path, Some(body))?).map_err(|_| odd())
+    }
+
     pub fn me(&self) -> Result<Me, Trouble> {
-        serde_json::from_value(self.call("/v1/me", None)?).map_err(|e| e.to_string().into())
+        self.get("/v1/me")
     }
 
     pub fn groups(&self) -> Result<Vec<Group>, Trouble> {
-        let groups = self.call("/v1/groups", None)?["groups"].take();
-        serde_json::from_value(groups).map_err(|e| e.to_string().into())
+        serde_json::from_value(self.call("/v1/groups", None)?["groups"].take()).map_err(|_| odd())
     }
 
-    pub fn clip(&self, group: &str, secs: u32) -> Result<u32, Trouble> {
-        let told = self.call(&format!("/v1/groups/{group}/clip"), Some(serde_json::json!({ "secs": secs })))?;
+    pub fn clip(&self, groups: &[String], secs: u32) -> Result<u32, Trouble> {
+        let told = self.act("/v1/groups/clip", serde_json::json!({ "secs": secs, "in": groups }))?;
         Ok(told["told"].as_u64().unwrap_or(0) as u32)
     }
 }
 
-pub fn valid_group(id: &str) -> bool {
+pub(crate) fn refusal(code: u16, v: &Json) -> Trouble {
+    let said = |k: &str| v[k].as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>());
+    Trouble {
+        code: said("error").unwrap_or_else(|| "server".into()),
+        message: said("message").unwrap_or_else(|| format!("The account server answered {code}. Try again in a bit.")),
+    }
+}
+
+pub fn valid_key(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Shift {
+    pub joined: Option<String>,
+    pub left: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
-    Here(Vec<String>),
+    Ready(Waiting),
+    News(Box<News>),
+    Here { group: String, keys: Vec<String> },
+    Group(Shift),
     Clip { from: String, secs: Option<u32> },
     Lost,
     Refused(u16),
-    Unsupported,
 }
 
 fn understand(line: &[u8]) -> Option<Heard> {
-    let v: Json = serde_json::from_slice(line).ok()?;
+    let mut v: Json = serde_json::from_slice(line.strip_prefix(b"data: ").unwrap_or(line)).ok()?;
     if let Some(here) = v["here"].as_array() {
-        return Some(Heard::Here(here.iter().filter_map(Json::as_str).filter(|n| valid_name(n)).take(64).map(str::to_string).collect()));
+        let keys = here.iter().filter_map(Json::as_str).filter(|k| valid_key(k)).take(64).map(str::to_string).collect();
+        return Some(Heard::Here { group: v["in"].as_str().filter(|g| valid_key(g))?.to_string(), keys });
     }
-    let from = v["clip"]["from"].as_str().filter(|n| valid_name(n))?.to_string();
+    if v["ready"].is_object() {
+        return serde_json::from_value(v["ready"].take()).ok().map(Heard::Ready);
+    }
+    if v["group"].is_object() {
+        return serde_json::from_value(v["group"].take()).ok().map(Heard::Group);
+    }
+    if v["clip"].is_null() {
+        return serde_json::from_value(v).ok().map(Box::new).map(Heard::News);
+    }
+    let from = v["clip"]["from"].as_str().filter(|k| valid_key(k))?.to_string();
     Some(Heard::Clip { from, secs: v["clip"]["secs"].as_u64().filter(|s| (1..=3600).contains(s)).map(|s| s as u32) })
 }
 
@@ -307,12 +383,18 @@ pub struct Live {
     pub rx: Receiver<Heard>,
 }
 
-const LONGEST_LINE: u64 = 4096;
+const LONGEST_LINE: u64 = 1 << 17;
+const FIRST_WORDS: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 25 });
 
-fn listen(client: &Client, group: &str, line: &Line, say: &mut impl FnMut(Heard)) -> Option<Heard> {
-    let secure = client.server.starts_with("https://");
+fn listen(client: &Client, path: &str, plain: bool, line: &Arc<Line>, say: &mut impl FnMut(Heard)) -> Option<u16> {
+    let kind = if plain { "http" } else { "ws" };
     let mut cmd = crate::process::command("curl");
-    cmd.args(["-q", "-sS", "-N", "--proto", if secure { "=wss" } else { "=ws" }, "--connect-timeout", "20", "--keepalive-time", "30"])
+    cmd.arg("-q");
+    if plain {
+        cmd.args(["-f", "-H", "Accept: text/event-stream"]);
+    }
+    cmd.args(["-sS", "-N", "--connect-timeout", "20", "--keepalive-time", "30"])
+        .args(["--proto", &format!("={kind}{}", if client.secure() { "s" } else { "" })])
         .args(["-A", concat!("MimiClip/", env!("CARGO_PKG_VERSION")), "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -321,9 +403,9 @@ fn listen(client: &Client, group: &str, line: &Line, say: &mut impl FnMut(Heard)
     #[cfg(windows)]
     let _guard = crate::recorder::guard(&child);
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(client.options(&format!("/v1/groups/{group}/live"), true).as_bytes());
+        let _ = stdin.write_all(client.options(path, !plain).as_bytes());
     }
-    let (out, err) = (child.stdout.take()?, child.stderr.take()?);
+    let (out, err, id) = (child.stdout.take()?, child.stderr.take()?, child.id());
     {
         let mut held = line.child.lock().ok()?;
         if line.stop.load(Ordering::SeqCst) {
@@ -331,12 +413,24 @@ fn listen(client: &Client, group: &str, line: &Line, say: &mut impl FnMut(Heard)
         }
         *held = Some(child);
     }
+    let silent = Arc::new(AtomicBool::new(true));
+    let (still, slow) = (silent.clone(), line.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(FIRST_WORDS);
+        if still.load(Ordering::SeqCst)
+            && let Ok(mut held) = slow.child.lock()
+            && let Some(c) = held.as_mut().filter(|c| c.id() == id)
+        {
+            let _ = c.kill();
+        }
+    });
     let mut out = BufReader::new(out);
     let mut text = Vec::new();
     loop {
         text.clear();
         match (&mut out).take(LONGEST_LINE).read_until(b'\n', &mut text) {
             Ok(n) if n > 0 && text.ends_with(b"\n") => {
+                silent.store(false, Ordering::SeqCst);
                 if let Some(h) = understand(&text) {
                     say(h);
                 }
@@ -348,18 +442,13 @@ fn listen(client: &Client, group: &str, line: &Line, say: &mut impl FnMut(Heard)
     let _ = child.kill();
     let status = child.wait().ok()?;
     let mut why = String::new();
-    let _ = err.take(LONGEST_LINE).read_to_string(&mut why);
-    match status.code() {
-        Some(1 | 2 | 4) => Some(Heard::Unsupported),
-        Some(22) => {
-            why.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).rfind(|n| (400..600).contains(n)).map(Heard::Refused)
-        }
-        _ => None,
-    }
+    let _ = err.take(4096).read_to_string(&mut why);
+    let code = why.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).rfind(|n| (400..600).contains(n));
+    code.filter(|_| status.code() == Some(22))
 }
 
 impl Live {
-    pub fn start(client: Client, group: String, wake: impl Fn() + Send + 'static) -> Live {
+    pub fn start(client: Client, path: String, wake: impl Fn() + Send + 'static) -> Live {
         let (tx, rx): (Sender<Heard>, _) = channel();
         let line = Arc::new(Line::default());
         let mine = line.clone();
@@ -367,21 +456,27 @@ impl Live {
             let mut wait = 2;
             while !mine.stop.load(Ordering::SeqCst) {
                 let started = Instant::now();
+                let heard = Cell::new(false);
                 let mut say = |h: Heard| {
+                    heard.set(true);
                     let _ = tx.send(h);
                     wake();
                 };
-                let ended = listen(&client, &group, &mine, &mut say);
+                let mut refused = listen(&client, &path, false, &mine, &mut say);
+                if !heard.get() && !matches!(refused, Some(401 | 404)) && !mine.stop.load(Ordering::SeqCst) {
+                    refused = listen(&client, &path, true, &mine, &mut say);
+                }
                 if mine.stop.load(Ordering::SeqCst) {
                     return;
                 }
-                match ended {
-                    Some(h @ (Heard::Unsupported | Heard::Refused(401 | 404))) => return say(h),
+                match refused {
+                    Some(401) => return say(Heard::Refused(401)),
+                    Some(code @ (403 | 404)) => say(Heard::Refused(code)),
                     _ => say(Heard::Lost),
                 }
                 wait = if started.elapsed() > Duration::from_secs(60) { 2 } else { (wait * 2).min(300) };
-                let jitter = u64::from(std::process::id() % 1000) + started.elapsed().as_millis() as u64 % 500;
-                let until = Instant::now() + Duration::from_secs(wait) + Duration::from_millis(jitter);
+                let spread = RandomState::new().build_hasher().finish() % 4000;
+                let until = Instant::now() + Duration::from_secs(wait) + Duration::from_millis(spread);
                 while Instant::now() < until && !mine.stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(200));
                 }
@@ -475,11 +570,20 @@ mod tests {
 
     #[test]
     fn only_sensible_messages_are_believed() {
-        assert_eq!(understand(br#"{"clip":{"from":"ben","secs":30}}"#), Some(Heard::Clip { from: "ben".into(), secs: Some(30) }));
-        assert_eq!(understand(br#"{"clip":{"from":"ben","secs":99999}}"#), Some(Heard::Clip { from: "ben".into(), secs: None }));
-        assert_eq!(understand(br#"{"here":["ben","<script>",5]}"#), Some(Heard::Here(vec!["ben".into()])));
-        for odd in [&b"{}"[..], b"nope", br#"{"clip":{"from":"a\nb"}}"#, br#"{"clip":7}"#] {
-            assert_eq!(understand(odd), None);
+        let ben = "be".repeat(16);
+        let hear = |text: String| understand(text.replace("BEN", &ben).as_bytes());
+        assert_eq!(hear(r#"{"clip":{"from":"BEN","secs":30}}"#.into()), Some(Heard::Clip { from: ben.clone(), secs: Some(30) }));
+        assert_eq!(hear(r#"{"clip":{"from":"BEN","secs":99999}}"#.into()), Some(Heard::Clip { from: ben.clone(), secs: None }));
+        assert_eq!(
+            hear(r#"data: {"here":["BEN","<script>",5],"in":"BEN"}"#.into()),
+            Some(Heard::Here { group: ben.clone(), keys: vec![ben.clone()] })
+        );
+        assert!(
+            matches!(hear(r#"{"ready":{"messages":2,"asking":1,"notices":[]}}"#.into()), Some(Heard::Ready(w)) if w.messages == 2 && w.asking == 1)
+        );
+        assert!(matches!(hear(r#"{"message":{"n":4,"from":"BEN","with":"BEN","text":"hi","made":1}}"#.into()), Some(Heard::News(_))));
+        for odd in ["{}", "nope", ":", r#"{"clip":{"from":"ben"}}"#, r#"{"clip":7}"#, r#"{"message":7}"#, r#"{"here":["BEN"]}"#] {
+            assert_eq!(hear(odd.into()), None, "{odd}");
         }
     }
 
@@ -504,13 +608,56 @@ mod tests {
     }
 
     #[test]
+    fn blocked_websockets_are_no_reason_to_miss_anything() {
+        let room = "be".repeat(16);
+        for swallowed in [false, true] {
+            let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}", door.local_addr().unwrap());
+            let news = format!("data: {{\"here\":[\"{room}\"],\"in\":\"{room}\"}}\n\n");
+            std::thread::spawn(move || {
+                let mut open = vec![];
+                for socket in door.incoming().take(2) {
+                    let mut socket = socket.unwrap();
+                    let mut asked = String::new();
+                    let mut lines = BufReader::new(socket.try_clone().unwrap());
+                    while lines.read_line(&mut asked).is_ok_and(|n| n > 2) {}
+                    let answer = if asked.to_ascii_lowercase().contains("upgrade: websocket") {
+                        if swallowed { String::new() } else { "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".into() }
+                    } else {
+                        assert!(asked.contains("Accept: text/event-stream"), "{asked}");
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{news}")
+                    };
+                    socket.write_all(answer.as_bytes()).unwrap();
+                    if swallowed || answer.contains("200 OK") {
+                        open.push(socket);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            });
+            let live = Live::start(Client::new(&at), "/v1/groups/live?in=x".into(), || {});
+            let first = wait_for(&live, |_| true);
+            assert_eq!(first, Heard::Here { group: room.clone(), keys: vec![room.clone()] }, "swallowed: {swallowed}");
+        }
+    }
+
+    #[test]
+    #[ignore = "asks the server that people use, without making an account"]
+    fn the_server_that_people_use_answers() {
+        let about: About = Client::new(&server("").unwrap()).get("/v1/about").unwrap();
+        assert!(["open", "invite", "closed"].contains(&about.signups.as_str()), "{about:?}");
+        assert!(about.youngest >= 13 && about.clip_bytes > 0 && !about.reasons.is_empty(), "{about:?}");
+    }
+
+    #[test]
     #[ignore = "needs the account server running at MIMICLIP_TEST_SERVER"]
     fn accounts_and_clip_together_work_against_the_real_server() {
         let at = valid_server(&std::env::var("MIMICLIP_TEST_SERVER").unwrap()).unwrap();
         let open = Client::new(&at);
         let key = "ab".repeat(32);
-        let (anna, ben) = (open.sign_up("anna", &key).unwrap(), open.sign_up("ben", &key).unwrap());
-        assert_eq!(open.sign_up("Anna", &key).err().unwrap().code, "taken");
+        let join = |name: &str| open.sign_up(name, &key, "1999-04", "");
+        let (anna, ben) = (join("anna").unwrap(), join("ben").unwrap());
+        assert_eq!(join("Anna").err().unwrap().code, "taken");
+        assert_eq!(open.sign_up("kid", &key, "2020-01", "").err().unwrap().code, "young");
         assert_eq!(open.sign_in("anna", &"cd".repeat(32), "").err().unwrap().code, "password");
         assert_eq!(open.me().unwrap_err().code, "session");
         let (a, b) = (anna.client(), ben.client());
@@ -522,24 +669,28 @@ mod tests {
         b.act("/v1/groups/join", serde_json::json!({ "code": g.code })).unwrap();
         assert_eq!(a.groups().unwrap()[0].members.len(), 2);
 
-        let live = Live::start(b, g.id.clone(), || {});
-        assert_eq!(wait_for(&live, |h| matches!(h, Heard::Here(_))), Heard::Here(vec!["ben".into()]));
+        let (anna_key, ben_key) = (a.me().unwrap().key, b.me().unwrap().key);
+        let path = |id: &str| format!("/v1/groups/live?in={id}");
+        let live = Live::start(b, path(&g.id), || {});
+        let here = Heard::Here { group: g.id.clone(), keys: vec![ben_key.clone()] };
+        assert_eq!(wait_for(&live, |h| matches!(h, Heard::Here { .. })), here);
         let sent = Instant::now();
-        assert_eq!(a.clip(&g.id, 45).unwrap(), 1);
+        let only = [g.id.clone()];
+        assert_eq!(a.clip(&only, 45).unwrap(), 1);
         let heard = wait_for(&live, |h| matches!(h, Heard::Clip { .. }));
         println!("a clip arrived after {} ms", sent.elapsed().as_millis());
-        assert_eq!(heard, Heard::Clip { from: "anna".into(), secs: Some(45) });
-        assert_eq!(a.clip(&g.id, 45).unwrap_err().code, "slow");
+        assert_eq!(heard, Heard::Clip { from: anna_key, secs: Some(45) });
+        assert_eq!(a.clip(&only, 45).unwrap_err().code, "slow");
 
-        a.act("/v1/groups/remove", serde_json::json!({ "id": g.id, "name": "ben" })).unwrap();
+        a.act("/v1/groups/remove", serde_json::json!({ "id": g.id, "key": ben_key })).unwrap();
         assert_eq!(wait_for(&live, |h| matches!(h, Heard::Refused(_))), Heard::Refused(404));
-        let refused = Live::start(open, g.id.clone(), || {});
+        let refused = Live::start(open.clone(), path(&g.id), || {});
         assert_eq!(wait_for(&refused, |_| true), Heard::Refused(401));
-        let nowhere = Live::start(Client::new("http://127.0.0.1:9"), g.id, || {});
+        let nowhere = Live::start(Client::new("http://127.0.0.1:9"), path(&g.id), || {});
         assert_eq!(wait_for(&nowhere, |_| true), Heard::Lost);
 
-        let mine = Live::start(a.clone(), a.groups().unwrap()[0].id.clone(), || {});
-        wait_for(&mine, |h| matches!(h, Heard::Here(_)));
+        let mine = Live::start(a.clone(), path(&a.groups().unwrap()[0].id), || {});
+        wait_for(&mine, |h| matches!(h, Heard::Here { .. }));
         let line = mine.line.clone();
         drop(mine);
         std::thread::sleep(Duration::from_millis(800));

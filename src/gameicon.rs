@@ -186,25 +186,20 @@ fn steam_icon(appid: &str) -> Option<image::DynamicImage> {
             return Some(i);
         }
     }
-    for root in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
-        let cache = home.join(root).join("appcache/librarycache");
-        if let Some(i) = load(&cache.join(format!("{appid}_icon.jpg"))) {
-            return Some(i);
-        }
-        if let Ok(rd) = fs::read_dir(cache.join(appid)) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.len() == 44
-                    && n.ends_with(".jpg")
-                    && n[..40].bytes().all(|c| c.is_ascii_hexdigit())
-                    && let Some(i) = load(&e.path())
-                {
-                    return Some(i);
-                }
-            }
-        }
+    crate::game::steam_folders().iter().find_map(|s| load(&steam_file(s, appid)?))
+}
+
+pub fn steam_file(steam: &Path, appid: &str) -> Option<PathBuf> {
+    let cache = steam.join("appcache/librarycache");
+    let old = cache.join(format!("{appid}_icon.jpg"));
+    if old.is_file() {
+        return Some(old);
     }
-    None
+    let icon = |p: &PathBuf| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.strip_suffix(".jpg").is_some_and(|n| n.len() == 40 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    fs::read_dir(cache.join(appid)).ok()?.flatten().map(|e| e.path()).find(icon)
 }
 
 fn data_dirs() -> Vec<PathBuf> {

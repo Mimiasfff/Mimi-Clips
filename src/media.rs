@@ -21,10 +21,14 @@ pub struct Probe {
     #[serde(default)]
     pub only_changes: bool,
     #[serde(default)]
+    pub odd: bool,
+    #[serde(default)]
     pub rev: u32,
 }
 
 pub const PROBE_REV: u32 = 2;
+const MOST_PIXELS: &str = "40000000";
+const TALLEST: f64 = 4096.0;
 
 const RATE_NOTE: &str = "Recorded with MimiClip at ";
 
@@ -40,7 +44,7 @@ fn noted_rate(description: &str) -> Option<f64> {
 
 pub fn probe(path: &Path) -> Option<Probe> {
     let out = crate::process::command("ffprobe")
-        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .args(["-v", "error", "-max_pixels", MOST_PIXELS, "-print_format", "json", "-show_format", "-show_streams"])
         .arg(path)
         .stdin(Stdio::null())
         .output()
@@ -48,15 +52,21 @@ pub fn probe(path: &Path) -> Option<Probe> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let mut p = Probe { rev: PROBE_REV, ..Probe::default() };
     let fmt = &v["format"];
+    p.odd = in_pieces(path);
     let noted = noted_rate(fmt["tags"]["description"].as_str().unwrap_or(""));
     p.only_changes = noted.is_some();
     p.duration = fmt["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     p.bitrate = fmt["bit_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
     for s in v["streams"].as_array()? {
         match s["codec_type"].as_str() {
-            Some("video") if p.width == 0 => {
+            Some("video") if p.width == 0 && s["disposition"]["attached_pic"] != 1 => {
                 p.width = s["width"].as_u64().unwrap_or(0) as u32;
                 p.height = s["height"].as_u64().unwrap_or(0) as u32;
+                let turned = s["side_data_list"].as_array().into_iter().flatten().find_map(|d| d["rotation"].as_i64()).unwrap_or(0);
+                p.odd |= turned % 360 != 0;
+                if turned % 180 != 0 {
+                    std::mem::swap(&mut p.width, &mut p.height);
+                }
                 if matches!(s["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67")) {
                     p.hdr = Some(crate::hdr::read_tag(fmt["tags"]["comment"].as_str().unwrap_or("")));
                 }
@@ -78,8 +88,9 @@ pub fn probe(path: &Path) -> Option<Probe> {
             Some("audio") => {
                 p.audio_streams += 1;
                 p.audio_titles.push(s["tags"]["title"].as_str().unwrap_or("").to_string());
+                p.odd |= !matches!(s["codec_name"].as_str(), Some("aac" | "mp3" | "opus" | "flac"));
             }
-            _ => {}
+            _ => p.odd = true,
         }
     }
     if p.bitrate == 0
@@ -89,6 +100,39 @@ pub fn probe(path: &Path) -> Option<Probe> {
         p.bitrate = (m.len() as f64 * 8.0 / p.duration) as u64;
     }
     (p.width > 0).then_some(p)
+}
+
+fn in_pieces(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut head = [0; 16];
+    for n in 0..64 {
+        if f.read_exact(&mut head[..8]).is_err() || (n == 0 && &head[4..8] != b"ftyp") {
+            return false;
+        }
+        let size = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+            1 if f.read_exact(&mut head[8..]).is_ok() => u64::from_be_bytes(head[8..].try_into().unwrap_or_default()).saturating_sub(16),
+            size => u64::from(size).saturating_sub(8),
+        };
+        if &head[4..8] == b"moof" {
+            return true;
+        }
+        if size == 0 || f.seek(SeekFrom::Current(size as i64)).is_err() {
+            return false;
+        }
+    }
+    false
+}
+
+pub fn measured(path: &Path) -> Option<f64> {
+    let out = crate::process::command("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().filter_map(|l| l.trim().trim_end_matches(',').parse().ok()).reduce(f64::max).filter(|d| *d > 0.0)
 }
 
 const COMMON_RATES: [f64; 18] =
@@ -167,8 +211,9 @@ pub fn frame_at(path: &Path, t: f64, width: u32, src: &Probe) -> Option<RgbaFram
 }
 
 pub fn scaled(width: u32, src_w: u32, src_h: u32) -> (usize, usize) {
-    let w = width.min(src_w.max(2)) & !1;
-    let h = ((w as f64 * src_h.max(1) as f64 / src_w.max(1) as f64).round() as u32) & !1;
+    let tall = src_h.max(1) as f64 / src_w.max(1) as f64;
+    let w = width.min(src_w.max(2)).min((TALLEST / tall) as u32) & !1;
+    let h = ((w as f64 * tall).round() as u32) & !1;
     (w.max(2) as usize, h.max(2) as usize)
 }
 
@@ -290,7 +335,7 @@ impl Player {
         let path = req.path.to_owned();
         let start = req.start;
         let seek = move |cmd: &mut std::process::Command, offset: f64| {
-            cmd.args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{:.6}", start + offset)]);
+            cmd.args(["-hide_banner", "-loglevel", "error", "-max_pixels", MOST_PIXELS, "-ss", &format!("{:.6}", start + offset)]);
             cmd.args(["-t", &format!("{:.6}", len - offset)]);
             cmd.arg("-i").arg(&path);
         };
@@ -745,6 +790,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn odd_shapes_stay_small() {
+        assert_eq!(scaled(960, 1920, 1080), (960, 540));
+        assert_eq!(scaled(1080, 1080, 1920), (1080, 1920));
+        assert_eq!(scaled(960, 100, 30_000), (12, 3600));
+        assert_eq!(scaled(960, 2, 60_000), (2, 2));
+    }
+
+    #[test]
+    fn huge_pictures_are_refused() {
+        let src = std::env::temp_dir().join(format!("mimiclip-huge-{}.mkv", std::process::id()));
+        for (size, fine) in [("320x180", true), ("8200x5000", false)] {
+            let made = std::process::Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=black:size={size}:rate=1:duration=1"),
+                ])
+                .args(["-c:v", "mjpeg"])
+                .arg(&src)
+                .status();
+            assert!(made.unwrap().success());
+            assert_eq!(probe(&src).is_some(), fine, "{size}");
+        }
+        std::fs::remove_file(src).unwrap();
+    }
+
+    #[test]
     fn sound_waves_are_the_same_read_together_or_alone() {
         let dir = std::env::temp_dir().join(format!("mimiclip-waves-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -912,10 +989,12 @@ mod tests {
         })
         .unwrap();
         let t0 = std::time::Instant::now();
+        let mut first = None;
         let mut frames = 0;
         let mut last = 0.0;
         while !p.is_finished() && t0.elapsed().as_secs() < 6 {
             if let Some((pts, f)) = p.take_frame() {
+                first.get_or_insert_with(std::time::Instant::now);
                 assert_eq!((f.w, f.h), (640, 360));
                 assert!(pts >= last);
                 last = pts;
@@ -924,15 +1003,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         #[cfg(windows)]
-        let wall = {
-            let first = p.wall_time_of(1.0).expect("playback clock");
-            let startup = first.duration_since(t0).as_secs_f64();
-            println!("first frame after {startup:.2}s");
-            assert!(startup < 3.0, "decoder startup took {startup}s");
-            first.elapsed().as_secs_f64()
-        };
-        #[cfg(unix)]
-        let wall = t0.elapsed().as_secs_f64();
+        let first = first.and_then(|_| p.wall_time_of(1.0));
+        let first = first.expect("nothing was shown");
+        let startup = first.duration_since(t0).as_secs_f64();
+        println!("first frame after {startup:.2}s");
+        assert!(startup < 3.0, "decoder startup took {startup}s");
+        let wall = first.elapsed().as_secs_f64();
         println!("{frames} frames shown, last pts {last:.2}, wall {wall:.2}s");
         assert!(p.is_finished());
         assert!(last > 2.3 && last < 2.55, "pts {last}");

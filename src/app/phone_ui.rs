@@ -133,8 +133,7 @@ impl App {
         let left = d.share.expires.saturating_duration_since(Instant::now());
         let mut close = false;
         let mut copy_link = false;
-        egui::Modal::new(egui::Id::unique("send-to-phone")).show(ctx, |ui| {
-            ui.set_width(400.0);
+        theme::dialog(ctx, "send-to-phone", 400.0, |ui| {
             ui.label(RichText::new("Send to phone").font(font_bold(18.0)));
             ui.add(egui::Label::new(RichText::new(&state.title).color(DIM())).truncate());
             ui.add_space(10.0);
@@ -179,7 +178,7 @@ impl App {
                 ),
             );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            theme::button_row(ui, |ui| {
                 if theme::primary_button(ui, "Done", BLUE(), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
@@ -217,6 +216,7 @@ mod tests {
             audio_titles: vec![],
             hdr: None,
             only_changes: false,
+            odd: false,
             rev: 1,
         };
         assert!(phone_plays(&p("h264", 1)));

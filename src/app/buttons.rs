@@ -98,9 +98,7 @@ impl App {
     }
 
     pub(super) fn buttons_card(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            theme::card_title(ui, "Button overlay");
+        settings::card(ui, "Button overlay", |ui| {
             theme::switch(ui, &mut self.cfg.presses.enabled, "Save the buttons I press with my clips");
             settings::when(ui, self.cfg.presses.enabled, |ui| {
                 let s = &mut self.cfg.presses;
@@ -112,7 +110,7 @@ impl App {
                 });
                 if cfg!(windows) && s.keyboard {
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    theme::segments(ui, |ui| {
                         ui.selectable_value(&mut self.buttons.picking_chat, false, "Keys to show");
                         ui.selectable_value(&mut self.buttons.picking_chat, true, "Keys that open chat");
                     });

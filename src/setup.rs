@@ -302,6 +302,7 @@ mod tests {
         c.custom_games = vec![CustomGame { name: "SecretGame".into(), path: "C:/secret.exe".into() }];
         c.post.channels = vec![DiscordChannel { url: "https://discord.com/api/webhooks/1/SecretToken".into(), ..Default::default() }];
         c.batch.post_to = "SecretToken".into();
+        c.beta_key = "SecretKey".into();
         c.webcam.device = "SecretCam".into();
         c.webcam.enabled = true;
         c.presses.enabled = true;

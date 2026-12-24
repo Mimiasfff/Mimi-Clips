@@ -1,8 +1,34 @@
+use crate::account::{Client, Json, SERVER};
+
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
+    (
+        "0.2.0 · Mimi Account Network",
+        &[
+            "Community: a free, optional account with a profile, friends, messages and posts",
+            "Click your picture in the top left to view or edit your profile. Hide the shortcut in Settings › Account › Looks",
+            "Furry theme with apricot foxes, mint paw prints and deep violet in Settings › Appearance › Cute",
+            "Make your profile yours with pictures, colours, frames, effects, fonts and links",
+            "Badges for your profile, such as trans, gay, bi, lesbian, furry or femboy. You choose who sees them",
+            "Show your top 5 most played games, with your own order, hours and comments",
+            "Everyone gets a user ID. Change it to your own letters and numbers, free every 4 months",
+            "Group chats with up to 20 people, who are asked before they're added",
+            "Paste pictures into a message, drop files on a chat, or send videos from your PC",
+            "Post clips, screenshots, setups and game configs, and choose who sees each one",
+            "Cut a clip before you post it, post straight from the editor, or save your edit as a new clip",
+            "Clip Together is open: join a friend's group, and when one of you clips, you all save the same moment",
+            "Closing the window puts MimiClip in the tray, so it keeps recording. Settings › General can change that",
+            "Report, block and choose who can message you, find you, or see your profile or local time",
+            "Settings › Import can check every copy, then put the old clips in the trash",
+            "Names and messages show in many more languages, and with emoji",
+            "Settings › Account hides all of it again. MimiClip works fully without an account",
+            "Got a beta key? Enter it in Settings › Updates to try private early versions",
+            "Tidier pages with more space, clearer buttons and windows that fit small screens",
+        ],
+    ),
     (
         "0.1.7",
         &[
@@ -110,6 +136,7 @@ pub struct Release {
     pub url: String,
     pub notes: String,
     pub prerelease: bool,
+    pub blocked: Option<String>,
     pub assets: Vec<Asset>,
 }
 
@@ -117,10 +144,19 @@ impl Release {
     pub fn asset(&self, name: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.name == name)
     }
+
+    pub fn private(&self) -> bool {
+        self.tag.is_empty()
+    }
+}
+
+fn asset(file: &Json, link: &str, from: &str) -> Option<Asset> {
+    let url = file[link].as_str().filter(|u| u.starts_with(from))?;
+    Some(Asset { name: file["name"].as_str()?.to_string(), url: url.to_string(), size: file["size"].as_u64().unwrap_or(0) })
 }
 
 pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("bad response: {e}"))?;
+    let v: Json = serde_json::from_str(json).map_err(|e| format!("bad response: {e}"))?;
     let arr = v.as_array().ok_or("unexpected response")?;
     Ok(arr
         .iter()
@@ -130,14 +166,8 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
             let parsed = version(tag)?;
             let url = r["html_url"].as_str().unwrap_or_default();
             let download = format!("{REPOSITORY}/releases/download/");
-            let assets = r["assets"].as_array().map_or_default(|a| {
-                a.iter()
-                    .filter_map(|f| {
-                        let url = f["browser_download_url"].as_str().filter(|u| u.starts_with(&download))?;
-                        Some(Asset { name: f["name"].as_str()?.to_string(), url: url.to_string(), size: f["size"].as_u64().unwrap_or(0) })
-                    })
-                    .collect()
-            });
+            let files = r["assets"].as_array();
+            let assets = files.map_or_default(|a| a.iter().filter_map(|f| asset(f, "browser_download_url", &download)).collect());
             Some(Release {
                 tag: tag.to_string(),
                 assets,
@@ -150,6 +180,7 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
                 },
                 notes: r["body"].as_str().unwrap_or_default().to_string(),
                 prerelease: !parsed.pre.is_empty() || r["prerelease"].as_bool().unwrap_or(false),
+                blocked: None,
             })
         })
         .collect())
@@ -175,7 +206,52 @@ pub fn newest(releases: &[Release], beta: bool, current: &str) -> Option<Release
         .cloned()
 }
 
-pub fn check(beta: bool) -> Result<Option<Release>, String> {
+fn parse_private(server: &str, v: &Json) -> Option<Release> {
+    let name = v["version"].as_str().filter(|n| version(n).is_some())?;
+    let download = format!("{server}/beta/");
+    let files = v["files"].as_array();
+    Some(Release {
+        tag: String::new(),
+        version: name.to_string(),
+        name: format!("MimiClip {name}"),
+        url: String::new(),
+        notes: v["notes"].as_str().unwrap_or_default().to_string(),
+        prerelease: true,
+        blocked: v["blocked"].as_str().filter(|b| !b.is_empty()).map(str::to_string),
+        assets: files.map_or_default(|a| a.iter().filter_map(|f| asset(f, "url", &download)).collect()),
+    })
+}
+
+pub fn beta_server() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(at) = std::env::var("MIMICLIP_BETA_SERVER") {
+        return at;
+    }
+    SERVER.into()
+}
+
+pub fn private(server: &str, key: &str) -> Result<Option<Release>, String> {
+    let v = Client::new(server).act("/v1/beta", serde_json::json!({ "key": key })).map_err(|t| t.message)?;
+    Ok(parse_private(server, &v))
+}
+
+fn best_of(found: Vec<Result<Vec<Release>, String>>, beta: bool, current: &str) -> Result<Option<Release>, String> {
+    let list: Vec<Release> = found.iter().flatten().flatten().cloned().collect();
+    match newest(&list, beta, current) {
+        Some(r) => Ok(Some(r)),
+        None => found.into_iter().find_map(Result::err).map_or(Ok(None), Err),
+    }
+}
+
+pub fn check(beta: bool, key: &str) -> Result<Option<Release>, String> {
+    let mut found = vec![public()];
+    if beta && !key.is_empty() {
+        found.push(private(&beta_server(), key).map(|r| r.into_iter().collect()));
+    }
+    best_of(found, beta, &current())
+}
+
+fn public() -> Result<Vec<Release>, String> {
     let Some(repo) = REPOSITORY.strip_prefix("https://github.com/") else {
         return Err("Update checks aren't set up yet.".into());
     };
@@ -199,8 +275,11 @@ pub fn check(beta: bool) -> Result<Option<Release>, String> {
     if !out.status.success() {
         return Err(format!("couldn't reach GitHub ({})", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let list = parse_releases(&String::from_utf8_lossy(&out.stdout))?;
-    Ok(newest(&list, beta, &current()))
+    parse_releases(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn is_beta() -> bool {
+    CURRENT.contains('-')
 }
 
 pub fn current() -> String {
@@ -251,5 +330,36 @@ mod tests {
         assert_eq!(newest(&list, false, "0.1.0").unwrap().version, "0.2.1");
         assert_eq!(newest(&list, true, "0.1.0").unwrap().version, "0.3.0-beta.1");
         assert_eq!(newest(&list, false, "0.2.1"), None);
+    }
+
+    fn private_beta(version: &str) -> Json {
+        let file = |name: &str, host: &str| serde_json::json!({ "name": name, "size": 7, "url": format!("{host}/beta/{name}?k=1") });
+        serde_json::json!({ "version": version, "notes": "- New", "files": [file("SHA256SUMS.txt", SERVER), file("evil.exe", "https://example.com")] })
+    }
+
+    #[test]
+    fn private_betas_only_come_from_the_beta_server() {
+        let r = parse_private(SERVER, &private_beta("0.3.0-beta.2")).unwrap();
+        assert!(r.private() && r.prerelease && r.url.is_empty());
+        assert_eq!((r.version.as_str(), r.notes.as_str(), r.assets.len()), ("0.3.0-beta.2", "- New", 1));
+        assert_eq!(r.asset("SHA256SUMS.txt").unwrap().size, 7);
+        assert_eq!(parse_private("https://mimiclip.cc.example.com", &private_beta("0.3.0-beta.2")).unwrap().assets, vec![]);
+        for nothing in ["", "../../x", "newest"] {
+            assert_eq!(parse_private(SERVER, &private_beta(nothing)), None);
+        }
+    }
+
+    #[test]
+    fn the_newest_build_wins_wherever_it_comes_from() {
+        let public = |tag: &str| parse_releases(&format!(r#"[{{"tag_name":"{tag}"}}]"#)).unwrap();
+        let private = |v: &str| vec![parse_private(SERVER, &private_beta(v)).unwrap()];
+        let pick = |found, now: &str| best_of(found, true, now).map(|r| r.map(|r| r.version));
+        let version = |v: &str| Ok(Some(v.to_string()));
+        assert_eq!(pick(vec![Ok(public("0.2.0")), Ok(private("0.3.0-beta.1"))], "0.2.0"), version("0.3.0-beta.1"));
+        assert_eq!(pick(vec![Ok(public("0.3.0")), Ok(private("0.3.0-beta.1"))], "0.2.0"), version("0.3.0"));
+        assert_eq!(pick(vec![Err("no".into()), Ok(private("0.3.0-beta.1"))], "0.2.0"), version("0.3.0-beta.1"));
+        assert_eq!(pick(vec![Ok(public("0.3.0")), Err("bad key".into())], "0.2.0"), version("0.3.0"));
+        assert_eq!(pick(vec![Ok(public("0.2.0")), Err("bad key".into())], "0.2.0"), Err("bad key".into()));
+        assert_eq!(pick(vec![Ok(public("0.2.0")), Ok(vec![])], "0.2.0"), Ok(None));
     }
 }

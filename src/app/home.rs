@@ -105,14 +105,10 @@ impl App {
         } else {
             (spot(rect.right() - PAD - 62.0, rect.top() + 12.0, 62.0), rect.top() + 43.0)
         };
-        ui.scope_builder(start.layout(Layout::left_to_right(Align::Center)), |ui| {
-            let (words, fill, color) = if on { ("Stop", PINK(), BG0()) } else { ("Start", BG3(), TEXT()) };
-            let button = egui::Button::new(RichText::new(words).font(font_semi(12.5)).color(color))
-                .fill(fill)
-                .corner_radius(CornerRadius::same(R_SM))
-                .min_size(Vec2::new(62.0, 26.0));
+        ui.scope_builder(start.layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
             let hint = "Records everything from start to stop, next to the replay buffer. Saving clips still works while it runs.";
-            if ui.add(button).on_hover_text(hint).clicked() {
+            let button = if on { theme::mini_main(ui, "Stop", PINK()) } else { theme::mini_button(ui, "Start") };
+            if button.on_hover_text(hint).clicked() {
                 self.toggle_session();
             }
         });

@@ -13,7 +13,7 @@ Press **Alt+F9** for a shorter replay (15 seconds by default) or **Alt+F8** to m
 
 **F7** saves a PNG or JPG in **Screenshots** and copies the image by default. Choose a monitor and clipboard preference in **Settings → Hotkeys**. Automatic follows the recording display. Open a screenshot to crop, draw and save a separate PNG.
 
-**Alt+Shift+F10** stops or starts recording. Stopping clears unsaved footage. Check **Settings > Hotkeys** for shortcut conflicts. Closing the window while recording minimizes it by default. Choose **Quit** in the sidebar to exit. Login startup is opt-in under **Settings > General**.
+**Alt+Shift+F10** stops or starts recording. Stopping clears unsaved footage. Check **Settings > Hotkeys** for shortcut conflicts. Closing the window moves MimiClip to the tray by the clock, where it keeps running. Click its icon to open it, or right-click it to save a clip or quit. Windows may hide the icon behind the **^** arrow; drag it out to keep it in view. To have the X quit MimiClip instead, turn off **Closing the window moves MimiClip to the tray** under **Settings > General**. **Quit** in the sidebar always exits. Login startup is opt-in under **Settings > General**.
 
 ## Log terminal and support reports
 
@@ -77,15 +77,19 @@ For each machine record the model, driver, encoder, display, preset and active f
 | Checked | On |
 | --- | --- |
 | Replay, sessions, exports, GIFs, blur and zoom | Radeon RX 9060 XT, Windows 11, AMF and software encoders |
-| Graphics load | Radeon RX 9060 XT with a busy 2560×1440 screen at 60 fps. In H.264 about 10 % at Auto's 1080p and 16 % at the screen's size, in HEVC or AV1 about 8 % at 1080p. Version 0.1.6 took about 22 % in H.264 at 1080p on the same PC, because the driver ran its encoder slowly. NVIDIA and Intel haven't been measured. From [NVIDIA's encoder speeds](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-application-note/index.html), 1080p at 60 fps should take about 6 to 9 % from the GeForce 10 series on, and 1440p about 11 to 15 % |
-| Updating | A separate test copy on the same PC. An installed copy while it was recording, with a file in use for 9 seconds, with a file in use for too long, and with MimiClip opened again halfway. A portable copy while it was recording. Not yet run from the button in Settings to the end |
+| Graphics load | Radeon RX 9060 XT with a busy 2560×1440 screen at 60 fps. In H.264 about 10 % at Auto's 1080p and 16 % at the screen's size, in HEVC or AV1 about 8 % at 1080p. Version 0.1.6 took about 22 % in H.264 at 1080p on the same PC, because the driver ran its encoder slowly. NVIDIA hardware has been confirmed working. Comparable NVIDIA and Intel load measurements aren't available |
+| Updating | A separate test copy on the same PC. An installed copy while it was recording, with a file in use for 9 seconds, with a file in use for too long, and with MimiClip opened again halfway. A portable copy while it was recording. A portable copy from the button in Settings to the end, from beta 1 to beta 2 and from beta 2 to beta 3, with a local server. Not yet run that way with an installed copy |
 | Picture and sound in step | The same PC, with a test window that flashes and beeps, on each capture path and codec the card has |
 | HDR conversion filters and timing | The same PC with generated HDR video. Recording a monitor with HDR switched on has not been tested |
-| NVIDIA and Intel command lines, fallback order | Simulated only |
+| NVIDIA | Confirmed working on physical hardware by testers. Model, driver, codecs and load figures were not reported. Fallback order also has simulated tests. |
+| Intel | Command lines and fallback order tested in simulation. Physical hardware remains unverified. |
 | Large clip library | The same PC with 1,200 generated clips |
 | Button overlay | Simulated key and controller input. Not yet tried in a game |
 | Webcam layer | Generated video. Not yet tried with a physical camera in this version |
-| Clip Together and accounts | A local test server. Not yet run on Cloudflare |
+| Community, accounts and Clip Together | The server's real code on the same PC. An automated walkthrough clicks through sign-up, friends, messages, sidebar profile preview, profile editing, local time, top 5 games, user ID, posts, editing a clip before it's posted, saving an edit, reports, blocking and suspension. More walkthroughs cover badges, group chats between three made-up people, sending a Clip Together code, leaving a Clip Together group and making a new one, being in several groups at once, pasted pictures, copied files, and ten made-up videos that are sideways, in pieces, uneven in size, without a length, silent, in surround sound or in older formats. Two copies of MimiClip with the usual settings ran against each other: one makes a group and sends the code, the other joins with the button, they see each other, and each hears about the other's clip. That also worked with WebSockets refused, and with a stand-in for a curl that is too old for them. Random clicks and typing ran for about 7,500 steps without a crash. Testers confirmed Clip Together between PCs. Account creation and posting have also been used on the live service. Paid ID changes and email recovery remain unverified |
+| Pasting into messages | The real window on a hidden desktop with its own clipboard. Ctrl+V with two copied files, then with a copied picture. Dropping files is simulated. Copying from File Explorer and dropping by hand haven't been tried |
+| Closing to the tray | The real window on a hidden desktop with a stand-in taskbar, and an earlier build with the real one: closing, the icon and its menu, starting a second time, starting in the background, quitting, and closing with the switch off. The notification that shows the first time hasn't been tried |
+| Import that removes the old clips | Made-up folders and files, with missing, changed and look-alike copies. Not yet tried with real clips from another app |
 | Automatic clips | Stand-ins that send what each game documents, with the app saving real clips. Not yet tried with any of the real games |
 
 ## Files and commands
@@ -111,6 +115,8 @@ For isolated testing, set `MIMICLIP_PROFILE` to an absolute scratch folder. It s
 
 ## Package a release
 
+The Windows build script remaps local source, Cargo and build paths in Rust diagnostics. Before publishing, check the packaged executable for local paths and verify that its reported version matches the release.
+
 Use a clean Git checkout, PowerShell 7, NSIS 3 and the full Gyan FFmpeg 9.1 distribution on PATH. Download the 8.1.1 archive using the command above. From the repository root, run the following with `makensis.exe` on PATH or supply its path via `-MakeNSIS`.
 
 ```powershell
@@ -118,5 +124,7 @@ Use a clean Git checkout, PowerShell 7, NSIS 3 and the full Gyan FFmpeg 9.1 dist
 ```
 
 The script creates an unsigned per-user installer, portable ZIP and **SHA256SUMS.txt** in `target\release-assets`. Use a new `-OutputDirectory` for another build. Each package includes a source archive of the current commit under **Licenses**. Review the [release checklist](docs/release-checklist.md) before publishing. The script does not upload files or create a tag.
+
+For a private beta, give Cargo.toml a version such as `0.3.0-beta.1` first. It counts as older than `0.3.0`, so testers get the finished release too. The finished files go on the account server with `mimiclip beta FOLDER`, where people with a beta key can download them.
 
 MimiClip code is GPL-3.0-or-later. The original branding remains Mimi's artwork. The portable folder includes the font licenses and the installed FFmpeg distribution's license and source information under **Licenses**.

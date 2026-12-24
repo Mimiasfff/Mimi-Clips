@@ -289,7 +289,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Dota 2 also needs this launch option:");
                     ui.label(RichText::new(LAUNCH_OPTION).font(mono(13.0)));
-                    if ui.small_button("Copy").clicked() {
+                    if theme::mini_button(ui, "Copy").clicked() {
                         ui.ctx().copy_text(LAUNCH_OPTION.into());
                         self.toast("Copied", GREEN());
                     }
@@ -337,7 +337,7 @@ impl App {
     fn moment_options(&mut self, ui: &mut egui::Ui) {
         let whole = self.replay_secs();
         let s = &mut self.cfg.moments;
-        egui::Grid::new("moment-options").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+        egui::Grid::new("moment-options").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
             ui.label("Start this long before");
             ui.add(egui::Slider::new(&mut s.before, 3..=whole.max(10)).suffix(" s"));
             ui.end_row();

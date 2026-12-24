@@ -58,13 +58,17 @@ impl App {
         let file = rfd::FileDialog::new().set_title("Open a setup").add_filter("MimiClip setup", &[setup::EXTENSION, "toml"]).pick_file();
         let Some(file) = file else { return };
         match setup::open(&file) {
-            Ok(setup) => {
-                let changes = (0..SECTIONS.len()).map(|i| setup.changes(&self.cfg, i)).collect();
-                let chosen = (0..SECTIONS.len()).map(|i| setup.has(i)).collect();
-                self.setups.opened = Some(Opened { setup, chosen, changes });
-            }
+            Ok(setup) => self.show_setup(setup),
             Err(e) => self.toast(e, RED()),
         }
+    }
+
+    pub(super) fn show_setup(&mut self, setup: Setup) {
+        let changes = (0..SECTIONS.len()).map(|i| setup.changes(&self.cfg, i)).collect();
+        let chosen = (0..SECTIONS.len()).map(|i| setup.has(i)).collect();
+        self.setups.opened = Some(Opened { setup, chosen, changes });
+        self.view = View::Settings;
+        self.settings_page = SettingsPage::Sharing;
     }
 
     pub(super) fn setups_card(&mut self, ui: &mut egui::Ui) {
@@ -79,7 +83,7 @@ impl App {
                 ui.label(RichText::new(s.about).font(font(12.0)).color(DIM()));
             });
         }
-        ui.horizontal(|ui| {
+        theme::button_row(ui, |ui| {
             let any = self.setups.share.contains(&true);
             if theme::primary_button(ui, "Save to a file", PINK(), any).clicked() && any {
                 self.save_setup();
@@ -126,7 +130,7 @@ impl App {
             }
         }
         let (mut close, mut apply) = (false, false);
-        ui.horizontal(|ui| {
+        theme::button_row(ui, |ui| {
             apply = theme::primary_button(ui, "Use these", GREEN(), o.chosen.contains(&true)).clicked();
             close = theme::ghost_button(ui, "Cancel").clicked();
         });

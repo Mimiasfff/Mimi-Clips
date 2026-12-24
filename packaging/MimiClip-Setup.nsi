@@ -13,11 +13,11 @@ SetCompressorDictSize 32
 SetDatablockOptimize on
 ManifestDPIAware true
 BrandingText "MimiClip   /   Windows x64   /   v${VERSION}"
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${NUMBERS}.0"
 VIAddVersionKey "ProductName" "MimiClip"
 VIAddVersionKey "CompanyName" "Mimiasfff"
 VIAddVersionKey "FileDescription" "MimiClip Setup for Windows x64"
-VIAddVersionKey "FileVersion" "${VERSION}.0"
+VIAddVersionKey "FileVersion" "${NUMBERS}.0"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MimiClip contributors, GPL-3.0-or-later"
 !define MUI_ICON "mimiclip.ico"
@@ -85,7 +85,7 @@ FunctionEnd
         Sleep 250
         ${Continue}
       ${EndIf}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot update ${FileName}. Save your replay and choose Quit in MimiClip, then retry." /SD IDCANCEL IDRETRY +3
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Setup cannot update ${FileName}. Save your replay and choose Quit in MimiClip, then retry. If its window is closed, right-click its icon by the clock to find Quit." /SD IDCANCEL IDRETRY +3
       SetErrorLevel 5
       Abort
     ${Loop}

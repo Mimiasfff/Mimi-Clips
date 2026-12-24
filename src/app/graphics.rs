@@ -6,7 +6,7 @@ use crate::recorder::fit;
 impl App {
     pub(super) fn size_rows(&mut self, ui: &mut egui::Ui) {
         ui.label("Picture size");
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             let auto = ui.selectable_label(self.cfg.auto_size, "Auto").on_hover_text(
                 "The biggest picture that keeps your graphics card under the limit below, starting with your screen's size.",
             );
@@ -29,7 +29,7 @@ impl App {
             ui.end_row();
 
             ui.label("Auto goes down to");
-            ui.horizontal(|ui| {
+            theme::segments(ui, |ui| {
                 for size in MaxRes::SMALLEST {
                     ui.selectable_value(&mut self.cfg.smallest_size, size, size.label())
                         .on_hover_text("Auto only shrinks the picture to stay under your limit, and never below this.");
@@ -47,7 +47,7 @@ impl App {
         let api = self.picked_api();
         if matches!(api, Some(Api::Amf | Api::Nvenc | Api::Qsv)) {
             ui.label("Encoder effort");
-            ui.horizontal(|ui| {
+            theme::segments(ui, |ui| {
                 for effort in Effort::ALL {
                     ui.selectable_value(&mut self.cfg.effort, effort, effort.label()).on_hover_text(match effort {
                         Effort::Light => "The least work for your graphics card, best while gaming.",
@@ -60,7 +60,7 @@ impl App {
         }
         if api == Some(Api::Amf) {
             ui.label("Encoder speed");
-            ui.horizontal(|ui| {
+            theme::segments(ui, |ui| {
                 ui.selectable_value(&mut self.cfg.full_speed, true, "Full").on_hover_text(
                     "Finishes every picture sooner, so your graphics card is busy for less of the time. Clips look the same.",
                 );
@@ -72,7 +72,7 @@ impl App {
         }
 
         ui.label("Frame timing");
-        ui.horizontal(|ui| {
+        theme::segments(ui, |ui| {
             ui.selectable_value(&mut self.cfg.steady_fps, false, "Only new pictures")
                 .on_hover_text("Skips the moments where nothing on your screen changed, so a still screen costs almost nothing.");
             ui.selectable_value(&mut self.cfg.steady_fps, true, "Steady").on_hover_text(

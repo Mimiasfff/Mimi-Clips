@@ -16,11 +16,20 @@ Alt+Shift+F10   Stop or start recording. Stopping clears the unsaved buffer.
 Alt+Shift+F9    Start or stop recording a full session.
 
 Change any of these in Settings > Hotkeys. To record a whole match, click
-Record a session in the sidebar.
+Record full session in the sidebar.
 
-Choose Quit in the sidebar to exit. Closing the window while recording
-can leave the replay buffer active. Both editions share your settings
-and library. Save your replay and quit before updating or uninstalling.
+An account is optional. Sign in through Community, then click your picture
+at the top left to view or edit your profile. To hide your name and picture
+in the sidebar, go to Settings > Account > Looks.
+
+Find the Furry theme under Settings > Appearance > Cute. You can change
+its colours or switch off decorations on the same page.
+
+Closing the window moves MimiClip to the tray by the clock, where it
+keeps running. Click its icon to open it. To exit, right-click the icon
+and choose Quit, or choose Quit in the sidebar. Settings > General can
+make the X quit instead. Both editions share your settings and library.
+Save your replay and quit before updating or uninstalling.
 
 See WINDOWS.md for recording tips, audio routing and troubleshooting.
 The Licenses folder contains the source for packaged releases and
