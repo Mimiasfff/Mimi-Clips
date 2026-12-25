@@ -252,6 +252,10 @@ pub struct Config {
     pub game_profiles: Vec<GameProfile>,
     pub webcam: WebcamSettings,
     pub presses: PressSettings,
+    pub captions: CaptionSettings,
+    pub mix: MixSettings,
+    pub after: AfterPlaying,
+    pub streamer: StreamerMode,
     pub replay_seconds: u32,
     pub short_save_seconds: u32,
     pub fps: u32,
@@ -303,9 +307,12 @@ pub struct Config {
     pub save_sound_file: Option<PathBuf>,
     pub save_sound_volume: f32,
     pub confirm_trash: bool,
+    pub this_day: bool,
     pub open_editor_after_save: bool,
 
     pub theme: String,
+    pub own_themes: OwnThemes,
+    pub seasons: Seasons,
     pub decorations: bool,
     pub deco_density: f32,
     pub animations: bool,
@@ -320,6 +327,7 @@ pub struct Config {
     pub header: HeaderSize,
     pub recording_choices: bool,
     pub log_in_sidebar: bool,
+    pub feedback_button: bool,
     pub full_explanations: bool,
 
     pub export_preset: usize,
@@ -333,17 +341,20 @@ pub struct Config {
     pub cleanup_max_gb: f32,
     pub cleanup_max_days: u32,
     pub cleanup_sessions: bool,
+    pub shrink: ShrinkSettings,
 
     pub discord_status: bool,
     pub overlay_presets: Vec<crate::image_overlay::OverlayPreset>,
 
     pub update_check: bool,
+    pub point_out_new: bool,
     pub update_channel: UpdateChannel,
     pub beta_key: String,
     pub last_update_check: Option<i64>,
     pub skipped_version: Option<String>,
 
     pub moments: MomentSettings,
+    pub words: WordSettings,
     pub account: AccountSettings,
     pub together: TogetherSettings,
 
@@ -387,22 +398,106 @@ impl Default for ControllerSettings {
 pub enum FirstPage {
     #[default]
     Posts,
+    Themes,
     Friends,
     Messages,
     Lfg,
     Me,
+    Staff,
 }
 
 impl FirstPage {
-    pub const ALL: [FirstPage; 5] = [FirstPage::Posts, FirstPage::Friends, FirstPage::Messages, FirstPage::Lfg, FirstPage::Me];
+    pub const ALL: [FirstPage; 7] =
+        [FirstPage::Posts, FirstPage::Themes, FirstPage::Friends, FirstPage::Messages, FirstPage::Lfg, FirstPage::Me, FirstPage::Staff];
     pub fn label(self) -> &'static str {
         match self {
             FirstPage::Posts => "Posts",
+            FirstPage::Themes => "Themes",
             FirstPage::Friends => "Friends",
             FirstPage::Messages => "Messages",
             FirstPage::Lfg => "LFG",
             FirstPage::Me => "My profile",
+            FirstPage::Staff => "Moderation",
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeLink {
+    pub url: String,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnThemes {
+    pub enabled: bool,
+    pub on: Vec<String>,
+    pub quick: bool,
+    pub links: Vec<ThemeLink>,
+    pub fresh_links: bool,
+    pub live: bool,
+    pub shapes: bool,
+    pub fonts: bool,
+    pub pictures: bool,
+    pub extras: bool,
+    pub readable: bool,
+    pub author: String,
+}
+
+impl Default for OwnThemes {
+    fn default() -> Self {
+        OwnThemes {
+            enabled: true,
+            on: Vec::new(),
+            quick: true,
+            links: Vec::new(),
+            fresh_links: true,
+            live: true,
+            shapes: true,
+            fonts: true,
+            pictures: true,
+            extras: true,
+            readable: true,
+            author: String::new(),
+        }
+    }
+}
+
+impl OwnThemes {
+    pub const MOST: usize = 50;
+
+    fn tidy(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.on.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+        self.on.truncate(Self::MOST);
+        seen.clear();
+        self.links.retain(|l| l.url.starts_with("https://") && seen.insert(l.url.clone()));
+        self.links.truncate(Self::MOST);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DressUp {
+    #[default]
+    Off,
+    Decorations,
+    Everything,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seasons {
+    pub look: DressUp,
+    pub days: bool,
+    pub south: Option<bool>,
+}
+
+impl Default for Seasons {
+    fn default() -> Self {
+        Seasons { look: DressUp::Off, days: true, south: None }
     }
 }
 
@@ -427,19 +522,42 @@ pub struct AccountSettings {
     pub cache_mb: u32,
     pub post_who: String,
     pub post_mb: u32,
+    pub post_mbps: u32,
+    pub post_waits: bool,
     pub post_game: bool,
     pub gentle: bool,
     pub enter_sends: bool,
     pub paste: bool,
     pub autoplay: bool,
+    pub themes: bool,
     pub lfg: bool,
     pub volume: u32,
+    pub moderation: bool,
+    pub notify_reports: bool,
+    pub notify_feedback: bool,
+    pub report_pictures: bool,
+    pub likes: bool,
+    pub comments: bool,
+    pub notify_likes: bool,
+    pub notify_comments: bool,
+    pub notify_tags: bool,
+    pub post_talk: String,
+    pub post_watch: bool,
+    pub post_found: bool,
+    pub find_me: bool,
+    pub notify_found: bool,
+    pub found_upto: i64,
 }
 
 impl AccountSettings {
-    pub fn pages(&self) -> impl Iterator<Item = FirstPage> + use<> {
-        let lfg = self.lfg;
-        FirstPage::ALL.into_iter().filter(move |p| lfg || *p != FirstPage::Lfg)
+    pub fn pages(&self, team: bool) -> impl Iterator<Item = FirstPage> + use<> {
+        let (themes, lfg, staff) = (self.themes, self.lfg, team && self.moderation);
+        FirstPage::ALL.into_iter().filter(move |p| match p {
+            FirstPage::Themes => themes,
+            FirstPage::Lfg => lfg,
+            FirstPage::Staff => staff,
+            _ => true,
+        })
     }
 }
 
@@ -464,13 +582,31 @@ impl Default for AccountSettings {
             cache_mb: 300,
             post_who: "friends".into(),
             post_mb: 50,
+            post_mbps: 8,
+            post_waits: true,
             post_game: true,
             gentle: true,
             enter_sends: true,
             paste: true,
             autoplay: true,
+            themes: true,
             lfg: true,
             volume: 70,
+            moderation: true,
+            notify_reports: true,
+            notify_feedback: true,
+            report_pictures: false,
+            likes: true,
+            comments: true,
+            notify_likes: true,
+            notify_comments: true,
+            notify_tags: true,
+            post_talk: "friends".into(),
+            post_watch: false,
+            post_found: false,
+            find_me: false,
+            notify_found: true,
+            found_upto: 0,
         }
     }
 }
@@ -505,6 +641,88 @@ pub struct GameMoments {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Loudness {
+    Raised,
+    #[default]
+    Shouting,
+    Screaming,
+}
+
+impl Loudness {
+    pub const ALL: [Loudness; 3] = [Loudness::Raised, Loudness::Shouting, Loudness::Screaming];
+    pub fn label(self) -> &'static str {
+        match self {
+            Loudness::Raised => "Raised voices",
+            Loudness::Shouting => "Shouting",
+            Loudness::Screaming => "Only screaming",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoudSettings {
+    pub on: bool,
+    pub act: Act,
+    pub mic: bool,
+    pub chat: bool,
+    pub in_games: bool,
+    pub from: Loudness,
+    pub gap: u32,
+}
+
+impl Default for LoudSettings {
+    fn default() -> Self {
+        LoudSettings { on: false, act: Act::Clip, mic: true, chat: true, in_games: true, from: Loudness::default(), gap: 60 }
+    }
+}
+
+impl LoudSettings {
+    pub fn listens_to(&self, kind: TrackKind) -> bool {
+        match kind {
+            TrackKind::Mic => self.mic,
+            TrackKind::Chat => self.chat,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sure {
+    Easily,
+    #[default]
+    Normal,
+    Strict,
+}
+
+impl Sure {
+    pub const ALL: [Sure; 3] = [Sure::Easily, Sure::Normal, Sure::Strict];
+    pub fn label(self) -> &'static str {
+        match self {
+            Sure::Easily => "Roughly",
+            Sure::Normal => "Normal",
+            Sure::Strict => "Closely",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WordSettings {
+    pub on: bool,
+    pub words: String,
+    pub act: crate::controller::Action,
+    pub sure: Sure,
+    pub in_games: bool,
+}
+
+impl Default for WordSettings {
+    fn default() -> Self {
+        WordSettings { on: false, words: "Clip that!".into(), act: Default::default(), sure: Sure::default(), in_games: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MomentSettings {
@@ -522,6 +740,8 @@ pub struct MomentSettings {
     pub token: String,
     pub files: Vec<PathBuf>,
     pub edited: Vec<PathBuf>,
+    pub loud: LoudSettings,
+    pub signs: bool,
     pub cs2: GameMoments,
     pub dota2: GameMoments,
     pub rocket_league: GameMoments,
@@ -545,6 +765,8 @@ impl Default for MomentSettings {
             token: String::new(),
             files: vec![],
             edited: vec![],
+            loud: LoudSettings::default(),
+            signs: true,
             cs2: GameMoments::default(),
             dota2: GameMoments::default(),
             rocket_league: GameMoments::default(),
@@ -576,6 +798,8 @@ pub struct TogetherSettings {
     pub folder: String,
     pub auto_post: bool,
     pub notify: bool,
+    pub ask: bool,
+    pub show_who: bool,
 }
 
 impl Default for TogetherSettings {
@@ -593,6 +817,8 @@ impl Default for TogetherSettings {
             folder: "Clip Together".into(),
             auto_post: false,
             notify: true,
+            ask: true,
+            show_who: true,
         }
     }
 }
@@ -706,6 +932,166 @@ impl Default for PressSettings {
             resume_secs: 10,
             offset_ms: 0,
             look: PressLook::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Behind {
+    #[default]
+    Outline,
+    Box,
+    Nothing,
+}
+
+impl Behind {
+    pub const ALL: [Behind; 3] = [Behind::Outline, Behind::Box, Behind::Nothing];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Behind::Outline => "Outline",
+            Behind::Box => "Box",
+            Behind::Nothing => "Nothing",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionLook {
+    pub size: f32,
+    pub down: f32,
+    pub down_tall: f32,
+    pub mine: [u8; 3],
+    pub friends: [u8; 3],
+    pub behind: Behind,
+    pub capitals: bool,
+}
+
+impl Default for CaptionLook {
+    fn default() -> Self {
+        CaptionLook {
+            size: 0.06,
+            down: 0.93,
+            down_tall: 0.74,
+            mine: [255, 255, 255],
+            friends: [143, 208, 255],
+            behind: Behind::Outline,
+            capitals: false,
+        }
+    }
+}
+
+impl CaptionLook {
+    pub fn tidy(&mut self) {
+        let fix = |v: &mut f32, low: f32, usual: f32| *v = if v.is_finite() { v.clamp(low, 1.0) } else { usual };
+        fix(&mut self.size, 0.02, 0.06);
+        fix(&mut self.down, 0.0, 0.93);
+        fix(&mut self.down_tall, 0.0, 0.74);
+        self.size = self.size.min(0.2);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixSettings {
+    pub angles: bool,
+    pub montages: bool,
+    pub highlights: bool,
+    pub reel_each: u32,
+    pub reel_secs: u32,
+    pub angle_look: crate::mix::angles::AngleLook,
+    pub montage_look: crate::mix::montage::MontageLook,
+}
+
+impl Default for MixSettings {
+    fn default() -> Self {
+        MixSettings {
+            angles: true,
+            montages: true,
+            highlights: true,
+            reel_each: 10,
+            reel_secs: 60,
+            angle_look: Default::default(),
+            montage_look: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AfterPlaying {
+    pub offer: bool,
+    pub tell: bool,
+    pub sort: bool,
+    pub plays: bool,
+    pub moment: bool,
+    pub volume: u32,
+}
+
+impl Default for AfterPlaying {
+    fn default() -> Self {
+        AfterPlaying { offer: true, tell: true, sort: false, plays: true, moment: true, volume: 70 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hides {
+    Never,
+    #[default]
+    Streaming,
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamerMode {
+    pub when: Hides,
+    pub own: bool,
+    pub quiet: bool,
+}
+
+impl Default for StreamerMode {
+    fn default() -> Self {
+        StreamerMode { when: Hides::Streaming, own: true, quiet: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShrinkSettings {
+    pub enabled: bool,
+    pub days: u32,
+    pub mbps: u32,
+    pub sessions: bool,
+}
+
+impl Default for ShrinkSettings {
+    fn default() -> Self {
+        ShrinkSettings { enabled: false, days: 30, mbps: 8, sessions: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionSettings {
+    pub enabled: bool,
+    pub model: crate::speech::Model,
+    pub language: String,
+    pub graphics: bool,
+    pub short: bool,
+    pub look: CaptionLook,
+}
+
+impl Default for CaptionSettings {
+    fn default() -> Self {
+        CaptionSettings {
+            enabled: true,
+            model: Default::default(),
+            language: crate::speech::ANY.into(),
+            graphics: true,
+            short: false,
+            look: CaptionLook::default(),
         }
     }
 }
@@ -1036,11 +1422,12 @@ pub struct PostSettings {
     pub last: String,
     pub compatible: bool,
     pub gentle: bool,
+    pub waits: bool,
 }
 
 impl Default for PostSettings {
     fn default() -> Self {
-        PostSettings { enabled: true, channels: Vec::new(), last: String::new(), compatible: true, gentle: true }
+        PostSettings { enabled: true, channels: Vec::new(), last: String::new(), compatible: true, gentle: true, waits: false }
     }
 }
 
@@ -1157,6 +1544,10 @@ impl Default for Config {
             game_profiles: vec![],
             webcam: WebcamSettings::default(),
             presses: PressSettings::default(),
+            captions: CaptionSettings::default(),
+            mix: MixSettings::default(),
+            after: AfterPlaying::default(),
+            streamer: StreamerMode::default(),
             replay_seconds: 60,
             short_save_seconds: 15,
             fps: 60,
@@ -1207,8 +1598,11 @@ impl Default for Config {
             save_sound_file: None,
             save_sound_volume: 0.8,
             confirm_trash: true,
+            this_day: true,
             open_editor_after_save: false,
             theme: "trans".into(),
+            own_themes: OwnThemes::default(),
+            seasons: Seasons::default(),
             decorations: true,
             deco_density: 1.0,
             animations: true,
@@ -1223,6 +1617,7 @@ impl Default for Config {
             header: HeaderSize::Small,
             recording_choices: true,
             log_in_sidebar: false,
+            feedback_button: true,
             full_explanations: false,
             export_preset: 1,
             export_codec: Codec::H264,
@@ -1234,9 +1629,11 @@ impl Default for Config {
             cleanup_max_gb: 50.0,
             cleanup_max_days: 0,
             cleanup_sessions: false,
+            shrink: ShrinkSettings::default(),
             discord_status: true,
             overlay_presets: Vec::new(),
             update_check: false,
+            point_out_new: true,
             update_channel: UpdateChannel::Stable,
             beta_key: String::new(),
             last_update_check: None,
@@ -1244,6 +1641,7 @@ impl Default for Config {
             account: AccountSettings::default(),
             together: TogetherSettings::default(),
             moments: MomentSettings::default(),
+            words: WordSettings::default(),
             debug_log: false,
             settings_from: String::new(),
             unknown: toml::Table::new(),
@@ -1448,6 +1846,7 @@ impl Config {
         self.together.cooldown = self.together.cooldown.min(3600);
         self.moments.before = self.moments.before.clamp(3, 600);
         self.moments.after = self.moments.after.min(60);
+        self.moments.loud.gap = self.moments.loud.gap.clamp(10, 600);
         self.moments.port = self.moments.port.max(1024);
         self.export_audio_kbps = self.export_audio_kbps.clamp(32, 320);
         self.controller.hold_ms = self.controller.hold_ms.min(5000);
@@ -1467,12 +1866,19 @@ impl Config {
                 }
             }
         }
+        self.own_themes.tidy();
         fix(&mut self.ui_scale, 0.6, 2.0, 1.0);
         fix(&mut self.bg_opacity, 0.0, 1.0, 0.18);
         fix(&mut self.deco_density, 0.0, 5.0, 1.0);
         fix(&mut self.save_sound_volume, 0.0, 2.0, 1.0);
         fix(&mut self.presses.look.size, 0.05, 0.6, 0.2);
         fix(&mut self.webcam.layer.size, 0.05, 1.0, 0.25);
+        fix(&mut self.mix.montage_look.song_volume, 0.0, 1.0, 0.6);
+        fix(&mut self.mix.montage_look.clips_volume, 0.0, 1.0, 1.0);
+        self.captions.look.tidy();
+        self.shrink.days = self.shrink.days.clamp(1, 3650);
+        self.shrink.mbps = self.shrink.mbps.clamp(2, 50);
+        self.after.volume = self.after.volume.min(100);
         self.export_name_template = self.export_name_template.chars().take(200).collect();
         for p in &mut self.game_profiles {
             p.replay_seconds = p.replay_seconds.map(|s| s.clamp(10, 600));
@@ -1482,8 +1888,7 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let dir = config_dir();
-        let _ = std::fs::create_dir_all(&dir);
+        let file = config_dir().join("config.toml");
         let Some(mut all) = table_of(self) else {
             crate::diagnostics::error("Settings", "Save failed (settings couldn't be written out)");
             return;
@@ -1491,15 +1896,14 @@ impl Config {
         for (k, v) in &self.unknown {
             all.entry(k.clone()).or_insert_with(|| v.clone());
         }
-        if !set_aside(&dir.join("config.toml")) {
+        if !set_aside(&file) {
             crate::diagnostics::error("Settings", "Save skipped (the old file is still in use)");
             return;
         }
-        if let Ok(s) = toml::to_string_pretty(&all) {
-            let tmp = dir.join("config.toml.tmp");
-            if let Err(err) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(tmp, dir.join("config.toml"))) {
-                crate::diagnostics::error("Settings", format!("Save failed ({:?})", err.kind()));
-            }
+        if let Ok(s) = toml::to_string_pretty(&all)
+            && let Err(err) = crate::keep::put(&file, s.as_bytes())
+        {
+            crate::diagnostics::error("Settings", format!("Save failed ({:?})", err.kind()));
         }
     }
 }

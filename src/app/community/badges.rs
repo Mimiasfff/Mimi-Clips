@@ -157,7 +157,7 @@ fn chip(ui: &mut egui::Ui, badge: &Badge, on: bool, free: bool) -> bool {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, on || free, on, badge.name));
     let p = ui.painter();
     let back = if on || (free && resp.hovered()) { BG3() } else { BG2() };
-    p.rect_filled(rect, CornerRadius::same(16), back);
+    p.rect_filled(rect, theme::corner(16), back);
     if on || resp.has_focus() {
         theme::stroke_rect(p, rect, 16, Stroke::new(1.6, PINK()));
     }

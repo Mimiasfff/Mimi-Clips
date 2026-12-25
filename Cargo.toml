@@ -6,13 +6,14 @@ repository = "https://github.com/Mimiasfff/Mimi-Clips"
 readme = "README.md"
 keywords = ["linux", "gameplay", "replay", "windows", "video"]
 categories = ["multimedia::video", "gui"]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [features]
 league = []
 
 [dependencies]
+base64 = "0.23"
 dirs = "7.0.0"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
@@ -20,12 +21,16 @@ qrcodegen = "1.8"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 raw-window-handle = "0.6"
 rfd = "0.18.0"
-serde = { version = "1.0.230", features = ["derive"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 semver = "1.0.28"
 sha2 = "0.10"
 serde_json = "1.0.157"
 toml = "1.2.3"
 trash = "5.4.2"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+ureq = { version = "~3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }
@@ -47,8 +52,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
 ] }
 windows-sys = { version = "0.61", features = [
-    "Wdk_Graphics_Direct3D", "Win32_Storage_FileSystem", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console",
-    "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse",
+    "Wdk_Graphics_Direct3D", "Win32_Storage_FileSystem", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WindowsWebServices",
+    "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Security_Cryptography", "Win32_UI_Input_XboxController", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 tempfile = "3"

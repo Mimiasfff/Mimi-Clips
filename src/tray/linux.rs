@@ -1,4 +1,5 @@
 use super::{State, face};
+use crate::hold::Hold;
 use crate::hotkeys::Command;
 use ashpd::zbus::{self, Connection, ObjectPath, OwnedVariant, Variant, connection::Builder, fdo, object_server::SignalEmitter};
 use eframe::egui;
@@ -7,7 +8,7 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const ITEM: &str = "/StatusNotifierItem";
@@ -28,7 +29,7 @@ struct Shared {
 
 impl Shared {
     fn state(&self) -> State {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.state.hold()
     }
 
     fn run(&self, command: Command) {
@@ -295,7 +296,7 @@ impl Tray {
     }
 
     pub fn say(&self, state: State) {
-        if std::mem::replace(&mut *self.shared.state.lock().unwrap_or_else(PoisonError::into_inner), state) != state {
+        if std::mem::replace(&mut *self.shared.state.hold(), state) != state {
             let _ = self.tell.send(());
         }
     }

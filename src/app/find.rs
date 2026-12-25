@@ -11,7 +11,7 @@ const fn e(page: SettingsPage, card: &'static str, name: &'static str, words: &'
     Entry { page, card, name, words }
 }
 
-const ENTRIES: &[Entry] = &[
+pub const ENTRIES: &[Entry] = &[
     e(General, "Starting and closing", "Launch when I log in", "startup boot windows autostart background minimized"),
     e(General, "Starting and closing", "Start the replay buffer by itself", "autostart open record automatically"),
     e(General, "Starting and closing", "Close to the tray", "close window exit quit background keep recording system icon"),
@@ -19,9 +19,24 @@ const ENTRIES: &[Entry] = &[
     e(General, "When a clip is saved", "Desktop notification", "alert message popup"),
     e(General, "When a clip is saved", "Save sound", "volume noise play chime"),
     e(General, "When a clip is saved", "Open new clips in the editor", "after saving edit"),
+    e(
+        General,
+        "Streamer mode",
+        "Streamer mode",
+        "hide names messages codes private privacy obs streamlabs xsplit twitch youtube live stream viewers screen share someone",
+    ),
     e(General, "Discord status", "Discord status", "rich presence playing activity rpc"),
     e(General, "Library", "Ask before deleting clips", "confirm trash remove"),
-    e(Appearance, "Theme", "Theme", "skin style look colour color dark black anime cute furry fox paws gaming neon nature simple pride"),
+    e(General, "Library", "A year ago today", "memories on this day anniversary earlier years old clips flashback"),
+    e(Themes, "", "Theme", "skin style look colour color dark black light anime cute furry fox paws gaming neon nature simple pride"),
+    e(Themes, "", "Build a theme", "own make create design custom colours colors script preset"),
+    e(Themes, "Seasons", "Seasons", "winter spring summer autumn fall halloween christmas new year snow leaves holiday festive seasonal"),
+    e(Themes, "My themes", "My own themes", "custom css file folder vencord betterdiscord make edit editor create import add"),
+    e(Themes, "Ready-made themes", "Ready-made themes", "glass paper light terminal sunset candy blueprint oled contrast"),
+    e(Themes, "What themes may change", "What themes may change", "fonts pictures corners shadows readable"),
+    e(Themes, "Themes from links", "Themes from links", "online github url css download"),
+    e(Themes, "QuickCSS", "QuickCSS", "custom css code editor"),
+    e(Themes, "Save this look", "Presets", "save look switch custom theme"),
     e(Appearance, "Size & layout", "Interface size", "zoom scale text font bigger smaller"),
     e(Appearance, "Size & layout", "Clip card size", "thumbnails grid bigger smaller"),
     e(Appearance, "Size & layout", "Clips page header", "banner top hide small large"),
@@ -32,6 +47,7 @@ const ENTRIES: &[Entry] = &[
     e(Appearance, "Colours", "Accent colours", "color"),
     e(Appearance, "Your pictures", "Header and background pictures", "image banner wallpaper photo"),
     e(Hotkeys, "Global shortcuts", "Keyboard shortcuts", "hotkey key bind save clip mark start stop buffer"),
+    e(Hotkeys, "Clip by voice", "Clip by voice", "say speak talk words clip that hands free microphone mic command teach listen"),
     e(Hotkeys, "Controller", "Controller buttons", "gamepad xbox playstation pad rumble"),
     e(Hotkeys, "Short clips and marks", "Short clip length", "seconds mark moment"),
     e(Hotkeys, "Screenshots", "Screenshots", "picture png jpg clipboard folder capture"),
@@ -73,18 +89,41 @@ const ENTRIES: &[Entry] = &[
     e(Games, "Settings per game", "Settings per game", "profile own length quality"),
     e(Games, "Your games", "Add a game", "custom missing not detected wrong name exe"),
     e(Moments, "", "Automatic clips", "kill ace goal win counter-strike cs2 dota rocket league auto"),
+    e(Moments, "Loud moments", "Loud moments", "shout scream laugh yell noise voice microphone discord auto clip marker"),
+    #[cfg(windows)]
+    e(
+        Moments,
+        "Things on screen",
+        "Things on screen",
+        "any every other game valorant siege rainbow six r6 r6s apex fortnite overwatch kill ace win banner picture show teach recognise look watch",
+    ),
     e(Storage, "Clips folder", "Clips folder", "location drive move path save where"),
+    e(Storage, "After playing", "After playing", "new clips banner highlight reel notification game closed evening"),
+    e(Storage, "After playing", "Quick sort", "review triage go through one by one keep trash favourite post keys automatically open"),
+    e(Storage, "Make old clips smaller", "Make old clips smaller", "shrink compress space reduce size archive disk full"),
     e(Storage, "Automatic cleanup", "Automatic cleanup", "delete old space limit disk full trash"),
     e(Import, "Clips from other apps", "Import clips", "medal obs steelseries nvidia outplayed folder move remove delete old trash"),
     e(Export, "Defaults for new edits", "Export quality and file name", "preset codec audio format hdr"),
     e(Export, "GIFs", "GIFs", "size loop width"),
     e(Export, "Editor", "Editor defaults", "zoom blur undo steps tabs"),
+    e(Export, "Captions", "Captions", "subtitles speech text words voice transcribe write talk"),
+    e(Export, "Captions", "Speech model", "whisper download size better captions delete"),
+    e(Export, "How captions look", "How captions look", "subtitles colour color size outline box capital letters"),
+    e(
+        Export,
+        "Videos from several clips",
+        "All angles in one video",
+        "friends clip together side by side split screen switch pov multicam",
+    ),
+    e(Export, "Videos from several clips", "Montages", "song music compilation join combine several clips together highlight"),
+    e(Export, "Videos from several clips", "Highlight reels", "best moments automatic montage evening session recap length"),
     e(Export, "After exporting", "Show the file after exporting", "folder explorer open"),
-    e(Sharing, "Post to Discord", "Post to Discord", "webhook channel upload automatic slowly game smooth"),
+    e(Sharing, "Post to Discord", "Post to Discord", "webhook channel upload automatic slowly game smooth wait later lag"),
     e(Sharing, "Discord copies", "Discord size limit", "10 mb nitro shrink compress small"),
     e(Sharing, "Send to phone", "Send to phone", "qr code mobile wifi"),
     e(Sharing, "Your setup", "Share your settings", "setup friends file backup import export"),
     e(Together, "", "Clip Together", "friends same moment group"),
+    e(Together, "Ask for their angle", "Ask for their angle", "friends clip same moment view request message who was with me"),
     e(Account, "Account", "Account and sign-in", "username password login register create"),
     e(
         Account,
@@ -94,25 +133,44 @@ const ENTRIES: &[Entry] = &[
     ),
     e(Account, "Community and accounts", "Turn the community on or off", "friends messages posts social hide disable"),
     e(Account, "Notifications", "Messages, group chats and friend requests", "notify popup alert live connected posts invites"),
+    e(Account, "Notifications", "Likes, comments and tags", "notify popup alert tagged hearts answers replies"),
     e(Account, "Looks", "My profile in the sidebar", "avatar name picture hide show streamer privacy shortcut"),
     e(Account, "Looks", "Other people's styles, badges and pictures", "profile effects frames move play clips pride flags lfg"),
     e(Account, "Looks", "Pasting and sending messages", "enter send paste drop drag copy pictures files videos"),
-    e(Account, "Posting", "Posting clips", "size copy game name upload share"),
+    e(Account, "Looks", "Show likes and comments", "hearts hide turn off"),
+    e(Account, "Posting", "Posting clips", "size copy smaller smallest quality mb game name upload share"),
+    e(Account, "Posting", "Wait with posts until my game is closed", "upload lag slow internet connection later ping"),
+    e(Account, "Posting", "Watch links", "share link browser discord embed without account"),
+    e(
+        Account,
+        "Clips from my matches",
+        "Clips from my matches",
+        "find found me i'm in other players teammates opponents tag that's counter-strike dota rocket",
+    ),
     e(Account, "Space on this computer", "Pictures and clips from the community", "cache clear storage downloads"),
-    e(Account, "Two-step sign-in", "Two-step sign-in", "2fa authenticator code security"),
+    e(Account, "Account", "Switch accounts", "second other alt add saved password remember"),
+    e(Account, "Recovery codes", "Recovery codes", "forgot forgotten password reset lost phone back"),
+    e(
+        Account,
+        "Two-step sign-in",
+        "Two-step sign-in",
+        "2fa authenticator code security authy google windows hello fingerprint face pin email",
+    ),
     e(Account, "Email", "Email for a forgotten password", "reset recover mail address"),
     e(Account, "Signed in on", "Computers you're signed in on", "devices sessions sign out everywhere"),
     e(Account, "Your data", "Get a copy of your data", "download export privacy"),
     e(Account, "Delete account", "Delete your account", "remove close"),
     e(Updates, "This version", "Check for updates", "new version download install"),
     e(Updates, "Update settings", "Update settings", "automatic beta channel start key private early access"),
+    e(Updates, "Update settings", "Blue light on new settings", "blinking dot point out hide turn off"),
     e(Updates, "What's new", "What's new", "changes changelog version"),
-    e(Encoders, "Encoders detected on this PC", "Encoders", "gpu cpu nvenc amf vaapi test"),
     e(Advanced, "Troubleshooting", "Logs", "log terminal export report problem help"),
+    e(Advanced, "Encoders detected on this PC", "Encoders", "gpu cpu nvenc amf vaapi test"),
     e(Advanced, "Folders & caches", "Folders and caches", "clear thumbnails settings folder"),
     e(Advanced, "Reset", "Reset settings", "default restore"),
     e(Uninstall, "Uninstall MimiClip", "Uninstall", "remove delete everything"),
     e(About, "", "About and the welcome tour", "version credits tutorial help"),
+    e(About, "Feedback", "Send feedback", "report bug problem broken idea suggest missing contact help button"),
 ];
 
 fn starts_a_word(text: &str, typed: &str) -> bool {
@@ -162,6 +220,17 @@ mod tests {
             ("tray", "Close to the tray"),
             ("delete account", "Delete your account"),
             ("forgot", "Email for a forgotten password"),
+            ("likes", "Show likes and comments"),
+            ("watch link", "Watch links"),
+            ("i'm in", "Clips from my matches"),
+            ("obs", "Streamer mode"),
+            ("clip that", "Clip by voice"),
+            #[cfg(windows)]
+            ("valorant", "Things on screen"),
+            #[cfg(windows)]
+            ("r6s", "Things on screen"),
+            #[cfg(windows)]
+            ("rainbow six", "Things on screen"),
         ] {
             assert!(names(typed).contains(&wanted), "{typed} finds {:?}", names(typed));
         }
@@ -172,23 +241,20 @@ mod tests {
 
     #[test]
     fn every_result_leads_to_a_card_that_exists() {
-        let sources = [
-            include_str!("../app.rs"),
-            include_str!("account.rs"),
-            include_str!("auto_record.rs"),
-            include_str!("buttons.rs"),
-            include_str!("cam.rs"),
-            include_str!("games.rs"),
-            include_str!("importing.rs"),
-            include_str!("pad.rs"),
-            include_str!("profiles.rs"),
-            include_str!("screenshot.rs"),
-            include_str!("session.rs"),
-            include_str!("settings.rs"),
-        ];
+        fn read(dir: &std::path::Path, all: &mut String) {
+            for file in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if file.is_dir() {
+                    read(&file, all);
+                } else {
+                    all.push_str(&std::fs::read_to_string(&file).unwrap());
+                }
+            }
+        }
+        let mut sources = String::new();
+        read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut sources);
         for e in ENTRIES.iter().filter(|e| !e.card.is_empty()) {
             let title = format!("(ui, \"{}\"", e.card);
-            assert!(sources.iter().any(|s| s.contains(&title)), "{} points to {}", e.name, e.card);
+            assert!(sources.contains(&title), "{} points to {}", e.name, e.card);
         }
     }
 }

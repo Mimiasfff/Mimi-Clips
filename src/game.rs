@@ -1,5 +1,6 @@
 use crate::config::CustomGame;
 use crate::gameicon::IconSrc;
+use crate::hold::Hold;
 #[cfg(unix)]
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -479,6 +480,24 @@ const EVERY: Duration = Duration::from_secs(if cfg!(windows) { 1 } else { 5 });
 #[cfg(windows)]
 const LOOK_AROUND: Duration = Duration::from_secs(5);
 const LINGER: Duration = Duration::from_secs(120);
+const CALM: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+pub struct Calm(Option<Instant>);
+
+impl Calm {
+    pub fn look(&mut self, wanted: bool, playing: bool) {
+        if !wanted || playing {
+            self.0 = None;
+        } else {
+            self.0.get_or_insert_with(Instant::now);
+        }
+    }
+
+    pub fn lasts(&self) -> bool {
+        self.0.is_some_and(|since| since.elapsed() >= CALM)
+    }
+}
 
 #[derive(Default)]
 struct WatchState {
@@ -489,6 +508,8 @@ struct WatchState {
     last_game: Option<(String, Instant)>,
     rules: Arc<Rules>,
     icons: u64,
+    #[cfg(any(test, debug_assertions))]
+    pretend: Option<Option<String>>,
 }
 
 #[derive(Default, PartialEq)]
@@ -554,10 +575,9 @@ impl Watch {
                             playing = None;
                             looked = None;
                         }
-                        if let Ok(mut st) = s.lock() {
-                            st.current = None;
-                            st.sure = false;
-                            st.open = None;
+                        {
+                            let mut st = s.hold();
+                            (st.current, st.sure, st.open) = (None, false, None);
                         }
                         game_pid.store(0, Ordering::Relaxed);
                         std::thread::park();
@@ -567,7 +587,7 @@ impl Watch {
                         }
                         continue;
                     }
-                    let rules = s.lock().map_or_default(|st| st.rules.clone());
+                    let rules = s.hold().rules.clone();
                     let now = Instant::now();
                     #[cfg(windows)]
                     let (hit, first) = {
@@ -624,7 +644,8 @@ impl Watch {
                     game_pid.store(playing.as_ref().map_or(0, |(pid, ..)| *pid), Ordering::Relaxed);
                     #[cfg(unix)]
                     game_pid.store(u32::from(sure), Ordering::Relaxed);
-                    if let Ok(mut st) = s.lock() {
+                    {
+                        let mut st = s.hold();
                         if st.current != game || st.sure != sure || st.open != open || new_icon {
                             ctx.request_repaint();
                         }
@@ -655,20 +676,19 @@ impl Watch {
     }
 
     pub fn set_rules(&self, rules: Rules) {
-        if let Ok(mut st) = self.state.lock()
-            && *st.rules != rules
-        {
+        let mut st = self.state.hold();
+        if *st.rules != rules {
             st.rules = Arc::new(rules);
             self.thread.unpark();
         }
     }
 
     pub fn icon_generation(&self) -> u64 {
-        self.state.lock().map_or(0, |s| s.icons)
+        self.state.hold().icons
     }
 
     pub fn current(&self) -> Option<String> {
-        self.state.lock().ok()?.current.clone()
+        self.state.hold().current.clone()
     }
 
     pub fn clipping(&self) -> String {
@@ -676,22 +696,31 @@ impl Watch {
     }
 
     fn seen_within(&self, within: Duration) -> Option<String> {
-        let st = self.state.lock().ok()?;
+        let st = self.state.hold();
         let lingering = st.last.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g);
         st.open.as_ref().or(st.current.as_ref()).or(lingering).cloned()
     }
 
     pub fn game_now(&self) -> Option<String> {
-        self.state.lock().ok()?.open.clone()
+        #[cfg(any(test, debug_assertions))]
+        if let Some(game) = &self.state.hold().pretend {
+            return game.clone();
+        }
+        self.state.hold().open.clone()
+    }
+
+    #[cfg(any(all(test, windows), debug_assertions))]
+    pub fn pretend(&self, game: Option<&str>) {
+        self.state.hold().pretend = Some(game.map(Into::into));
     }
 
     pub fn game_within(&self, within: Duration) -> Option<String> {
-        let st = self.state.lock().ok()?;
+        let st = self.state.hold();
         st.open.as_ref().or_else(|| st.last_game.as_ref().filter(|(_, at)| at.elapsed() < within).map(|(g, _)| g)).cloned()
     }
 
     pub fn game_last_seen(&self) -> Option<Duration> {
-        let st = self.state.lock().ok()?;
+        let st = self.state.hold();
         if st.open.is_some() {
             return Some(Duration::ZERO);
         }
@@ -699,28 +728,18 @@ impl Watch {
     }
 
     pub fn for_clip(&self) -> String {
-        #[cfg(unix)]
-        let mut rules = Arc::<Rules>::default();
-        if let Ok(st) = self.state.lock() {
-            #[cfg(unix)]
-            {
-                rules = st.rules.clone();
-            }
-            if let Some(g) = st.open.as_ref().or(st.current.as_ref()) {
-                return g.clone();
-            }
-            if let Some((g, at)) = &st.last
-                && at.elapsed() < LINGER
-            {
-                return g.clone();
-            }
+        if let Some(game) = self.seen_within(LINGER) {
+            return game;
         }
         #[cfg(windows)]
         {
             DESKTOP.into()
         }
         #[cfg(unix)]
-        detect(&rules.custom)
+        {
+            let rules = self.state.hold().rules.clone();
+            detect(&rules.custom)
+        }
     }
 }
 

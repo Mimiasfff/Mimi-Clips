@@ -2,6 +2,7 @@ use crate::config::Hotkeys;
 use crate::controller::Action;
 use crate::desktop::wide;
 pub use crate::desktop::{notify, notify as notify_brief};
+use crate::hold::Hold;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
@@ -131,9 +132,7 @@ fn wanted(keys: &Hotkeys) -> Vec<(Action, String)> {
 }
 
 pub fn rebind(keys: Option<&Hotkeys>) {
-    if let Ok(mut w) = WANTED.lock() {
-        *w = keys.map_or_default(wanted);
-    }
+    *WANTED.hold() = keys.map_or_default(wanted);
     unsafe {
         PostThreadMessageW(THREAD.load(Ordering::Acquire), REBIND, 0, 0);
     }
@@ -143,7 +142,7 @@ unsafe fn bind(count: &mut i32) -> (PortalState, Vec<Action>) {
     for id in 0..*count {
         unsafe { UnregisterHotKey(null_mut(), id) };
     }
-    let list = WANTED.lock().map_or_default(|w| w.clone());
+    let list = WANTED.hold().clone();
     let (mut result, mut conflicts, mut actions) = (PortalState::default(), vec![], vec![]);
     for (action, keys) in list {
         let bound = crate::shortcut::windows_key(&keys)
@@ -160,15 +159,16 @@ unsafe fn bind(count: &mut i32) -> (PortalState, Vec<Action>) {
     result.status = if result.ok {
         "Shortcuts work everywhere, also in games".into()
     } else {
-        format!("Already used by another app: {}", conflicts.join(", "))
+        match conflicts.len() {
+            1 => "Another app already uses the one in red. Pick other keys for it.".into(),
+            n => format!("Other apps already use the {n} in red. Pick other keys for them."),
+        }
     };
     (result, actions)
 }
 
 pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &Hotkeys) -> Arc<Mutex<PortalState>> {
-    if let Ok(mut w) = WANTED.lock() {
-        *w = wanted(keys);
-    }
+    *WANTED.hold() = wanted(keys);
     let state = Arc::new(Mutex::new(PortalState::default()));
     let st = state.clone();
     thread::spawn(move || unsafe {
@@ -183,9 +183,7 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &H
             } else {
                 crate::diagnostics::warn("Hotkeys", "A shortcut is used by another app");
             }
-            if let Ok(mut s) = st.lock() {
-                *s = result;
-            }
+            *st.hold() = result;
             ctx.request_repaint();
             actions
         };

@@ -185,7 +185,7 @@ pub fn is_running(pid: u32) -> bool {
     unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
 }
 
-fn program_name(pid: u32) -> Option<PathBuf> {
+fn find_program<T>(mut look: impl FnMut(u32, String) -> Option<T>) -> Option<T> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
         let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -193,13 +193,27 @@ fn program_name(pid: u32) -> Option<PathBuf> {
             return None;
         }
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(all, &mut entry);
-        while more != 0 && entry.th32ProcessID != pid {
+        let (mut more, mut found) = (Process32FirstW(all, &mut entry), None);
+        while more != 0 && found.is_none() {
+            found = look(entry.th32ProcessID, string(&entry.szExeFile));
             more = Process32NextW(all, &mut entry);
         }
         CloseHandle(all);
-        (more != 0).then(|| PathBuf::from(string(&entry.szExeFile)))
+        found
     }
+}
+
+fn program_name(pid: u32) -> Option<PathBuf> {
+    find_program(|id, name| (id == pid).then(|| name.into()))
+}
+
+pub fn programs() -> Vec<String> {
+    let mut all = vec![];
+    find_program::<()>(|_, name| {
+        all.push(name);
+        None
+    });
+    all
 }
 
 pub struct Window {
@@ -286,6 +300,16 @@ fn has_the_screen_to_itself() -> bool {
     unsafe { SHQueryUserNotificationState(&mut state) >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN }
 }
 
+fn place_and_screen(window: HWND) -> Option<(RECT, RECT)> {
+    unsafe {
+        let mut r = RECT::default();
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
+        let known = GetWindowRect(window, &mut r) != 0 && !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
+        known.then_some((r, info.rcMonitor))
+    }
+}
+
 fn fills_screen(window: HWND) -> bool {
     unsafe {
         if window == GetShellWindow() || window == GetDesktopWindow() || IsZoomed(window) != 0 {
@@ -294,14 +318,17 @@ fn fills_screen(window: HWND) -> bool {
         if (GetWindowLongW(window, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION {
             return false;
         }
-        let mut r: RECT = std::mem::zeroed();
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
-        if GetWindowRect(window, &mut r) == 0 || monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
-            return false;
-        }
-        let m = info.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+    let Some((r, m)) = place_and_screen(window) else { return false };
+    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+pub fn one_row_more(window: isize) {
+    let window = window as HWND;
+    let Some((r, m)) = place_and_screen(window) else { return };
+    if (r.left, r.top, r.right, r.bottom) == (m.left, m.top, m.right, m.bottom) {
+        let (wide, high) = (m.right - m.left, m.bottom - m.top + 1);
+        unsafe { SetWindowPos(window, null_mut(), m.left, m.top, wide, high, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
 }
 

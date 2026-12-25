@@ -1,10 +1,39 @@
-use crate::account::{Client, Json, SERVER};
+use crate::account::{Client, Json, home};
+use crate::net::Ask;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 pub const CHANGELOG: &[(&str, &[&str])] = &[
+    (
+        "0.3.0",
+        &[
+            "Clips open faster in the editor, and the pictures on the timeline are there right away instead of after several seconds",
+            "New settings have a small blue light until you've used them. Settings › Updates can switch it off",
+            "Undo brings back clips you just deleted",
+            "Watch clips, posts and screenshots in full screen (F11)",
+            "Speed up the boring parts of a clip to 2× or 4× in the editor",
+            "Quick sort goes through your new clips with one key each: keep, favourite, post or trash",
+            "Highlight reel, montages with a song, and up to four angles of one moment in one video",
+            "Captions from speech, made on your PC and never sent anywhere",
+            "Automatic clips for loud moments, for your own words, and for anything you point out on screen",
+            "Clips you made on this day in earlier years come up again, like a year ago today",
+            "Make old clips smaller in a quiet moment. The originals go to the trash",
+            "55 themes, a theme builder, your own theme files, and themes to share in the Community",
+            "Seasons: MimiClip dresses up through the year if you like, with themes, colours and decorations",
+            "Streamer mode hides names, messages and codes while you stream",
+            "Community: likes, comments, links to watch a clip in the browser, and clips you're in",
+            "Ask a friend for their angle of a moment. Their MimiClip finds it and sends just that part",
+            "Posts go up smaller and wait until your game is over",
+            "Posted clips are removed after 14 days without a view, like or comment. You're told before, and can keep them",
+            "Recovery codes, authenticator apps and Windows Hello protect your account, and you can switch between two accounts",
+            "MimiClip connects by itself now, without curl",
+            "The Feedback button in the sidebar sends your ideas and problems straight to the makers",
+            "Clips stop playing when you go to another page, and a crash can't lose your settings or favourites",
+            "Renaming a clip without changing its name no longer adds a (2)",
+        ],
+    ),
     (
         "0.2.1",
         &[
@@ -229,14 +258,6 @@ fn parse_private(server: &str, v: &Json) -> Option<Release> {
     })
 }
 
-pub fn beta_server() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(at) = std::env::var("MIMICLIP_BETA_SERVER") {
-        return at;
-    }
-    SERVER.into()
-}
-
 pub fn private(server: &str, key: &str) -> Result<Option<Release>, String> {
     let v = Client::new(server).act("/v1/beta", serde_json::json!({ "key": key })).map_err(|t| t.message)?;
     Ok(parse_private(server, &v))
@@ -253,7 +274,7 @@ fn best_of(found: Vec<Result<Vec<Release>, String>>, beta: bool, current: &str) 
 pub fn check(beta: bool, key: &str) -> Result<Option<Release>, String> {
     let mut found = vec![public()];
     if beta && !key.is_empty() {
-        found.push(private(&beta_server(), key).map(|r| r.into_iter().collect()));
+        found.push(private(&home(), key).map(|r| r.into_iter().collect()));
     }
     best_of(found, beta, &current())
 }
@@ -263,26 +284,12 @@ fn public() -> Result<Vec<Release>, String> {
         return Err("Update checks aren't set up yet.".into());
     };
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
-    let out = crate::process::command("curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            "15",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-A",
-            "MimiClip-update-check",
-            &url,
-        ])
-        .output()
-        .map_err(|_| "curl isn't installed".to_string())?;
-    if !out.status.success() {
-        return Err(format!("couldn't reach GitHub ({})", String::from_utf8_lossy(&out.stderr).trim()));
+    let ask = Ask::get(&url, 15).follow(5).header("Accept", "application/vnd.github+json").header("User-Agent", "MimiClip-update-check");
+    match ask.text("GitHub", None)? {
+        (200, list) => parse_releases(&list),
+        (403 | 429, _) => Err("GitHub is getting too many requests from your network. Try again in an hour.".into()),
+        (code, _) => Err(format!("GitHub answered with error {code}. Try again later.")),
     }
-    parse_releases(&String::from_utf8_lossy(&out.stdout))
 }
 
 pub fn is_beta() -> bool {
@@ -296,6 +303,7 @@ pub fn current() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::SERVER;
 
     #[test]
     fn version_order() {

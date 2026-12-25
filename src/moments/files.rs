@@ -126,7 +126,7 @@ pub(super) fn valve_folder(game: Game, chosen: Option<&Path>, steam: &[PathBuf])
 
 pub(super) fn valve_config(game: Game, port: u16, token: &str) -> String {
     let blocks: &[&str] = match game {
-        Game::Cs2 => &["provider", "map", "round", "player_id", "player_state", "player_weapons", "player_match_stats"],
+        Game::Cs2 => &["provider", "map", "map_round_wins", "round", "player_id", "player_state", "player_weapons", "player_match_stats"],
         _ => &["provider", "map", "player", "events"],
     };
     let data: String = blocks.iter().map(|b| format!("  \"{b}\" \"1\"\n")).collect();

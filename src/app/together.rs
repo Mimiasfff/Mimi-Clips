@@ -61,9 +61,12 @@ impl App {
     pub(super) fn groups_came(&mut self, now: &[Group]) {
         let left = |id: &str| now.iter().all(|g| g.id != id);
         let gone: Vec<String> = self.accounts.groups.iter().filter(|g| left(&g.id)).map(|g| g.name.clone()).collect();
-        self.cfg.together.paused.retain(|id| !left(id));
+        if !self.accounts.has_others() {
+            self.cfg.together.paused.retain(|id| !left(id));
+        }
         for name in gone {
-            self.toast(format!("You're not in the group {name} any more"), PINK());
+            let name = if hide::on() { "one of your groups" } else { &format!("the group {name}") };
+            self.toast(format!("You're not in {name} any more"), PINK());
         }
     }
 
@@ -161,33 +164,39 @@ impl App {
             return;
         }
         if let Some(name) = &news.joined {
-            self.toast(format!("{name} joined your Clip Together group"), GREEN());
+            self.say_who(format!("{} joined your Clip Together group", hide::name(name)), GREEN());
         } else if let Some(name) = &news.left {
-            self.toast(format!("{name} left your Clip Together group"), WHITE());
+            self.say_who(format!("{} left your Clip Together group", hide::name(name)), WHITE());
         }
     }
 
-    fn member_name(&self, key: &str) -> Option<&str> {
+    pub(super) fn member_name(&self, key: &str) -> Option<&str> {
         let everyone = self.accounts.groups.iter().flat_map(|g| &g.members);
         everyone.into_iter().find(|m| m.key == key).map(|m| m.name.as_str())
     }
 
+    pub(super) fn here_with_me(&self) -> Vec<String> {
+        let me = self.accounts.me.as_ref().map_or_default(|m| m.key.as_str());
+        let here: std::collections::BTreeSet<&String> = self.together.here.values().flatten().filter(|k| *k != me).collect();
+        here.into_iter().cloned().collect()
+    }
+
     fn clip_with(&mut self, from: &str, secs: Option<u32>) {
         let since = self.together.last_save.map(|t| t.elapsed());
-        let in_game = self.games.playing.load(std::sync::atomic::Ordering::Relaxed) != 0;
         let name = self.member_name(from).unwrap_or("A friend").to_string();
-        if let Some(why) = why_not(&self.cfg.together, from, since, in_game) {
+        let who = hide::name(&name);
+        if let Some(why) = why_not(&self.cfg.together, from, since, self.in_game()) {
             log::info("Together", format!("A friend saved a clip, this PC didn't | {why}"));
             if why == JUST_CLIPPED && self.cfg.together.notify {
                 let ago = since.map_or(0, |s| s.as_secs());
-                self.toast(format!("{name} saved a clip too. You saved yours {ago} s ago, so it isn't saved twice."), WHITE());
+                self.say_who(format!("{who} saved a clip too. You saved yours {ago} s ago, so it isn't saved twice."), WHITE());
             }
             return;
         }
         if !self.rec.is_running() {
             log::info("Together", "A friend saved a clip, this PC didn't | replay buffer off");
             if self.cfg.together.notify && !std::mem::replace(&mut self.together.said_missed, true) {
-                let text = format!("{name} saved a clip, but your replay buffer is off, so you don't have your view of it.");
+                let text = format!("{who} saved a clip, but your replay buffer is off, so you don't have your view of it.");
                 if self.window_focused {
                     self.toast(text, PINK());
                 } else {
@@ -260,8 +269,23 @@ impl App {
             return;
         }
         self.refresh_account(false);
-        settings::card(ui, "Groups", |ui| self.groups_card(ui));
+        settings::card(ui, "Groups", |ui| {
+            if let Some(_open) = self.streamer.uncover(ui, "groups", "Your groups and their codes are") {
+                self.groups_card(ui);
+            }
+        });
         settings::card(ui, "How it works for you", |ui| self.together_options(ui));
+        settings::card(ui, "Ask for their angle", |ui| {
+            let t = &mut self.cfg.together;
+            theme::switch(ui, &mut t.ask, "Let me ask friends for their clip of a moment");
+            hint(
+                ui,
+                "Right-click a clip and pick “Ask for their angle…”. Your friends get a message with a button that sends you theirs. What they send opens in “All angles”, next to yours. It works for every friend, also without Clip Together.",
+            );
+            settings::when(ui, t.ask, |ui| {
+                theme::switch(ui, &mut t.show_who, "Show on my clips who was with me, and when an angle is here");
+            });
+        });
     }
 
     fn together_status(&self) -> (Color32, String) {
@@ -278,13 +302,14 @@ impl App {
             Status::Off => (FAINT(), "All of your groups are switched off.".into()),
             Status::Connecting => (PINK(), "Connecting…".into()),
             Status::Ready => {
-                let me = self.accounts.me.as_ref().map_or_default(|m| m.key.as_str());
-                let here: std::collections::BTreeSet<&str> =
-                    self.together.here.values().flatten().filter(|k| *k != me).filter_map(|k| self.member_name(k)).collect();
+                let mut here: Vec<String> = self.here_with_me().iter().filter_map(|k| self.member_name(k)).map(str::to_string).collect();
+                here.sort_unstable();
                 if here.is_empty() {
                     (BLUE(), "Connected. None of your friends are here right now.".into())
+                } else if hide::on() {
+                    (GREEN(), format!("Connected. {} here with you.", community::some(here.len(), "friend is", "friends are")))
                 } else {
-                    (GREEN(), format!("Connected. Here with you: {}", here.into_iter().collect::<Vec<_>>().join(", ")))
+                    (GREEN(), format!("Connected. Here with you: {}", here.join(", ")))
                 }
             }
             Status::Refused(401) => (RED(), "You're signed out. Sign in again.".into()),
@@ -431,7 +456,7 @@ impl App {
         theme::switch(ui, &mut t.receive, "Save a clip when a friend does");
         settings::when(ui, t.receive, |ui| {
             theme::switch(ui, &mut t.only_in_game, "Only while I'm in a game");
-            egui::Grid::new("together").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "together", |ui| {
                 ui.label("Clip length");
                 let label = |l: ClipLength| match l {
                     ClipLength::Theirs => "Same as theirs, up to my replay length",

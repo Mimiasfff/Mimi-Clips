@@ -1,0 +1,56 @@
+/**
+ * @name High Contrast
+ * @author MimiClip
+ * @description Thick lines and strong colours that are easy to tell apart
+ * @version 1.0
+ */
+
+:root {
+  --background: #000000;
+  --panel: #000000;
+  --field: #000000;
+  --selected: #1a2a66;
+  --line: #ffffff;
+  --hover: #1a2a66;
+  --pressed: #33479c;
+  --text: #ffffff;
+  --text-bright: #ffffff;
+  --text-dim: #e6e6e6;
+  --text-faint: #c8c8c8;
+  --accent: #ffe500;
+  --accent-2: #00e5ff;
+  --red: #ff8a80;
+  --green: #69ff8f;
+  --music: #ffb3ff;
+  --roundness: 0.5;
+  --ribbon: #ffe500;
+  --decorations: none;
+  --ears: off;
+}
+
+.card, .clip, .dialog, .header, .menu, input {
+  border: 2px solid #ffffff;
+}
+
+.clip:hover, input:focus {
+  border-color: #ffe500;
+}
+
+button {
+  border: 2px solid #ffffff;
+}
+
+button.main {
+  background: #ffe500;
+  color: #000000;
+  border: 2px solid #ffe500;
+}
+
+.nav.selected, .tab.selected {
+  background: #ffe500;
+  color: #000000;
+}
+
+::selection {
+  background: #33479c;
+}

@@ -20,6 +20,12 @@ struct Active {
     job: export::Job,
 }
 
+impl BatchState {
+    pub fn is_busy(&self) -> bool {
+        self.active.is_some() || !self.queue.is_empty()
+    }
+}
+
 fn sized(preset: usize, custom_mb: f64) -> Preset {
     crate::editor::presets(custom_mb).get(preset).map_or(Preset::High, |p| p.1)
 }
@@ -41,7 +47,7 @@ impl App {
     }
 
     fn start_batch(&mut self, paths: Vec<PathBuf>) {
-        if self.batch.active.is_none() && self.batch.queue.is_empty() {
+        if !self.batch.is_busy() {
             self.batch = BatchState::default();
         }
         self.batch.settings = self.cfg.batch.clone();
@@ -52,7 +58,7 @@ impl App {
     }
 
     pub(super) fn poll_batch(&mut self) {
-        let done = self.batch.active.as_ref().and_then(|a| a.job.status.lock().ok()?.done.clone());
+        let done = self.batch.active.as_ref().and_then(|a| a.job.done());
         if let (Some(result), true) = (done, self.batch.active.is_some()) {
             let title = self.batch.active.take().map_or_default(|a| a.title);
             match result {
@@ -130,7 +136,7 @@ impl App {
 
     pub(super) fn batch_progress(&mut self, ui: &mut egui::Ui) {
         let Some(a) = &self.batch.active else { return };
-        let p = a.job.status.lock().map_or(0.0, |s| s.progress);
+        let p = a.job.progress();
         let at = self.batch.total - self.batch.queue.len();
         let mut stop = false;
         ui.horizontal(|ui| {
@@ -173,7 +179,7 @@ impl App {
             settings::hint(ui, "They're made one after another and saved in Exports. The originals aren't changed.");
             ui.add_space(8.0);
             theme::button_row(ui, |ui| {
-                go = theme::primary_button(ui, "Export", BLUE(), n > 0).clicked();
+                go = theme::primary_button(ui, "Export", PINK(), n > 0).clicked();
                 if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     keep = false;
                 }

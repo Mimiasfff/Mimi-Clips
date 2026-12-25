@@ -1,3 +1,5 @@
+use crate::hold::Hold;
+use crate::net::{Answer, Ask, STOPPED};
 use crate::updates::{Asset, Release};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -8,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SUMS: &str = "SHA256SUMS.txt";
+const FROM: &str = "the download server";
+const LONGEST: u64 = 6 * 60 * 60;
+const LARGEST: u64 = 2 << 30;
 
 #[cfg_attr(windows, allow(dead_code))]
 pub fn linux_asset(version: &str) -> String {
@@ -169,11 +174,11 @@ impl Job {
         let (s, c, v) = (stage.clone(), cancel.clone(), version.clone());
         std::thread::spawn(move || {
             let set = |st: Stage| {
-                *s.lock().unwrap() = st;
+                *s.hold() = st;
                 ctx.request_repaint();
             };
             let work = crate::config::cache_dir().join("updates");
-            let plan = beta_key.map_or(Ok(plan), |key| fresh_plan(&crate::updates::beta_server(), &key, &v));
+            let plan = beta_key.map_or(Ok(plan), |key| fresh_plan(&crate::account::home(), &key, &v));
             let result = plan.and_then(|p| run(&p, &v, &work, &set, &c));
             set(match result {
                 Ok(f) => Stage::Ready(f),
@@ -184,7 +189,7 @@ impl Job {
         Job { stage, cancel, version }
     }
     pub fn stage(&self) -> Stage {
-        self.stage.lock().unwrap().clone()
+        self.stage.hold().clone()
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -216,26 +221,16 @@ fn run(plan: &Plan, version: &str, work: &Path, set: Set, cancel: &AtomicBool) -
             Ok(Finish::Portable { package, dir: dir.clone() })
         }
         Plan::Linux { binary, tag, cargo, exe } => {
-            let mut prebuilt_problem = None;
-            if let Some((archive, sums)) = binary {
-                match prebuilt(archive, sums, version, work, set, cancel) {
-                    Ok(bin) => {
-                        set(Stage::Installing);
-                        let done = install_binary(&bin, exe);
-                        let _ = std::fs::remove_dir_all(work);
-                        return done.map(|()| Finish::Restart(exe.clone()));
-                    }
-                    Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
-                    Err(e) => prebuilt_problem = Some(e),
-                }
-            }
-            let Some(cargo) = cargo else {
-                return Err(prebuilt_problem.unwrap_or_else(|| "Rust isn't installed to build this release.".into()));
+            let ready = binary.as_ref().map(|(archive, sums)| prebuilt(archive, sums, version, work, set, cancel));
+            let bin = match (ready, cargo) {
+                (Some(Ok(bin)), _) => bin,
+                (Some(Err(e)), _) if cancel.load(Ordering::Relaxed) => return Err(e),
+                (Some(Err(e)), None) => return Err(e),
+                (None, None) => return Err("Rust isn't installed to build this release.".into()),
+                (Some(Err(p)), Some(cargo)) => build_from_source(tag, version, cargo, work, set, cancel)
+                    .map_err(|e| format!("{p}\nBuilding it from source didn't work either: {e}"))?,
+                (None, Some(cargo)) => build_from_source(tag, version, cargo, work, set, cancel)?,
             };
-            let bin = build_from_source(tag, version, cargo, work, set, cancel).map_err(|e| match &prebuilt_problem {
-                Some(p) => format!("{p}\nBuilding it from source didn't work either: {e}"),
-                None => e,
-            })?;
             set(Stage::Installing);
             let done = install_binary(&bin, exe);
             let _ = std::fs::remove_dir_all(work);
@@ -364,64 +359,37 @@ fn wait(child: &mut Child, cancel: &AtomicBool, tick: impl Fn()) -> Result<bool,
     }
 }
 
-fn curl(url: &str) -> std::process::Command {
-    let testing = cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:");
-    let proto = if testing { "=http" } else { "=https" };
-    let mut c = crate::process::command("curl");
-    c.args([
-        "-q",
-        "-fsSL",
-        "--proto",
-        proto,
-        "--proto-redir",
-        proto,
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "20",
-        "-A",
-        "MimiClip-updater",
-        url,
-    ]);
-    c
+fn ask(url: &str, secs: u64) -> Ask {
+    Ask::get(url, secs).follow(10).header("User-Agent", "MimiClip-updater")
+}
+
+fn keep_trying(mut once: impl FnMut() -> Answer) -> Result<String, String> {
+    let mut wait = 1;
+    loop {
+        let (why, again) = match once() {
+            Ok((200, text)) => return Ok(text),
+            Ok((code, _)) => (format!("The server answered with error {code}"), matches!(code, 408 | 429 | 500..)),
+            Err(why) => (why.clone(), why != STOPPED),
+        };
+        if !again || wait > 2 {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_secs(wait));
+        wait *= 2;
+    }
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
-    let out = curl(url).args(["--max-time", "30"]).stdin(Stdio::null()).output().map_err(|_| "curl isn't installed".to_string())?;
-    if !out.status.success() {
-        return Err(format!("Couldn't get the checksums ({})", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    keep_trying(|| ask(url, 30).text(FROM, None)).map_err(|e| format!("The checksums couldn't be loaded. {e}."))
 }
 
 fn download(url: &str, to: &Path, total: u64, set: Set, cancel: &AtomicBool) -> Result<(), String> {
     let part = to.with_extension("part");
-    let _ = std::fs::remove_file(&part);
     set(Stage::Downloading { done: 0, total });
-    let mut child = curl(url)
-        .arg("-o")
-        .arg(&part)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "curl isn't installed".to_string())?;
-    let ok = wait(&mut child, cancel, || {
-        let done = std::fs::metadata(&part).map_or(0, |m| m.len());
-        set(Stage::Downloading { done, total });
-    })
-    .inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })?;
-    if !ok {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
-        }
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("The download failed ({})", err.trim()));
-    }
-    std::fs::rename(&part, to).map_err(|e| e.to_string())
+    let got = keep_trying(|| ask(url, LONGEST).save(FROM, &part, LARGEST, Some(cancel), |done| set(Stage::Downloading { done, total })));
+    got.map_err(|e| format!("The download didn't work. {e}."))
+        .and_then(|_| std::fs::rename(&part, to).map_err(|e| e.to_string()))
+        .inspect_err(|_| _ = std::fs::remove_file(&part))
 }
 
 pub fn checksum_for(list: &str, name: &str) -> Option<String> {
@@ -704,7 +672,7 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let exe = app.join("MimiClip.exe");
         let seen = Mutex::new(vec![]);
-        let set = |s: Stage| seen.lock().unwrap().push(s);
+        let set = |s: Stage| seen.hold().push(s);
         let go = |plan: &Plan, name: &str| run(plan, &rel.version, &dir.join(name), &set, &AtomicBool::new(false));
         let Finish::Setup { package, .. } = go(&windows_plan(&rel, &exe, Some(&app), true), "one").unwrap() else {
             panic!("the installer")
@@ -712,7 +680,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&package).unwrap(), "the installer");
         let Finish::Portable { package, .. } = go(&windows_plan(&rel, &exe, None, true), "two").unwrap() else { panic!("the ZIP") };
         assert_eq!(std::fs::read_to_string(&package).unwrap(), "the zip");
-        assert!(seen.lock().unwrap().contains(&Stage::Verifying));
+        assert!(seen.hold().contains(&Stage::Verifying));
 
         assert!(!matches!(fresh_plan(&server, key, "9.9.9-beta.1").unwrap(), Plan::Manual(_)));
         assert_eq!(fresh_plan(&server, key, "9.9.9-beta.0").unwrap_err(), "That beta isn't up any more. Check for updates again.");
@@ -727,6 +695,20 @@ mod tests {
         let Plan::Manual(why) = fresh_plan(&server, key, &rel.version).unwrap() else { panic!("a key runs out") };
         assert_eq!(why, "This key was already used for all of its downloads of this version. Ask for a new one.");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "asks GitHub for the newest release, with MIMICLIP_PRETEND_VERSION=0.0.1"]
+    fn the_release_that_people_get_can_be_downloaded() {
+        let rel = crate::updates::check(false, "").unwrap().unwrap();
+        let zip = rel.asset(&windows_portable_asset(&rel.version)).unwrap();
+        let sums = fetch_text(&rel.asset(SUMS).unwrap().url).unwrap();
+        assert!(checksum_for(&sums, &zip.name).is_some(), "{sums}");
+        let (to, cancel) = (std::env::temp_dir().join(format!("mimiclip-part-{}.zip", std::process::id())), AtomicBool::new(false));
+        let set = |s: Stage| cancel.store(matches!(s, Stage::Downloading { done, .. } if done > 1 << 20), Ordering::Relaxed);
+        assert!(download(&zip.url, &to, zip.size, &set, &cancel).unwrap_err().contains(STOPPED));
+        assert!(!to.exists() && !to.with_extension("part").exists());
+        assert!(fetch_text(&format!("{}x", rel.asset(SUMS).unwrap().url)).unwrap_err().contains("404"));
     }
 
     #[test]
@@ -857,7 +839,7 @@ mod tests {
         let last = Mutex::new(String::new());
         let set = |s: Stage| {
             let t = format!("{s:?}");
-            let mut l = last.lock().unwrap();
+            let mut l = last.hold();
             if t.split(' ').next() != l.split(' ').next() {
                 if !l.is_empty() {
                     println!("  … last: {l}");

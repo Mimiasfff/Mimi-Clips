@@ -1,4 +1,5 @@
 use super::*;
+use crate::captions::Line;
 use crate::config::EditorDefaults;
 use crate::effects::{Area, Effects, Hide, HideStyle, MAX_ZOOM, MIN_AREA, MIN_LENGTH, Zoom};
 
@@ -8,6 +9,7 @@ const LANE: f32 = 13.0;
 pub(super) enum Pick {
     Zoom(usize),
     Hide(usize),
+    Caption(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -38,11 +40,28 @@ impl FxState {
     }
 }
 
-fn area_rect(area: Area, within: Rect) -> Rect {
+pub fn area_rect(area: Area, within: Rect) -> Rect {
     Rect::from_min_size(
         within.min + Vec2::new(area.x * within.width(), area.y * within.height()),
         Vec2::new(area.w * within.width(), area.h * within.height()),
     )
+}
+
+pub fn paint_frame(p: &egui::Painter, rect: Rect, whole: Rect, shades: bool, color: Color32) {
+    if shades {
+        for mask in [
+            Rect::from_min_max(whole.min, Pos2::new(whole.right(), rect.top())),
+            Rect::from_min_max(Pos2::new(whole.left(), rect.bottom()), whole.max),
+            Rect::from_min_max(Pos2::new(whole.left(), rect.top()), rect.left_bottom()),
+            Rect::from_min_max(rect.right_top(), Pos2::new(whole.right(), rect.bottom())),
+        ] {
+            p.rect_filled(mask, 0.0, Color32::from_black_alpha(120));
+        }
+    }
+    theme::stroke_rect(p, rect, 0, Stroke::new(2.0, color));
+    let handle = resize_handle(rect).center();
+    p.circle_filled(handle, 6.0, theme::on_dark());
+    p.circle_stroke(handle, 6.0, Stroke::new(1.5, color));
 }
 
 fn seconds(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::Response {
@@ -62,11 +81,12 @@ impl Editor {
         self.fx_state.pick.filter(|p| match p {
             Pick::Zoom(i) => *i < self.fx().zooms.len(),
             Pick::Hide(i) => *i < self.fx().hides.len(),
+            Pick::Caption(i) => *i < self.lines().len(),
         })
     }
 
     fn editing_fx(&self) -> Option<Pick> {
-        self.valid_pick().filter(|_| !self.is_playing())
+        self.valid_pick().filter(|p| !self.is_playing() && !matches!(p, Pick::Caption(_)))
     }
 
     pub(super) fn view(&self) -> Area {
@@ -85,6 +105,7 @@ impl Editor {
         match pick {
             Pick::Zoom(i) => self.fx().zooms.get(i).map(|z| area_rect(z.window(z.amount), frame)),
             Pick::Hide(i) => self.fx().hides.get(i).map(|h| area_rect(h.area, video)),
+            Pick::Caption(_) => None,
         }
     }
 
@@ -127,31 +148,15 @@ impl Editor {
                     FrameDrag::Resize => Area { w: (a.w + d.x).clamp(MIN_AREA, 1.0 - a.x), h: (a.h + d.y).clamp(MIN_AREA, 1.0 - a.y), ..a },
                 };
             }
+            Pick::Caption(_) => {}
         }
     }
 
     pub(super) fn paint_fx_handles(&self, ui: &egui::Ui, video: Rect, frame: Rect) {
         let Some(pick) = self.editing_fx() else { return };
         let Some(rect) = self.picked_rect(pick, video, frame) else { return };
-        let p = ui.painter();
-        let color = if matches!(pick, Pick::Zoom(_)) {
-            let shade = Color32::from_black_alpha(120);
-            for mask in [
-                Rect::from_min_max(frame.min, Pos2::new(frame.right(), rect.top())),
-                Rect::from_min_max(Pos2::new(frame.left(), rect.bottom()), frame.max),
-                Rect::from_min_max(Pos2::new(frame.left(), rect.top()), rect.left_bottom()),
-                Rect::from_min_max(rect.right_top(), Pos2::new(frame.right(), rect.bottom())),
-            ] {
-                p.rect_filled(mask, 0.0, shade);
-            }
-            BLUE()
-        } else {
-            PINK()
-        };
-        theme::stroke_rect(p, rect, 0, Stroke::new(2.0, color));
-        let handle = resize_handle(rect).center();
-        p.circle_filled(handle, 6.0, WHITE());
-        p.circle_stroke(handle, 6.0, Stroke::new(1.5, color));
+        let zooms = matches!(pick, Pick::Zoom(_));
+        paint_frame(ui.painter(), rect, frame, zooms, if zooms { BLUE() } else { PINK() });
     }
 
     pub(super) fn fx_cursor(&self, at: Pos2, video: Rect, frame: Rect) -> Option<egui::CursorIcon> {
@@ -176,6 +181,7 @@ impl Editor {
             Pick::Zoom(i) => (self.fx().zooms[i].start, self.fx().zooms[i].end),
             Pick::Hide(i) if self.fx().hides[i].whole => (0.0, self.dur()),
             Pick::Hide(i) => (self.fx().hides[i].start, self.fx().hides[i].end),
+            Pick::Caption(i) => (self.lines()[i].start, self.lines()[i].end),
         }
     }
 
@@ -189,6 +195,11 @@ impl Editor {
                 let h = &mut self.fx_mut().hides[i];
                 (h.start, h.end, h.whole) = (start, end, false);
             }
+            Pick::Caption(i) => {
+                if let Some(l) = self.line_mut(i) {
+                    (l.start, l.end) = (start, end);
+                }
+            }
         }
     }
 
@@ -196,7 +207,8 @@ impl Editor {
         let mut lanes: Vec<Vec<Pick>> = Vec::new();
         let zooms = (0..self.fx().zooms.len()).map(Pick::Zoom);
         let hides = (0..self.fx().hides.len()).map(Pick::Hide);
-        for pick in zooms.chain(hides) {
+        let captions = (0..self.lines().len()).map(Pick::Caption);
+        for pick in zooms.chain(hides).chain(captions) {
             let (a, b) = self.span(pick);
             let free = lanes.iter_mut().find(|lane| {
                 lane.iter().all(|other| {
@@ -235,17 +247,23 @@ impl Editor {
                 let (a, b) = self.span(*pick);
                 let bar = Rect::from_x_y_ranges(x_of(a)..=x_of(b).max(x_of(a) + 6.0), y..=y + LANE);
                 let on = self.valid_pick() == Some(*pick);
-                let color = if matches!(pick, Pick::Zoom(_)) { BLUE() } else { PINK() };
-                p.rect_filled(bar, CornerRadius::same(4), color.gamma_multiply(if on { 0.9 } else { 0.45 }));
+                let color = match pick {
+                    Pick::Zoom(_) => BLUE(),
+                    Pick::Hide(_) => PINK(),
+                    Pick::Caption(i) => theme::track_color(Line::track(self.lines()[*i].friend)),
+                };
+                p.rect_filled(bar, theme::corner(4), color.gamma_multiply(if on { 0.9 } else { 0.45 }));
                 if on {
                     theme::stroke_rect(&p, bar, 4, Stroke::new(1.5, WHITE()));
                 }
                 let label = match pick {
                     Pick::Zoom(i) => format!("Zoom {:.1}×", self.fx().zooms[*i].amount),
                     Pick::Hide(i) => self.fx().hides[*i].style.label().to_string(),
+                    Pick::Caption(i) => self.lines()[*i].text.clone(),
                 };
-                if bar.width() > 60.0 {
-                    p.text(bar.left_center() + Vec2::new(7.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(9.5), BG0());
+                if bar.width() > if matches!(pick, Pick::Caption(_)) { 24.0 } else { 60.0 } {
+                    let inside = p.with_clip_rect(bar.shrink2(Vec2::new(4.0, 0.0)));
+                    inside.text(bar.left_center() + Vec2::new(7.0, 0.0), egui::Align2::LEFT_CENTER, label, font_semi(9.5), BG0());
                 }
                 if let Some(at) = pointer.filter(|at| bar.expand2(Vec2::new(4.0, 1.0)).contains(*at)) {
                     under = Some(if at.x - bar.left() < 6.0 {
@@ -311,7 +329,7 @@ impl Editor {
     }
 
     pub(super) fn zoom_panel(&mut self, ui: &mut egui::Ui, defaults: &EditorDefaults) {
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let about = self.fx().zooms.is_empty().then_some("Zoom in on a kill or part of the screen.");
             let add = fx_head(ui, "Zoom", about, "Zoom in here").on_hover_text("Adds a zoom at the playhead");
@@ -339,7 +357,7 @@ impl Editor {
         });
     }
 
-    fn pick_fx(&mut self, pick: Pick, was_on: bool) {
+    pub(super) fn pick_fx(&mut self, pick: Pick, was_on: bool) {
         self.player = None;
         self.select_picture(None);
         self.fx_state.pick = (!was_on).then_some(pick);
@@ -396,7 +414,7 @@ impl Editor {
     }
 
     pub(super) fn hide_panel(&mut self, ui: &mut egui::Ui, defaults: &EditorDefaults) {
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let about = self.fx().hides.is_empty().then_some("Hide names, chat or anything private.");
             let add = fx_head(ui, "Blur", about, "Blur an area");
@@ -436,7 +454,7 @@ impl Editor {
             if h.style == HideStyle::Solid {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Colour").font(font(12.0)).color(DIM()));
-                    ui.color_edit_button_srgb(&mut h.color);
+                    theme::colour_button_rgb(ui, &mut h.color, "Colour of the box");
                 });
             } else {
                 ui.horizontal(|ui| {
@@ -462,12 +480,11 @@ impl Editor {
     }
 
     pub(super) fn redraw_hidden(&mut self, ctx: &egui::Context) {
-        if self.is_playing() || self.fx_state.drawn == self.fx().hides {
-            return;
-        }
-        match self.fx_state.raw.take() {
-            Some(raw) => self.set_frame(ctx, raw, true),
-            None => self.shown_t = -1.0,
+        if self.fx_state.drawn != self.fx().hides
+            && let Some(shown) = self.shown
+            && let Some(raw) = self.fx_state.raw.take()
+        {
+            self.set_frame(ctx, raw, shown, true);
         }
     }
 }
@@ -493,18 +510,8 @@ enum Row {
 
 fn fx_row(ui: &mut egui::Ui, title: &str, on: bool, color: Color32) -> Row {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
-    let fill = if on {
-        BG3()
-    } else if resp.hovered() {
-        BG2()
-    } else {
-        BG1()
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(R_MD), fill);
-    if on {
-        theme::stroke_rect(ui.painter(), rect, R_MD, Stroke::new(1.0, color.gamma_multiply(0.7)));
-    }
-    ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 9.0), Vec2::new(4.0, 16.0)), CornerRadius::same(2), color);
+    theme::pick_row(ui, rect, on, resp.hovered(), color.gamma_multiply(0.7));
+    ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 9.0), Vec2::new(4.0, 16.0)), theme::corner(2), color);
     ui.painter().text(rect.left_center() + Vec2::new(20.0, 0.0), egui::Align2::LEFT_CENTER, title, font_semi(12.5), TEXT());
     let button = Rect::from_center_size(rect.right_center() - Vec2::new(42.0, 0.0), Vec2::new(72.0, 24.0));
     let remove = ui.put(button, |ui: &mut egui::Ui| theme::mini_button(ui, "Remove")).clicked();
@@ -518,7 +525,7 @@ fn fx_row(ui: &mut egui::Ui, title: &str, on: bool, color: Color32) -> Row {
     }
 }
 
-fn span_controls(ui: &mut egui::Ui, start: &mut f64, end: &mut f64, at: f64, dur: f64) {
+pub(super) fn span_controls(ui: &mut egui::Ui, start: &mut f64, end: &mut f64, at: f64, dur: f64) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("From").font(font(12.0)).color(DIM()));
         let latest = (*end - MIN_LENGTH).max(0.0);

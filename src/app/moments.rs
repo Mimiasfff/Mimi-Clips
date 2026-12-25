@@ -7,21 +7,40 @@ use std::sync::mpsc::Sender;
 
 const STILL_THERE: Duration = Duration::from_secs(75);
 const LAUNCH_OPTION: &str = "-gamestateintegration";
+#[cfg(windows)]
+const ABOUT: &str = "MimiClip can save a clip by itself when something happens in your game, like an ace or a goal, when someone shouts, or when something you've shown it is on screen. It only uses what games officially share with apps on this computer and the recording it makes anyway, and never touches the game while it runs. All of it stays on this computer, unless you turn on “Show me clips from my matches”.";
+#[cfg(unix)]
+const ABOUT: &str = "MimiClip can save a clip by itself when something happens in your game, like an ace or a goal, or when someone shouts. It only uses what these games officially share with apps on this computer, and never touches the game while it runs. What it hears stays on this computer, unless you turn on “Show me clips from my matches”.";
+#[cfg(windows)]
+const OTHER_GAMES: &str = "Games with a card of their own have an official way to share this. For any other game, show MimiClip what to look out for under “Things on screen”.";
+#[cfg(unix)]
+const OTHER_GAMES: &str = "Only games with an official way to share this have a card here.";
 const RIOT: &str = "MimiClip isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Rank {
+    Loud,
+    #[cfg(windows)]
+    Sign(usize),
+    Game(Game, usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Waiting {
     first: Instant,
     last: Instant,
-    rank: (Game, usize),
-    title: &'static str,
+    rank: Rank,
+    title: String,
 }
 
 impl Waiting {
     fn join(old: Option<Waiting>, new: Waiting) -> Waiting {
         let Some(old) = old else { return new };
-        let top = if old.rank.0 == new.rank.0 && old.rank.1 > new.rank.1 { old } else { new };
-        Waiting { first: old.first.min(new.first), last: old.last.max(new.last), ..top }
+        let stays = match (old.rank, new.rank) {
+            (Rank::Game(a, was), Rank::Game(b, is)) => a == b && was > is,
+            (was, is) => was > is,
+        };
+        Waiting { first: old.first.min(new.first), last: old.last.max(new.last), ..if stays { old } else { new } }
     }
 
     fn length(&self, now: Instant, before: u32) -> u32 {
@@ -53,6 +72,23 @@ pub(super) struct MomentState {
     port: Option<u16>,
 }
 
+impl MomentState {
+    pub(super) fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    pub(super) fn wait_for(&mut self, at: Instant, rank: Rank, title: &str) {
+        self.waiting = Some(Waiting::join(self.waiting.take(), Waiting { first: at, last: at, rank, title: title.into() }));
+    }
+}
+
+#[cfg(all(test, windows))]
+impl MomentState {
+    pub(super) fn waits_for(&self) -> Option<&str> {
+        self.waiting.as_ref().map(|w| &w.title[..])
+    }
+}
+
 fn keep<K: PartialEq, R>(now: &mut Reader<K, R>, want: Option<K>, start: impl FnOnce(&K) -> std::io::Result<R>) {
     if now.as_ref().map(|(k, _)| k) == want.as_ref() {
         return;
@@ -65,14 +101,15 @@ fn keep<K: PartialEq, R>(now: &mut Reader<K, R>, want: Option<K>, start: impl Fn
 }
 
 fn same_setup(a: &MomentSettings, b: &MomentSettings) -> bool {
-    (a.enabled, a.port, &a.token) == (b.enabled, b.port, &b.token)
+    (a.port, &a.token) == (b.port, &b.token)
         && Game::ALL.iter().all(|g| (g.rules(a).on, &g.rules(a).folder) == (g.rules(b).on, &g.rules(b).folder))
 }
 
 impl App {
     fn connect_games(&mut self) {
+        let enabled = self.listens_to_games();
         let s = &mut self.cfg.moments;
-        if s.enabled && s.token.is_empty() {
+        if enabled && s.token.is_empty() {
             match crate::phone::token() {
                 Ok(t) => {
                     s.token = t;
@@ -82,8 +119,9 @@ impl App {
             }
         }
         let s = &self.cfg.moments;
-        if !self.moments.asked.as_ref().is_some_and(|a| same_setup(a, s)) {
-            let needed = s.enabled || self.moments.asked.is_some() || !s.files.is_empty() || !s.edited.is_empty();
+        if !self.moments.asked.as_ref().is_some_and(|a| a.enabled == enabled && same_setup(a, s)) {
+            let needed = enabled || self.moments.asked.is_some() || !s.files.is_empty() || !s.edited.is_empty();
+            let s = MomentSettings { enabled, ..s.clone() };
             self.moments.asked = Some(s.clone());
             if needed {
                 let ctx = self.ctx.clone();
@@ -106,7 +144,7 @@ impl App {
                     });
                     (ask, told)
                 });
-                let _ = tx.send(s.clone());
+                let _ = tx.send(s);
             }
         }
         let done = self.moments.files.as_ref().and_then(|(_, rx)| rx.try_iter().last());
@@ -134,11 +172,12 @@ impl App {
     pub(super) fn poll_moments(&mut self, ctx: &egui::Context) {
         self.connect_games();
         let quiet = self.moments.valve.is_none() && self.moments.rocket.is_none() && self.moments.league.is_none();
-        if !self.cfg.moments.enabled && quiet {
+        let listens = self.listens_to_games();
+        if !listens && quiet {
             return;
         }
-        let (s, live) = (&self.cfg.moments, self.rec.is_running());
-        let on = |g: Game| g.watched(s);
+        let (s, live) = (&self.cfg.moments, self.rec.is_running() || self.finds_matches());
+        let on = |g: Game| listens && Game::ALL.contains(&g) && g.rules(s).on;
         let tx = self.moments.news.get_or_insert_with(channel).0.clone();
         let tell = || {
             let (tx, ctx) = (tx.clone(), ctx.clone());
@@ -150,7 +189,7 @@ impl App {
         };
         let valve = (on(Game::Cs2) || on(Game::Dota2)).then(|| (s.port, s.token.clone(), s.warmup));
         let rocket = self.moments.rocket_port.filter(|_| live && on(Game::RocketLeague)).map(|p| (p, s.rocket_league.name.clone()));
-        let league = (live && on(Game::League)).then_some(());
+        let league = (live && s.enabled && on(Game::League)).then_some(());
         keep(&mut self.moments.valve, valve, |(port, token, warmup)| Listener::start(*port, token.clone(), *warmup, tell()));
         keep(&mut self.moments.rocket, rocket, |(port, name)| Rocket::start(*port, name.clone(), tell()));
         keep(&mut self.moments.league, league, |_| League::start(tell()));
@@ -164,6 +203,7 @@ impl App {
     fn moment(&mut self, n: News) {
         self.moments.heard.retain(|(g, _)| *g != n.game);
         self.moments.heard.push((n.game, n.at));
+        self.hear_match(&n);
         let rules = n.game.rules(&self.cfg.moments);
         if !self.cfg.moments.enabled || !rules.on || !self.rec.is_running() {
             return;
@@ -172,13 +212,12 @@ impl App {
         log::info("Moments", if act == Act::Clip { "A moment to clip" } else { "A moment to mark" });
         self.add_mark(n.at);
         if act == Act::Clip {
-            let new = Waiting { first: n.at, last: n.at, rank: (n.game, rank), title: kind.title };
-            self.moments.waiting = Some(Waiting::join(self.moments.waiting, new));
+            self.moments.wait_for(n.at, Rank::Game(n.game, rank), kind.title);
         }
     }
 
     fn save_moment(&mut self, ctx: &egui::Context) {
-        let Some(w) = self.moments.waiting else { return };
+        let Some(w) = &self.moments.waiting else { return };
         let (s, now, whole) = (&self.cfg.moments, Instant::now(), self.replay_secs());
         let saved = s.skip_saved && self.together.last_save.is_some_and(|t| t > w.last);
         if !s.enabled || !self.rec.is_running() || saved {
@@ -190,9 +229,9 @@ impl App {
             ctx.request_repaint_after(left.max(Duration::from_millis(200)));
             return;
         }
-        let (secs, together) = (w.length(now, s.before), s.together);
+        let (secs, title, together) = (w.length(now, s.before), w.title.clone(), s.together);
         self.moments.waiting = None;
-        if let Some(len) = self.queue_save(Some(secs), Cause::Moment(w.title))
+        if let Some(len) = self.queue_save(Some(secs), Cause::Moment(title))
             && together
         {
             self.tell_friends(len);
@@ -202,28 +241,36 @@ impl App {
     pub(super) fn page_moments(&mut self, ui: &mut egui::Ui) {
         card(ui, "", |ui| {
             theme::switch(ui, &mut self.cfg.moments.enabled, "Turn on automatic clips");
-            hint(
-                ui,
-                "MimiClip can save a clip by itself when something happens in your game, like an ace or a goal. It only listens to what these games officially share with apps on this computer. It never touches the game while it runs, and listening sends nothing over the internet.",
-            );
+            fresh::spots(ui, if self.cfg.moments.enabled { &[] } else { &["Loud moments", "Things on screen"] }, |ui| {
+                hint(ui, ABOUT);
+            });
             if self.cfg.moments.enabled && !self.rec.is_running() {
                 ui.label(RichText::new("The replay buffer is off, so nothing can be saved. Start it in the sidebar.").color(PINK()));
             }
+            if !self.cfg.moments.enabled && self.finds_matches() {
+                hint(ui, "The games below are only used to know which matches you were in, for “Show me clips from my matches”.");
+            }
         });
-        if !self.cfg.moments.enabled {
+        if !self.listens_to_games() {
             return;
         }
-        for game in Game::ALL {
-            card(ui, game.name(), |ui| self.game_card(ui, *game));
+        if self.cfg.moments.enabled {
+            self.loud_card(ui);
+            #[cfg(windows)]
+            self.signs_card(ui);
         }
-        card(ui, "How these clips are saved", |ui| self.moment_options(ui));
-        hint(
-            ui,
-            "Only games with an official way to share this are here. VALORANT doesn't have one, and reading it another way could get you banned.",
-        );
+        for game in Game::ALL {
+            if self.cfg.moments.enabled || *game != Game::League {
+                card(ui, game.name(), |ui| self.game_card(ui, *game));
+            }
+        }
+        if self.cfg.moments.enabled {
+            card(ui, "How these clips are saved", |ui| self.moment_options(ui));
+        }
+        hint(ui, OTHER_GAMES);
     }
 
-    fn game_status(&self, game: Game) -> (Color32, String) {
+    pub(super) fn game_status(&self, game: Game) -> (Color32, String) {
         let recent = self.moments.heard.iter().any(|(g, at)| *g == game && at.elapsed() < STILL_THERE);
         let (failed, why) = match game {
             Game::Cs2 | Game::Dota2 => (
@@ -242,7 +289,7 @@ impl App {
             Some(Placed::Ready) if game == Game::League => (BLUE(), "Ready. It connects when a match starts.".into()),
             Some(Placed::Ready) => (BLUE(), format!("Set up. If {} is open, restart it once.", game.name())),
             Some(Placed::NotFound) => (PINK(), format!("{} wasn't found. Choose the folder it's installed in.", game.name())),
-            Some(Placed::Failed(e)) => (RED(), e.clone()),
+            Some(Placed::Failed(e)) => (RED(), hide::text(e).into_owned()),
         }
     }
 
@@ -270,7 +317,7 @@ impl App {
                 }
             });
             if let Some(f) = folder {
-                ui.add(egui::Label::new(RichText::new(f.display().to_string()).font(font(12.0)).color(FAINT())).truncate());
+                ui.add(egui::Label::new(RichText::new(hide::path(&f)).font(font(12.0)).color(FAINT())).truncate());
             }
             hint(
                 ui,
@@ -310,6 +357,9 @@ impl App {
             }
             Game::League => hint(ui, RIOT),
         }
+        if !self.cfg.moments.enabled {
+            return;
+        }
         ui.add_space(6.0);
         let rules = game.rules_mut(&mut self.cfg.moments);
         egui::Grid::new(("moments", game.name())).num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
@@ -337,7 +387,7 @@ impl App {
     fn moment_options(&mut self, ui: &mut egui::Ui) {
         let whole = self.replay_secs();
         let s = &mut self.cfg.moments;
-        egui::Grid::new("moment-options").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+        theme::rows(ui, "moment-options", |ui| {
             ui.label("Start this long before");
             ui.add(egui::Slider::new(&mut s.before, 3..=whole.max(10)).suffix(" s"));
             ui.end_row();
@@ -376,23 +426,49 @@ mod tests {
     #[test]
     fn moments_close_together_become_one_clip_named_after_the_best() {
         let t = Instant::now();
-        let one = |secs, rank, title| Waiting { first: at(t, secs), last: at(t, secs), rank: (Game::Cs2, rank), title };
+        let one = |secs, rank, title: &str| Waiting {
+            first: at(t, secs),
+            last: at(t, secs),
+            rank: Rank::Game(Game::Cs2, rank),
+            title: title.into(),
+        };
         let s = MomentSettings { before: 10, after: 5, ..Default::default() };
         let w = Waiting::join(None, one(0, 9, "3 kills"));
         assert_eq!(w.left(at(t, 2), &s, 60), Duration::from_secs(3));
         let w = Waiting::join(Some(w), one(4, 11, "Ace"));
         let w = Waiting::join(Some(w), one(6, 8, "Knife kill"));
-        assert_eq!((w.title, w.first, w.last), ("Ace", t, at(t, 6)));
+        assert_eq!((&w.title[..], w.first, w.last), ("Ace", t, at(t, 6)));
         assert_eq!(w.left(at(t, 7), &s, 60), Duration::from_secs(4));
         assert_eq!(w.left(at(t, 11), &s, 60), Duration::ZERO);
         assert_eq!(w.length(at(t, 11), s.before), 21);
     }
 
     #[test]
+    fn a_shout_never_takes_the_name_of_what_happened() {
+        let t = Instant::now();
+        let loud = |secs| Waiting { first: at(t, secs), last: at(t, secs), rank: Rank::Loud, title: "Loud moment".into() };
+        let ace = Waiting { rank: Rank::Game(Game::Cs2, 11), title: "Ace".into(), ..loud(2) };
+        let w = Waiting::join(Some(Waiting::join(Some(loud(0)), ace.clone())), loud(4));
+        assert_eq!((&w.title[..], w.first, w.last), ("Ace", t, at(t, 4)));
+        assert_eq!(Waiting::join(Some(loud(0)), loud(3)).title, "Loud moment");
+        #[cfg(windows)]
+        {
+            let sign = |n: usize, secs| Waiting { rank: Rank::Sign(n), title: format!("Sign {n}"), ..loud(secs) };
+            let named = |first, then| Waiting::join(Some(first), then).title;
+            assert_eq!(named(loud(0), sign(0, 1)), "Sign 0");
+            assert_eq!(named(sign(0, 0), loud(1)), "Sign 0");
+            assert_eq!(named(sign(0, 0), sign(3, 1)), "Sign 3", "the one taught last");
+            assert_eq!(named(sign(3, 0), sign(0, 1)), "Sign 3");
+            assert_eq!(named(sign(3, 0), ace.clone()), "Ace");
+            assert_eq!(named(ace, sign(3, 3)), "Ace");
+        }
+    }
+
+    #[test]
     fn a_long_streak_is_saved_before_its_start_is_lost() {
         let t = Instant::now();
         let s = MomentSettings { before: 10, after: 5, ..Default::default() };
-        let w = Waiting { first: t, last: at(t, 19), rank: (Game::Cs2, 1), title: "Kill" };
+        let w = Waiting { first: t, last: at(t, 19), rank: Rank::Game(Game::Cs2, 1), title: "Kill".into() };
         assert_eq!(w.left(at(t, 19), &s, 30), Duration::from_secs(1));
         assert_eq!(w.left(at(t, 20), &s, 30), Duration::ZERO);
         assert_eq!(w.length(at(t, 20), s.before), 30);
@@ -407,6 +483,9 @@ mod tests {
         s.cs2.acts.insert("ace".into(), Act::Off);
         s.files.push("x".into());
         assert!(same_setup(&s, &before));
+        s.cs2.folder = Some("y".into());
+        assert!(!same_setup(&s, &before));
+        s.cs2.folder = None;
         s.dota2.on = true;
         assert!(!same_setup(&s, &before));
     }

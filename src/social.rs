@@ -1,12 +1,13 @@
 pub mod files;
 pub mod pictures;
+pub mod staff;
 #[cfg(test)]
 mod trial;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
     pub main: Option<String>,
@@ -124,7 +125,7 @@ impl Presence {
 
 pub const PRESENCES: [Choice; 4] = [("online", "Online"), ("idle", "Away"), ("busy", "Do not disturb"), ("invisible", "Invisible")];
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
     pub key: String,
@@ -342,8 +343,122 @@ pub struct Post {
     pub config: String,
     pub config_start: String,
     pub hidden: String,
+    pub likes: u32,
+    pub liked: bool,
+    pub comments: u32,
+    pub talk: String,
+    pub people: Vec<Card>,
+    pub waiting: Vec<Tagged>,
+    pub me: String,
+    #[serde(rename = "match")]
+    pub findable: Option<bool>,
+    pub watch: Option<String>,
+    pub leaves: i64,
 }
 
+impl Post {
+    pub fn count(&mut self, n: Numbers) {
+        (self.likes, self.liked, self.comments, self.talk) = (n.likes, n.liked, n.comments, n.talk);
+    }
+
+    pub fn show(&mut self, on: Shown) {
+        (self.people, self.waiting, self.me, self.findable) = (on.people, on.waiting, on.me, on.findable);
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.hidden.starts_with("Hidden while")
+    }
+
+    pub fn is_theme(&self) -> bool {
+        self.kind == "config" && self.config_name.rsplit_once('.').is_some_and(|(_, end)| end.eq_ignore_ascii_case("css"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Tagged {
+    #[serde(flatten)]
+    pub card: Card,
+    pub how: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Shown {
+    pub people: Vec<Card>,
+    pub waiting: Vec<Tagged>,
+    pub me: String,
+    #[serde(rename = "match")]
+    pub findable: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Numbers {
+    pub likes: u32,
+    pub liked: bool,
+    pub comments: u32,
+    pub talk: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    pub n: i64,
+    pub by: Card,
+    pub text: String,
+    pub made: i64,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Comments {
+    pub list: Vec<Comment>,
+    pub more: bool,
+    pub wall: String,
+    #[serde(flatten)]
+    pub numbers: Numbers,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SmallPost {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub cover: Option<Attached>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Buzz {
+    pub kind: String,
+    pub post: SmallPost,
+    pub mine: bool,
+    pub by: Card,
+    pub many: u32,
+    pub made: i64,
+    pub seen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub post: SmallPost,
+    pub by: Card,
+    pub how: String,
+    pub made: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Activity {
+    pub asks: Vec<Asked>,
+    pub buzz: Vec<Buzz>,
+}
+
+pub const TALK: [Choice; 3] = [("friends", "My friends"), ("everyone", "Everyone who sees it"), ("nobody", "Nobody")];
 pub const WHO: [Choice; 4] =
     [("friends", "My friends"), ("public", "Everyone on MimiClip"), ("link", "Only people with its code"), ("private", "Only me")];
 pub const KINDS: [Choice; 4] = [("", "Everything"), ("clip", "Clips"), ("shot", "Screenshots"), ("config", "Setups & configs")];
@@ -359,6 +474,13 @@ pub struct Page {
     pub more: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Moment {
+    pub at: i64,
+    pub secs: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Message {
@@ -369,6 +491,8 @@ pub struct Message {
     pub file: Option<Attached>,
     pub cover: Option<Attached>,
     pub post: Option<String>,
+    pub ask: Option<Moment>,
+    pub answers: Option<i64>,
     pub made: i64,
     pub edited: i64,
     pub event: String,
@@ -401,10 +525,14 @@ impl Message {
         if let Some(line) = self.line() {
             return line;
         }
+        if self.ask.is_some() {
+            return "Can you send me your clip of this moment?".into();
+        }
         if !self.text.is_empty() {
             return self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         }
         match &self.file {
+            Some(f) if f.is_video() && self.answers.is_some() => "Sent a clip of that moment".into(),
             Some(f) if f.is_video() => "Sent a clip".into(),
             Some(_) => "Sent a picture".into(),
             None => "Shared a post".into(),
@@ -572,6 +700,7 @@ pub struct Space {
 pub struct Notice {
     pub id: i64,
     pub text: String,
+    pub posts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -580,8 +709,11 @@ pub struct Waiting {
     pub messages: u32,
     pub group_asks: u32,
     pub asking: u32,
+    pub buzz: u32,
+    pub clip_asks: u32,
     pub utc: Option<i32>,
     pub notices: Vec<Notice>,
+    pub staff: Option<staff::Open>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -621,9 +753,28 @@ pub enum News {
         by: String,
         kind: String,
         title: String,
+        #[serde(default)]
+        theme: bool,
+    },
+    Buzz {
+        kind: String,
+        post: String,
+        title: String,
+        mine: bool,
+        name: String,
+        #[serde(default)]
+        text: String,
+    },
+    Ask {
+        post: String,
+        title: String,
+        how: String,
+        name: String,
     },
     Notice(Notice),
     Id(String),
+    Staff(staff::Open),
+    Role(staff::Role),
 }
 
 pub fn encode(text: &str) -> String {
@@ -719,6 +870,11 @@ pub fn when(at: i64) -> String {
     }
 }
 
+pub fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+}
+
 pub fn links_in(text: &str) -> Vec<&str> {
     text.split_whitespace()
         .filter_map(|w| {
@@ -766,6 +922,22 @@ mod tests {
     }
 
     #[test]
+    fn posts_from_an_older_server_have_no_likes_or_comments() {
+        let old: Post = serde_json::from_str(r#"{"id":"x","kind":"clip","title":"Ace"}"#).unwrap();
+        assert!(old.talk.is_empty() && old.watch.is_none() && old.findable.is_none() && old.leaves == 0);
+        let new: Post = serde_json::from_str(
+            r#"{"id":"x","likes":3,"liked":true,"comments":2,"talk":"friends","people":[{"key":"b","name":"Ben"}],"waiting":[{"key":"c","name":"Cleo","how":"asked"}],"match":true,"watch":"https://m/w/x","leaves":9}"#,
+        )
+        .unwrap();
+        assert_eq!((new.likes, new.liked, new.comments, new.people[0].shown(), new.findable), (3, true, 2, "Ben", Some(true)));
+        assert_eq!((new.waiting[0].card.shown(), new.waiting[0].how.as_str(), new.leaves), ("Cleo", "asked", 9));
+        let said: Comments =
+            serde_json::from_str(r#"{"list":[{"n":1,"by":{"name":"Ben"},"text":"hi","made":5}],"more":true,"wall":"","likes":1,"liked":false,"comments":1,"talk":"everyone"}"#)
+                .unwrap();
+        assert_eq!((said.list[0].by.shown(), said.more, said.numbers.comments, said.numbers.talk.as_str()), ("Ben", true, 1, "everyone"));
+    }
+
+    #[test]
     fn a_group_code_is_found_in_a_message() {
         assert_eq!(group_code("Join with this code: ABCD-EFGH-JKLM-N2Q7."), Some("ABCD-EFGH-JKLM-N2Q7"));
         for no in ["", "ABCD-EFGH-JKLM", "MIMI-ABCD-EFGH-JKLM-N2Q7", "abcd-efgh-jklm-npqr", "ABCD-EFGH-JKLM-N1Q8", "ABCDEFGHJKLMNPQR"] {
@@ -792,7 +964,16 @@ mod tests {
         );
         let m = news(r#"{"group_message":{"n":8,"from":"a","with":"g","text":"Anna","event":"joined","name":"Ben","group":"Squad"}}"#);
         assert!(matches!(m, Some(News::Message(m)) if m.group == "Squad" && m.preview() == "Anna added Ben"));
-        assert!(matches!(news(r#"{"notice":{"id":3,"text":"hello"}}"#), Some(News::Notice(n)) if n.id == 3));
+        assert!(matches!(news(r#"{"notice":{"id":3,"text":"hello"}}"#), Some(News::Notice(n)) if n.id == 3 && n.posts.is_empty()));
+        assert!(matches!(news(r#"{"notice":{"id":3,"text":"hello","posts":["p"]}}"#), Some(News::Notice(n)) if n.posts == ["p"]));
+        let b = news(r#"{"buzz":{"kind":"like","post":"p","title":"Ace","mine":true,"name":"Anna","key":"a","many":2}}"#);
+        assert!(matches!(b, Some(News::Buzz { kind, mine: true, text, .. }) if kind == "like" && text.is_empty()));
+        let a = news(r#"{"ask":{"post":"p","title":"Ace","how":"tagged","name":"Anna","key":"a"}}"#);
+        assert!(matches!(a, Some(News::Ask { how, .. }) if how == "tagged"));
+        let s = news(r#"{"staff":{"reports":2,"appeals":1,"fresh":{"kind":"post","reason":"scam"}}}"#);
+        assert!(matches!(s, Some(News::Staff(s)) if s.reports == 2 && s.appeals == 1 && s.fresh.as_ref().unwrap().reason == "scam"));
+        assert_eq!(news(r#"{"role":"moderator"}"#), Some(News::Role(staff::Role::Moderator)));
+        assert_eq!(news(r#"{"role":"member"}"#), Some(News::Role(staff::Role::Member)));
         assert!(
             matches!(news(r#"{"presence":{"key":"a","state":"busy","emoji":"","says":""}}"#), Some(News::Presence { state, .. }) if state == "busy")
         );

@@ -179,6 +179,7 @@ impl App {
     }
 
     pub(super) fn announce(&self, title: &str, body: &str, brief: bool) {
+        let (title, body) = (&*hide::text(title), &*hide::text(body));
         if self.cfg.ingame_popup && !self.window_focused && crate::overlay::show(title, body) {
             return;
         }
@@ -207,7 +208,7 @@ impl App {
         egui::Frame::new()
             .fill(col.gamma_multiply(0.14))
             .stroke(Stroke::new(1.0, col.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(R_MD))
+            .corner_radius(theme::corner(R_MD))
             .inner_margin(egui::Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -245,8 +246,8 @@ impl App {
         };
         ui.add_space(8.0);
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.0), 8.0), Sense::hover());
-        ui.painter().rect_filled(r, CornerRadius::same(4), BG3());
-        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * used, r.height())), CornerRadius::same(4), col);
+        ui.painter().rect_filled(r, theme::corner(4), BG3());
+        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * used, r.height())), theme::corner(4), col);
         ui.add_space(4.0);
         ui.label(RichText::new(format!("{} free of {} on this drive", human_size(free), human_size(total))).color(if free < LOW_SPACE {
             col

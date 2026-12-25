@@ -8,18 +8,25 @@ use serde_json::json;
 
 mod along;
 mod badges;
+mod bell;
 mod chat;
 mod feed;
 mod groups;
+mod later;
 mod look;
 mod me;
+mod moment;
 mod people;
 mod safety;
 mod share;
+mod staff;
+mod talk;
+mod themes;
 mod top;
 #[cfg(all(test, windows))]
 mod trial;
-mod watch;
+mod videos;
+pub(super) mod watch;
 
 use look::Look;
 
@@ -49,7 +56,35 @@ struct Confirm {
 }
 
 const TRY_AGAIN: Duration = Duration::from_secs(30);
-const LISTS: [&str; 11] = ["feed", "friends", "chats", "history", "profile", "ids", "person", "post", "found", "space", "embed"];
+const LISTS: [&str; 27] = [
+    "feed",
+    "themes",
+    "friends",
+    "chats",
+    "history",
+    "profile",
+    "ids",
+    "person",
+    "post",
+    "found",
+    "space",
+    "embed",
+    "staff",
+    "cases",
+    "case",
+    "appeals",
+    "folks",
+    "record",
+    "acts",
+    "team",
+    "comments",
+    "likers",
+    "buzz",
+    "matches",
+    "videos",
+    "get-video",
+    "answers",
+];
 
 pub(super) fn clear_copies() {
     share::clear_copies();
@@ -77,8 +112,14 @@ pub(super) struct Community {
     panel: Option<groups::Panel>,
     talk: Option<chat::Talk>,
     feed: feed::Feed,
+    themes: feed::Feed,
+    videos: Option<Vec<videos::Video>>,
+    moments: moment::Moments,
     known: HashMap<String, Option<Box<Post>>>,
     open: Option<watch::Open>,
+    bell: bell::Bell,
+    matched: std::collections::HashSet<String>,
+    just_found: usize,
     person: Option<people::PersonView>,
     find: people::Find,
     mine: Option<Person>,
@@ -90,6 +131,7 @@ pub(super) struct Community {
     sharing: Option<share::Dialog>,
     aside: Option<share::Dialog>,
     report: Option<safety::Report>,
+    staff: staff::Staff,
     appeal: String,
     link: Option<String>,
     confirm: Option<Confirm>,
@@ -97,7 +139,14 @@ pub(super) struct Community {
     tidied: Option<Instant>,
 }
 
+pub(super) use groups::some;
+pub(super) use moment::Sign;
+
 impl Community {
+    pub(super) fn is_posting(&self) -> bool {
+        self.parcels.is_busy()
+    }
+
     pub(super) fn new(ctx: &egui::Context, tab: FirstPage, client: Option<Client>) -> Community {
         let (tx, rx) = channel();
         Community {
@@ -122,8 +171,14 @@ impl Community {
             panel: None,
             talk: None,
             feed: feed::Feed::default(),
+            themes: feed::Feed::of_themes(),
+            videos: None,
+            moments: moment::Moments::default(),
             known: HashMap::new(),
             open: None,
+            bell: bell::Bell::default(),
+            matched: Default::default(),
+            just_found: 0,
             person: None,
             find: people::Find::default(),
             mine: None,
@@ -131,10 +186,11 @@ impl Community {
             ids: None,
             picking: me::Picking::default(),
             outbox: chat::Outbox::default(),
-            parcels: share::Parcels::default(),
+            parcels: share::Parcels::new(),
             sharing: None,
             aside: None,
             report: None,
+            staff: staff::Staff::default(),
             appeal: String::new(),
             link: None,
             confirm: None,
@@ -169,7 +225,7 @@ impl Community {
     }
 
     pub(super) fn count(&self) -> usize {
-        (self.unread() + self.waiting.group_asks + self.waiting.asking) as usize
+        (self.unread() + self.waiting.group_asks + self.waiting.asking + self.waiting.clip_asks) as usize
     }
 
     fn everyone(&mut self, key: &str, mut change: impl FnMut(&mut Card)) {
@@ -186,22 +242,27 @@ fn plain(text: &str) -> String {
     short.replace('<', "‹").replace('>', "›").replace('&', "＆")
 }
 
-fn tab(ui: &mut egui::Ui, label: &str, count: u32, on: bool) -> bool {
-    let g = ui.painter().layout_no_wrap(label.into(), font_semi(14.0), if on { WHITE() } else { DIM() });
+fn tab(ui: &mut egui::Ui, label: &str, count: u32, on: bool, pad: f32) -> bool {
+    let g = ui.painter().layout_no_wrap(label.into(), font_semi(14.0), Color32::PLACEHOLDER);
     let more = if count > 0 { 26.0 } else { 0.0 };
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 26.0 + more, 34.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 2.0 * pad + more, 34.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
     let p = ui.painter();
+    let (state, fill) = match (on, resp.hovered()) {
+        (true, _) => (State::On, BG3()),
+        (_, true) => (State::Hot, BG2()),
+        _ => (State::Plain, Color32::TRANSPARENT),
+    };
+    let coat = theme::Coat::new(Part::Tab, state, fill, Stroke::NONE, R_MD);
+    coat.paint(p, r);
     if on {
-        p.rect_filled(r, CornerRadius::same(R_MD), BG3());
-        let line = Rect::from_center_size(Pos2::new(r.center().x, r.bottom() - 3.0), Vec2::new(r.width() - 26.0, 2.5));
-        p.rect_filled(line, CornerRadius::same(2), PINK());
-    } else if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(R_MD), BG2());
+        let line = Rect::from_center_size(Pos2::new(r.center().x, r.bottom() - 3.0), Vec2::new(r.width() - 2.0 * pad, 2.5));
+        p.rect_filled(line, theme::corner(2), PINK());
     }
-    p.galley(Pos2::new(r.left() + 13.0, r.center().y - g.size().y / 2.0), g, WHITE());
+    let ink = coat.ink.unwrap_or(if on { WHITE() } else { DIM() });
+    p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, ink);
     if count > 0 {
-        let c = Pos2::new(r.right() - 20.0, r.center().y);
+        let c = Pos2::new(r.right() - pad - 7.0, r.center().y);
         p.circle_filled(c, 9.0, PINK());
         p.text(c, egui::Align2::CENTER_CENTER, count.min(99).to_string(), font_bold(10.5), BG0());
     }
@@ -275,12 +336,15 @@ impl App {
             self.community.start_over(&ctx, client.clone());
         }
         self.community.pics.let_move(self.cfg.animations && self.cfg.account.moving);
+        if self.view != View::Community || self.community.tab != FirstPage::Staff {
+            self.community.staff.leave();
+        }
         let due = self.community.tidied.unwrap_or(self.created).elapsed()
             > Duration::from_secs(if self.community.tidied.is_some() { 300 } else { 20 });
         if due && crate::social::files::grew() {
             self.community.tidied = Some(Instant::now());
-            let most = self.cfg.account.cache_mb;
-            std::thread::spawn(move || pictures::tidy(most));
+            let (most, used) = (self.cfg.account.cache_mb, self.mix.files());
+            std::thread::spawn(move || pictures::tidy(most, &used));
         }
         let held = self.accounts.me.as_ref().is_some_and(|m| m.on_hold().is_some());
         let on = !held && (self.cfg.account.live || self.view == View::Community);
@@ -311,6 +375,10 @@ impl App {
             }
         }
         self.keep_local_time();
+        if !held {
+            self.look_for_matches();
+            self.load_answers();
+        }
         self.poll_parcels();
         self.community.pics.poll();
     }
@@ -330,16 +398,22 @@ impl App {
     fn refused(&mut self, what: &'static str, t: Trouble) {
         match t.code.as_str() {
             "session" => return self.lost_session(t.message),
-            "stopped" => self.refresh_account(true),
+            "stopped" | "staff" => self.refresh_account(true),
+            "two_step" => self.community.staff.locked = true,
             "group_chat" => return self.group_is_gone(what, t.message),
             _ => {}
         }
         if what == "/v1/chat/send" {
             self.sending_failed();
         }
+        if what.starts_with("/v1/staff/") {
+            self.staff_again();
+        }
         if LISTS.contains(&what) {
-            if what == "feed" {
-                self.community.feed.failed();
+            match what {
+                "feed" => self.community.feed.failed(),
+                "themes" => self.community.themes.failed(),
+                _ => {}
             }
             self.community.failed.insert(what, (t.message, Instant::now()));
         } else {
@@ -352,8 +426,7 @@ impl App {
     }
 
     fn pop_up(&self, on: bool, title: &str, body: &str) {
-        let playing = self.games.playing.load(std::sync::atomic::Ordering::Relaxed) != 0;
-        if on && (self.cfg.account.notify_in_game || !playing) {
+        if on && !self.keeps_quiet() && (self.cfg.account.notify_in_game || !self.in_game()) {
             self.announce(&plain(title), &plain(body), false);
         }
     }
@@ -364,7 +437,7 @@ impl App {
                 self.community.wire = Wire::Ready;
                 self.community.waiting = waiting;
                 self.community.failed.clear();
-                for what in ["friends", "history"] {
+                for what in ["friends", "history", "answers"] {
                     self.community.fresh.remove(what);
                 }
                 if self.community.chats.is_some() {
@@ -416,8 +489,8 @@ impl App {
                 c.fresh.remove("friends");
                 self.now_related(&card.key, Relation::Friend);
                 if asked {
-                    let text = format!("{} is your friend now", card.name);
-                    self.toast(text.clone(), GREEN());
+                    let text = format!("{} is your friend now", hide::name(&card.name));
+                    self.say_who(text.clone(), GREEN());
                     self.pop_up(settings.notify_requests && !self.window_focused, "MimiClip", &text);
                 }
             }
@@ -428,33 +501,40 @@ impl App {
                 self.now_related(&key, Relation::None);
             }
             News::Asking(card) => {
-                let text = format!("{} wants to be friends", card.name);
+                let text = format!("{} wants to be friends", hide::name(&card.name));
                 let key = card.key.clone();
                 if let Some(circle) = &mut self.community.circle {
                     circle.asking.retain(|a| a.key != key);
                     circle.asking.insert(0, card);
                 }
                 self.now_related(&key, Relation::Asking);
-                self.toast(text.clone(), BLUE());
+                self.say_who(text.clone(), BLUE());
                 self.pop_up(settings.notify_requests && !self.window_focused, "Friend request", &text);
             }
-            News::Post { by, title, .. } => {
+            News::Post { by, title, theme, .. } => {
                 self.community.feed.fresh += 1;
+                self.community.themes.fresh += u32::from(theme);
                 let name =
                     self.community.circle.as_ref().and_then(|c| c.friends.iter().find(|f| f.key == by)).map(|f| f.shown().to_string());
-                self.pop_up(settings.notify_posts, &format!("{} posted something", name.as_deref().unwrap_or("A friend")), &title);
+                let what = if theme { "a theme" } else { "something" };
+                let title = if hide::on() { String::new() } else { title };
+                self.pop_up(settings.notify_posts, &format!("{} posted {what}", hide::name(name.as_deref().unwrap_or("A friend"))), &title);
             }
+            News::Buzz { kind, post, title, mine, name, text } => self.buzz_came(&kind, &post, &title, mine, &name, &text),
+            News::Ask { title, how, name, .. } => self.ask_came(&title, &how, &name),
             News::Notice(n) => {
-                self.pop_up(true, "A message from MimiClip", &n.text);
+                self.pop_up(true, if n.posts.is_empty() { "A message from MimiClip" } else { "Your clips" }, &n.text);
                 self.community.waiting.notices.push(n);
                 self.refresh_account(true);
             }
             News::Id(id) => {
-                self.toast(format!("Your user ID is {id} now"), GREEN());
+                self.toast(if hide::on() { "Your user ID is changed".into() } else { format!("Your user ID is {id} now") }, GREEN());
                 self.community.fresh.remove("ids");
                 self.community.fresh.remove("profile");
                 self.refresh_account(true);
             }
+            News::Staff(open) => self.staff_news(open),
+            News::Role(_) => self.role_changed(),
         }
     }
 
@@ -523,7 +603,8 @@ impl App {
             self.view = View::Library;
             return;
         };
-        if self.account().is_none() {
+        let Some(_open) = self.curtain(ui, "community") else { return };
+        if self.account().is_none() || self.accounts.wants_page() {
             return self.community_welcome(ui, &at);
         }
         self.refresh_account(false);
@@ -538,15 +619,17 @@ impl App {
         ui.add_space(10.0);
         self.notices(ui);
         self.parcel_progress(ui);
-        if !self.cfg.account.pages().any(|p| p == self.community.tab) {
+        if !self.cfg.account.pages(self.on_team()).any(|p| p == self.community.tab) {
             self.community.tab = FirstPage::Posts;
         }
         match self.community.tab {
-            FirstPage::Posts => self.posts_tab(ui),
+            FirstPage::Posts => self.posts_tab(ui, feed::Wall::Posts),
+            FirstPage::Themes => self.themes_tab(ui),
             FirstPage::Friends => self.friends_tab(ui),
             FirstPage::Messages => self.messages_tab(ui),
             FirstPage::Lfg => lfg_tab(ui),
             FirstPage::Me => self.me_tab(ui),
+            FirstPage::Staff => self.staff_tab(ui),
         }
     }
 
@@ -557,11 +640,11 @@ impl App {
                 ui.add_space(26.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 48.0, WHITE());
-                egui::Image::new(&self.brand.angel).corner_radius(CornerRadius::same(47)).paint_at(ui, r.shrink(1.0));
+                egui::Image::new(&self.brand.angel).corner_radius(theme::corner(47)).paint_at(ui, r.shrink(1.0));
                 ui.add_space(8.0);
                 ui.label(RichText::new("Community").font(font_bold(26.0)).color(WHITE()));
                 ui.label(
-                    RichText::new("Add friends, message each other, and share clips, screenshots and setups.")
+                    RichText::new("Add friends, message each other, and share clips, screenshots, themes and setups.")
                         .font(font(14.0))
                         .color(DIM()),
                 );
@@ -569,7 +652,7 @@ impl App {
                 box_of(ui, "", |ui| {
                     ui.with_layout(Layout::top_down(Align::Min), |ui| self.sign_in_card(ui, at));
                 });
-                if theme::ghost_button(ui, "I don't want this page").clicked() {
+                if self.account().is_none() && theme::ghost_button(ui, "I don't want this page").clicked() {
                     self.cfg.account.enabled = false;
                     self.toast("Hidden. You can bring it back in Settings › Account.", WHITE());
                 }
@@ -580,8 +663,9 @@ impl App {
 
     pub(super) fn sidebar_profile(&mut self, ui: &mut egui::Ui) {
         let held = self.accounts.me.as_ref().is_some_and(|m| m.on_hold().is_some());
-        let active = self.cfg.account.sidebar_profile && self.community_on() && !held;
-        let show = active && self.community.client.is_some();
+        let hides = self.streamer.is_on();
+        let mine = self.cfg.account.sidebar_profile && self.community_on() && !held;
+        let (active, show) = (mine || hides, mine && self.community.client.is_some());
         if show
             && self.community.wire == Wire::Ready
             && self.community.mine.is_none()
@@ -596,17 +680,14 @@ impl App {
         let p = ui.painter();
         let center = rect.left_center() + Vec2::new(29.0, 0.0);
         if active {
-            p.rect_filled(rect, CornerRadius::same(R_LG), if hot { BG3() } else { BG2() });
-            if hot {
-                theme::stroke_rect(p, rect, R_LG, Stroke::new(1.0, PINK()));
-            }
+            let (state, fill, edge) = if hot { (State::Hot, BG3(), Stroke::new(1.0, PINK())) } else { (State::Plain, BG2(), Stroke::NONE) };
+            theme::Coat::new(Part::Box, state, fill, edge, R_LG).paint(p, rect);
         }
         let look = Look { moving: false, ..self.look() };
-        let card = self.community.mine.as_ref().filter(|_| show).map(|m| &m.card);
+        let _open = hide::lift();
+        let card = self.community.mine.as_ref().filter(|_| show && !(hides && self.cfg.streamer.own)).map(|m| &m.card);
         let name = if let Some(card) = card {
-            if crate::themes::current_theme().ears
-                && self.cfg.decorations
-                && (!look.styles || card.style.frame.as_deref().is_none_or(str::is_empty))
+            if crate::themes::now().ears && self.cfg.decorations && (!look.styles || card.style.frame.as_deref().is_none_or(str::is_empty))
             {
                 crate::themes::ears(p, center, 18.0);
             }
@@ -614,11 +695,11 @@ impl App {
             card.shown()
         } else {
             let icon = Rect::from_center_size(center, Vec2::splat(38.0));
-            if crate::themes::current_theme().ears && self.cfg.decorations {
+            if crate::themes::now().ears && self.cfg.decorations {
                 crate::themes::ears(p, center, 19.0);
             }
             p.circle_filled(center, 19.0, Color32::WHITE);
-            egui::Image::new(&self.brand.kitty).corner_radius(CornerRadius::same(19)).paint_at(ui, icon);
+            egui::Image::new(&self.brand.kitty).corner_radius(theme::corner(19)).paint_at(ui, icon);
             "MimiClip"
         };
         let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font_bold(16.0), WHITE());
@@ -629,14 +710,26 @@ impl App {
         if !active {
             return;
         }
-        let action = if show { "View profile" } else { "Sign in to Community" };
-        let ink = if hot { WHITE() } else { DIM() };
+        let action = match (hides, show) {
+            (true, _) => "Streamer mode is on",
+            (_, true) => "View profile",
+            _ => "Sign in to Community",
+        };
+        let ink = if hot {
+            WHITE()
+        } else if hides {
+            BLUE()
+        } else {
+            DIM()
+        };
         p.text(at + Vec2::new(0.0, 11.0), egui::Align2::LEFT_CENTER, action, font(12.0), ink);
         let tip = rect.right_center() - Vec2::new(14.0, 0.0);
         p.add(egui::Shape::line(vec![tip - Vec2::new(4.0, 4.0), tip, tip + Vec2::new(-4.0, 4.0)], Stroke::new(1.6, ink)));
         theme::named(&resp, action);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            if show {
+            if hides {
+                self.open_setting(&ui.ctx().clone(), SettingsPage::General, streamer::CARD);
+            } else if show {
                 self.preview_profile();
             } else {
                 self.view = View::Community;
@@ -646,26 +739,28 @@ impl App {
 
     fn community_header(&mut self, ui: &mut egui::Ui) {
         let look = self.look();
-        let roomy = ui.available_width() > 800.0;
+        let pages: Vec<FirstPage> = self.cfg.account.pages(self.on_team()).collect();
+        let words = |p: &FirstPage| ui.painter().layout_no_wrap(p.label().into(), font_semi(14.0), DIM()).size().x;
+        let bare = pages.iter().map(words).sum::<f32>()
+            + pages.iter().filter(|p| matches!(p, FirstPage::Friends | FirstPage::Messages | FirstPage::Staff)).count() as f32 * 26.0;
+        let left = ui.available_width() - if self.has_talk() { 170.0 } else { 125.0 } - bare;
+        let each = |(pad, gap): (f32, f32)| pages.len() as f32 * (2.0 * pad + gap);
+        let (wide, tight) = ((13.0, ui.spacing().item_spacing.x), (8.0, 3.0));
+        let fit = if left < each(wide) { tight } else { wide };
+        let own_row = left < each(tight);
         theme::button_row(ui, |ui| {
-            if roomy {
+            if own_row || left > each(wide) + 165.0 {
                 ui.label(RichText::new("Community").font(font_bold(24.0)).color(WHITE()));
                 ui.add_space(12.0);
             }
-            for page in self.cfg.account.pages() {
-                let count = match page {
-                    FirstPage::Friends => self.community.waiting.asking,
-                    FirstPage::Messages => self.community.unread() + self.community.waiting.group_asks,
-                    _ => 0,
-                };
-                if tab(ui, page.label(), count, self.community.tab == page) {
-                    self.community.tab = page;
-                }
+            if !own_row {
+                self.community_tabs(ui, &pages, fit);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.presence_menu(ui, &look);
+                self.bell_button(ui, &look);
                 if theme::primary_button(ui, "Post", PINK(), true)
-                    .on_hover_text("Post a clip, a screenshot, your setup or a config file")
+                    .on_hover_text("Post a clip, a screenshot, a theme, your setup or a config file")
                     .clicked()
                 {
                     self.open_share();
@@ -680,11 +775,36 @@ impl App {
                     Wire::Refused => "The server doesn't give this account live updates right now. Until it does, use the refresh buttons.",
                     _ => "New messages show up once it's connected.",
                 };
-                ui.label(RichText::new(text).font(font(12.0)).color(DIM())).on_hover_text(about);
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                let short = ui.available_width() < 120.0;
+                if !short {
+                    ui.label(RichText::new(text).font(font(12.0)).color(DIM())).on_hover_text(about);
+                }
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, dot);
+                if short {
+                    resp.on_hover_text(format!("{text}. {about}"));
+                }
             });
         });
+        if own_row {
+            ui.horizontal_wrapped(|ui| self.community_tabs(ui, &pages, fit));
+        }
+    }
+
+    fn community_tabs(&mut self, ui: &mut egui::Ui, pages: &[FirstPage], (pad, gap): (f32, f32)) {
+        let usual = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, gap);
+        for page in pages {
+            let count = match page {
+                FirstPage::Friends => self.community.waiting.asking,
+                FirstPage::Messages => self.community.unread() + self.community.waiting.group_asks,
+                FirstPage::Staff => self.community.waiting.staff.as_ref().map_or(0, crate::social::staff::Open::all),
+                _ => 0,
+            };
+            if tab(ui, page.label(), count, self.community.tab == *page, pad) {
+                self.community.tab = *page;
+            }
+        }
+        ui.spacing_mut().item_spacing.x = usual;
     }
 
     fn presence_menu(&mut self, ui: &mut egui::Ui, look: &Look) {
@@ -695,7 +815,7 @@ impl App {
         let (card, now) = (me.card.clone(), me.presence.clone());
         let resp = look::face(ui, &mut self.community.pics, &card, 17.0, look, Some(BG0()))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Profile and status");
+            .on_hover_text("Profile, status and accounts");
         let mut set = None;
         egui::Popup::menu(&resp).show(|ui| {
             if ui.button("View profile").clicked() {
@@ -711,6 +831,8 @@ impl App {
             if ui.button("Set a status…").clicked() {
                 self.community.tab = FirstPage::Me;
             }
+            ui.separator();
+            self.account_menu(ui);
         });
         if let Some(word) = set {
             self.set_presence(word);
@@ -728,14 +850,22 @@ impl App {
 
     fn notices(&mut self, ui: &mut egui::Ui) {
         let Some(n) = self.community.waiting.notices.first().cloned() else { return };
-        box_of(ui, "A message from the MimiClip team", |ui| {
+        let clips = !n.posts.is_empty();
+        box_of(ui, if clips { "Your clips" } else { "A message from the MimiClip team" }, |ui| {
             ui.label(&n.text);
             ui.horizontal(|ui| {
-                if theme::ghost_button(ui, "Got it").clicked() {
+                let keep = if n.posts.len() > 1 { "Keep them" } else { "Keep it" };
+                let kept = clips && theme::primary_button(ui, keep, GREEN(), true).clicked();
+                if kept {
+                    self.keep_posts(n.posts.clone());
+                }
+                if theme::ghost_button(ui, "Got it").clicked() || kept {
                     self.community.waiting.notices.retain(|x| x.id != n.id);
                     self.tell_server("/v1/notice", &n.id.to_string(), json!({ "id": n.id }), |_| {});
                 }
-                ui.add_enabled_ui(!self.community.working("/v1/appeal"), |ui| self.appeal_row(ui));
+                if !clips {
+                    ui.add_enabled_ui(!self.community.working("/v1/appeal"), |ui| self.appeal_row(ui));
+                }
             });
         });
     }
@@ -748,7 +878,9 @@ impl App {
             "friends" | "person" => FirstPage::Friends,
             "messages" | "group" | "leave" | "new" => FirstPage::Messages,
             "lfg" => FirstPage::Lfg,
+            "themes" | "theme" => FirstPage::Themes,
             "me" | "crop" | "top" => FirstPage::Me,
+            "staff" => FirstPage::Staff,
             _ => FirstPage::Posts,
         };
         if !self.dev_account(page) {
@@ -763,25 +895,33 @@ impl App {
             ("new", _) => return self.dev_new_group(which),
             ("person", Some(f)) => self.open_person(&f.key),
             ("preview", _) => self.preview_profile(),
-            ("report", Some(f)) => self.do_act(people::Act::Report(f.key.clone(), f.name.clone())),
-            ("sure", Some(f)) => self.do_act(people::Act::Block(f.key.clone(), f.name.clone())),
+            ("report", Some(f)) => self.do_act(people::Act::Report(f.key, f.name)),
+            ("sure", Some(f)) => self.do_act(people::Act::Block(f.key, f.name)),
             ("messages" | "group" | "leave" | "person" | "report" | "sure", None) => {
                 if self.community.stale("friends", 60) {
                     self.load_friends();
                 }
                 return which.is_empty();
             }
-            ("share", _) => self.dev_share(which == "setup"),
+            ("bell", _) => egui::Popup::open_id(&self.ctx, bell::popup_id()),
+            ("found", _) => self.community.feed.show_found(),
+            ("id", _) => self.open_post_by_id(which),
+            ("share", _) => return self.dev_share(which),
             ("top", _) => return self.dev_top(which == "add"),
             ("me", _) => return self.dev_me(which),
+            ("ask", _) => return self.dev_ask(which),
+            ("staff", _) => return self.dev_staff(which),
             ("crop", _) => {
                 let Some(shot) = self.lib.clips.iter().find(|c| c.is_shot).map(|c| c.path.clone()) else { return false };
                 self.start_crop(if which == "banner" { me::Whose::Banner } else { me::Whose::Mine }, shot);
             }
-            ("post", _) => match self.community.feed.posts.iter().find(|p| p.title == which).cloned() {
-                Some(p) => self.open_post_now(p),
-                None => return false,
-            },
+            ("post" | "theme", _) => {
+                let wall = if page == "theme" { feed::Wall::Themes } else { feed::Wall::Posts };
+                match self.community.wall(wall).posts.iter().find(|p| p.title == which).cloned() {
+                    Some(p) => self.open_post_now(p),
+                    None => return false,
+                }
+            }
             ("edit", _) => {
                 if self.community.open.is_none() {
                     let found = self.community.feed.posts.iter().find(|p| p.title == which).cloned();
@@ -802,13 +942,21 @@ impl App {
         if self.community.client.is_none() {
             return;
         }
-        self.open_post_view(ctx);
-        self.new_group_dialog(ctx);
-        self.group_dialog(ctx);
-        self.person_dialog(ctx);
-        self.picture_dialog(ctx);
+        let open = self.streamer.shows();
+        if open.is_some() {
+            self.open_post_view(ctx);
+            self.new_group_dialog(ctx);
+            self.group_dialog(ctx);
+            self.person_dialog(ctx);
+            self.picture_dialog(ctx);
+        }
         self.share_dialog(ctx);
+        self.asking_dialog(ctx);
+        if open.is_none() {
+            return;
+        }
         self.report_dialog(ctx);
+        self.staff_dialogs(ctx);
         self.link_dialog(ctx);
         let Some(c) = self.community.confirm.take() else { return };
         let mut answer = None;
@@ -842,7 +990,7 @@ impl App {
             note(ui, "This opens in your browser. Only open links you trust, even from friends.");
             ui.add_space(8.0);
             theme::button_row(ui, |ui| {
-                if theme::primary_button(ui, "Open it", BLUE(), true).clicked() {
+                if theme::primary_button(ui, "Open it", PINK(), true).clicked() {
                     open_external(&link);
                     done = true;
                 }

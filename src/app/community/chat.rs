@@ -1,5 +1,6 @@
 use super::along::{Attach, TILE};
 use super::look::{self, Look};
+use super::moment::Reply as Angle;
 use super::*;
 use crate::social::pictures::{Size, decode};
 use crate::social::{Attached, Chats, Group, History, Message};
@@ -112,6 +113,7 @@ struct Row {
     mine: bool,
     editing: bool,
     boss: bool,
+    answered: bool,
 }
 
 enum Do {
@@ -129,6 +131,7 @@ enum Do {
     Hide(String),
     Panel(Box<Card>, bool),
     Act(people::Act),
+    Angle(Box<Message>, Angle),
 }
 
 impl App {
@@ -204,10 +207,11 @@ impl App {
     pub(super) fn message_came(&mut self, m: Message) {
         let mine = self.accounts.me.as_ref().is_some_and(|me| me.key == m.from);
         let seen = self.looking_at(&m.with);
-        let preview = m.preview();
+        let preview = if self.answer_came(&m) { "Here's my clip of that moment".into() } else { m.preview() };
         let in_group = !m.group.is_empty();
         let counts = m.event.is_empty() && !mine && !seen;
-        let brought = (mine && m.event == "joined" && !m.text.is_empty()).then(|| format!("{} added you to {}", m.text, m.group));
+        let brought = (mine && m.event == "joined" && !m.text.is_empty())
+            .then(|| format!("{} added you to {}", hide::name(&m.text), if hide::on() { "a group" } else { &m.group }));
         let mut name = in_group.then(|| format!("{} · {}", m.group, m.name));
         let mut muted = m.quiet;
         if let Some(chats) = &mut self.community.chats {
@@ -236,18 +240,20 @@ impl App {
         let a = &self.cfg.account;
         if let Some(text) = brought {
             self.pop_up(a.notify_requests && !self.window_focused, "MimiClip", &text);
-            return self.toast(text, BLUE());
+            return self.say_who(text, BLUE());
         }
         let wanted = if in_group { a.notify_groups } else { a.notify_messages };
         if !counts || muted {
             return;
         }
+        let hides = hide::on();
         let name = name
             .or_else(|| {
                 self.community.circle.as_ref().and_then(|c| c.friends.iter().find(|f| f.key == with)).map(|f| f.shown().to_string())
             })
+            .filter(|_| !hides)
             .unwrap_or_else(|| "New message".into());
-        let words = if a.notify_text {
+        let words = if a.notify_text && !hides {
             preview
         } else if in_group {
             "Sent a message".into()
@@ -255,7 +261,7 @@ impl App {
             "Sent you a message".into()
         };
         if self.window_focused {
-            self.toast(format!("{name}: {words}"), BLUE());
+            self.say_who(format!("{name}: {words}"), BLUE());
         } else {
             self.pop_up(wanted, &name, &words);
         }
@@ -275,6 +281,7 @@ impl App {
     }
 
     pub(super) fn message_gone(&mut self, n: i64, with: &str) {
+        self.answer_gone(n);
         if let Some(t) = self.community.talk.as_mut().filter(|t| t.with.key == with) {
             t.take_out(n);
         }
@@ -328,7 +335,7 @@ impl App {
                 if let Ok(m) = serde_json::from_value(v["message"].clone()) {
                     app.message_came(m);
                 }
-                app.toast(format!("Code sent to {}", to.shown()), GREEN());
+                app.toast(format!("Code sent to {}", hide::them(to.shown())), GREEN());
             },
         );
     }
@@ -340,7 +347,7 @@ impl App {
         for x in self.community.outbox.along.remove(&to).unwrap_or_default() {
             let (to, text) = (to.clone(), std::mem::take(&mut text));
             match x {
-                Attach::File(a) => self.send_parcel(a, None, share::Goes::Chat { to, name: name.clone(), text }),
+                Attach::File(a) => self.send_parcel(a, None, share::Goes::Chat { to, name: name.clone(), text, answers: None }),
                 Attach::Post(p) => self.community.outbox.waiting.push_back((to, text, Some(p.id))),
             }
         }
@@ -418,7 +425,7 @@ impl App {
                 } else {
                     BG0()
                 };
-                ui.painter().rect_filled(rect, CornerRadius::same(R_MD), back);
+                ui.painter().rect_filled(rect, theme::corner(R_MD), back);
                 look::plate(ui, rect, &c.with, look);
                 let face = Pos2::new(rect.left() + 28.0, rect.center().y);
                 look::paint_face(ui, &mut self.community.pics, &c.with, face, 17.0, look, (!c.is_group()).then_some(back));
@@ -485,37 +492,34 @@ impl App {
         let with = t.with.clone();
         let people = t.group.as_ref().map(|g| g.people.len());
         let mut act = None;
-        egui::Frame::new().fill(BG1()).corner_radius(CornerRadius::same(R_MD)).inner_margin(egui::Margin::symmetric(12, 8)).show(
-            ui,
-            |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let resp = look::face(ui, &mut self.community.pics, &with, 15.0, look, people.is_none().then_some(BG1()));
-                    if resp.clicked() || look::name(ui, &with, 16.0, look, BG1()).clicked() {
-                        act = Some(if people.is_some() { Do::Panel(Box::new(with.clone()), false) } else { Do::Person(with.key.clone()) });
-                    }
-                    match people {
-                        None => look::dot_text(ui, &with),
-                        Some(0) => {}
-                        Some(n) => {
-                            let text = if n == 1 { "Only you are in here".into() } else { format!("{n} people") };
-                            if theme::ghost_button(ui, &text).on_hover_text("See who's in it, add friends and more").clicked() {
-                                act = Some(Do::Panel(Box::new(with.clone()), false));
-                            }
+        egui::Frame::new().fill(BG1()).corner_radius(theme::corner(R_MD)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let resp = look::face(ui, &mut self.community.pics, &with, 15.0, look, people.is_none().then_some(BG1()));
+                if resp.clicked() || look::name(ui, &with, 16.0, look, BG1()).clicked() {
+                    act = Some(if people.is_some() { Do::Panel(Box::new(with.clone()), false) } else { Do::Person(with.key.clone()) });
+                }
+                match people {
+                    None => look::dot_text(ui, &with),
+                    Some(0) => {}
+                    Some(n) => {
+                        let text = if n == 1 { "Only you are in here".into() } else { format!("{n} people") };
+                        if theme::ghost_button(ui, &text).on_hover_text("See who's in it, add friends and more").clicked() {
+                            act = Some(Do::Panel(Box::new(with.clone()), false));
                         }
                     }
-                    let muted = self.community.chats.iter().flatten().any(|c| c.with.key == with.key && c.muted);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        theme::menu(ui, "•••", "Chat options", |ui| {
-                            chat_menu(ui, &with, people.is_some(), muted, &mut act);
-                        });
-                        if muted {
-                            ui.label(RichText::new("Muted").font(font(12.0)).color(FAINT()));
-                        }
+                }
+                let muted = self.community.chats.iter().flatten().any(|c| c.with.key == with.key && c.muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::menu(ui, "•••", "Chat options", |ui| {
+                        chat_menu(ui, &with, people.is_some(), muted, &mut act);
                     });
+                    if muted {
+                        ui.label(RichText::new("Muted").font(font(12.0)).color(FAINT()));
+                    }
                 });
-            },
-        );
+            });
+        });
         ui.add_space(6.0);
         let editing = self.community.talk.as_ref().is_some_and(|t| t.editing.is_some());
         let along = self.community.outbox.along.contains_key(&with.key);
@@ -597,6 +601,7 @@ impl App {
                     mine: m.from == me,
                     editing: t.editing.as_ref().is_some_and(|(n, _)| *n == m.n),
                     boss,
+                    answered: m.ask.is_some() && t.messages.iter().any(|x| x.answers == Some(m.n) && x.from == me),
                 };
                 let stand_in;
                 let card = match &t.group {
@@ -651,16 +656,18 @@ impl App {
         look: &Look,
         m: &Message,
         card: Option<&Card>,
-        Row { joined, mine, editing, boss }: Row,
+        Row { joined, mine, editing, boss, answered }: Row,
         act: &mut Option<Do>,
     ) {
         let row = ui.response();
         let menu = egui::Popup::default_response_id(&row);
         let hot = ui.rect_contains_pointer(row.rect) || egui::Popup::is_id_open(ui.ctx(), menu);
-        if hot && row.rect.is_finite() {
-            ui.painter().rect_filled(row.rect, CornerRadius::same(R_SM), BG1());
+        let (state, fill) = if hot { (State::Hot, BG1()) } else { (State::Plain, Color32::TRANSPARENT) };
+        let coat = theme::Coat::new(if mine { Part::Mine } else { Part::Message }, state, fill, Stroke::NONE, R_SM);
+        if row.rect.is_finite() {
+            coat.paint(ui.painter(), row.rect);
         }
-        let (text, faint) = if editing { (FAINT(), FAINT()) } else { (TEXT(), FAINT()) };
+        let (text, faint) = if editing { (FAINT(), FAINT()) } else { (coat.ink.unwrap_or(TEXT()), coat.ink.unwrap_or(FAINT())) };
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let gap = if joined { 0.0 } else { 6.0 };
@@ -681,12 +688,18 @@ impl App {
                     ui.add_space(gap);
                     ui.horizontal(|ui| {
                         if let Some(c) = card {
-                            look::name(ui, c, 14.0, look, BG0());
+                            look::name(ui, c, 14.0, look, coat.solid());
                         }
                         ui.label(RichText::new(social::clock(m.made)).font(font(11.0)).color(faint));
                     });
                 }
-                if !m.text.is_empty()
+                if let Some(moment) = m.ask {
+                    ui.label(RichText::new(m.preview()).font(font(14.0)).color(text));
+                    if let Some(reply) = self.ask_box(ui, m, moment, (!mine).then_some(answered)) {
+                        *act = Some(Do::Angle(Box::new(m.clone()), reply));
+                    }
+                    ui.add_space(6.0);
+                } else if !m.text.is_empty()
                     && let Some(link) = people::wrapped(ui, &m.text, 14.0, text)
                 {
                     *act = Some(Do::Follow(link));
@@ -701,6 +714,11 @@ impl App {
                 }
                 if let Some(f) = &m.file {
                     self.file_box(ui, look, m, f, act);
+                    if let Some(ask) = m.answers.filter(|_| !mine)
+                        && let Some(reply) = self.answer_box(ui, ask)
+                    {
+                        *act = Some(Do::Angle(Box::new(m.clone()), reply));
+                    }
                     ui.add_space(6.0);
                 }
                 if let Some(id) = &m.post {
@@ -714,14 +732,15 @@ impl App {
             let spot = Rect::from_min_size(row.rect.right_top() + Vec2::new(-38.0, 1.0), Vec2::new(32.0, 20.0));
             let dots = ui.interact(spot, row.id.with("more"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             theme::named(&dots, "Message options");
-            ui.painter().rect_filled(spot, CornerRadius::same(R_SM), if dots.hovered() { BG3() } else { BG2() });
+            ui.painter().rect_filled(spot, theme::corner(R_SM), if dots.hovered() { BG3() } else { BG2() });
             ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, "•••", font(11.0), TEXT());
             if dots.clicked() {
                 set = Some(egui::SetOpenCommand::Bool(!egui::Popup::is_id_open(ui.ctx(), menu)));
             }
         }
         egui::Popup::menu(&row).open_memory(set).at_pointer_fixed().show(|ui| {
-            if !m.text.is_empty() && ui.button("Copy").clicked() {
+            let words = !m.text.is_empty() && m.ask.is_none();
+            if words && ui.button("Copy").clicked() {
                 *act = Some(Do::Copy(m.text.clone()));
             }
             if let Some(f) = m.file.as_ref().filter(|f| !f.is_video())
@@ -730,7 +749,7 @@ impl App {
                 *act = Some(Do::CopyPicture(f.url.clone()));
             }
             if mine {
-                if ui.button("Edit").clicked() {
+                if m.ask.is_none() && ui.button("Edit").clicked() {
                     *act = Some(Do::Edit(m.n, m.text.clone()));
                 }
             } else if ui.button("Report").clicked() {
@@ -753,20 +772,20 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(size * scale, Sense::click());
         theme::named(&resp, if f.is_video() { "Open the clip" } else { "Open the picture" });
         match picture {
-            Some(p) => look::paint_picture(ui, p, look, rect, CornerRadius::same(R_MD)),
+            Some(p) => look::paint_picture(ui, p, look, rect, theme::corner(R_MD)),
             None => {
-                ui.painter().rect_filled(rect, CornerRadius::same(R_MD), BG2());
+                ui.painter().rect_filled(rect, theme::corner(R_MD), BG2());
                 icons::paint(ui.painter(), if f.is_video() { Icon::Play } else { Icon::Picture }, rect.center(), 24.0, FAINT());
             }
         }
         if f.is_video() {
             let p = ui.painter_at(rect);
             p.circle_filled(rect.center(), 20.0, Color32::from_black_alpha(150));
-            icons::paint(&p, Icon::Play, rect.center() + Vec2::new(2.0, 0.0), 16.0, WHITE());
-            let g = p.layout_no_wrap(media::human_time(f.secs), mono(11.0), WHITE());
+            icons::paint(&p, Icon::Play, rect.center() + Vec2::new(2.0, 0.0), 16.0, theme::on_dark());
+            let g = p.layout_no_wrap(media::human_time(f.secs), mono(11.0), theme::on_dark());
             let at = Rect::from_min_size(rect.right_bottom() - g.size() - Vec2::new(14.0, 10.0), g.size() + Vec2::new(8.0, 4.0));
-            p.rect_filled(at, CornerRadius::same(4), Color32::from_black_alpha(190));
-            p.galley(at.min + Vec2::new(4.0, 2.0), g, WHITE());
+            p.rect_filled(at, theme::corner(4), Color32::from_black_alpha(190));
+            p.galley(at.min + Vec2::new(4.0, 2.0), g, theme::on_dark());
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *act = Some(Do::File(Box::new(m.clone())));
@@ -791,25 +810,26 @@ impl App {
         }
         let Community { known, pics, .. } = &mut self.community;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(320.0), 84.0), Sense::click());
-        ui.painter().rect_filled(rect, CornerRadius::same(R_MD), BG2());
+        ui.painter().rect_filled(rect, theme::corner(R_MD), BG2());
         let art = Rect::from_min_size(rect.min + Vec2::splat(8.0), Vec2::new(120.0, 68.0));
         let Some(Some(post)) = known.get(id) else {
             let text = if known.contains_key(id) { "This post is gone, or it's private." } else { "Loading…" };
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, font(12.5), DIM());
             return;
         };
-        feed::cover(ui, pics, post, art, CornerRadius::same(R_SM), look);
+        let skin = self.looks.of_post(ui.ctx(), post, pics, look.pictures, &self.cfg);
+        feed::cover(ui, pics, post, art, theme::corner(R_SM), look, skin.as_deref());
         let p = ui.painter();
         if post.kind == "clip" {
             p.circle_filled(art.center(), 13.0, Color32::from_black_alpha(150));
-            icons::paint(p, Icon::Play, art.center() + Vec2::new(1.5, 0.0), 12.0, WHITE());
+            icons::paint(p, Icon::Play, art.center() + Vec2::new(1.5, 0.0), 12.0, theme::on_dark());
         }
-        let title = if post.title.is_empty() { share::kind_label(&post.kind) } else { &post.title };
+        let title = share::title(post);
         theme::named(&resp, &format!("Post: {title}"));
         let (at, most) = (art.right_center() + Vec2::new(12.0, 0.0), rect.right() - art.right() - 22.0);
         theme::one_line(p, at - Vec2::new(0.0, 20.0), title, font_semi(13.5), WHITE(), most);
         theme::one_line(p, at, post.by.shown(), font(12.0), DIM(), most);
-        theme::one_line(p, at + Vec2::new(0.0, 19.0), share::kind_label(&post.kind), font(11.5), FAINT(), most);
+        theme::one_line(p, at + Vec2::new(0.0, 19.0), share::label(post), font(11.5), FAINT(), most);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *act = Some(Do::Post(id.to_string()));
         }
@@ -982,6 +1002,7 @@ impl App {
             Do::Hide(key) => self.hide_chat(key),
             Do::Panel(card, leave) => self.open_panel(*card, leave),
             Do::Act(act) => self.do_act(act),
+            Do::Angle(m, reply) => self.reply_to(&m, reply),
         }
     }
 }

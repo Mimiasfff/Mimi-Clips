@@ -132,23 +132,12 @@ impl App {
             return;
         }
         let (mut keep, mut full) = (false, false);
-        let frame = egui::Frame::new().fill(BG1()).stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(R_MD));
-        frame.inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    keep = theme::ghost_button(ui, &format!("Keep {w}×{h}")).clicked();
-                    full = theme::ghost_button(ui, &format!("Use {}×{}", screen.0, screen.1))
-                        .on_hover_text("Every pixel of your screen, for more work. You can change this any time in Settings › Recording.")
-                        .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let text = format!("New clips are {w}×{h}, lighter on your graphics card.");
-                        ui.add(egui::Label::new(RichText::new(text).font(font_semi(13.0))).truncate());
-                    });
-                });
-            });
+        theme::banner(ui, &format!("New clips are {w}×{h}, lighter on your graphics card."), |ui| {
+            keep = theme::ghost_button(ui, &format!("Keep {w}×{h}")).clicked();
+            full = theme::ghost_button(ui, &format!("Use {}×{}", screen.0, screen.1))
+                .on_hover_text("Every pixel of your screen, for more work. You can change this any time in Settings › Recording.")
+                .clicked();
         });
-        ui.add_space(12.0);
         if !keep && !full {
             return;
         }

@@ -1,0 +1,60 @@
+/**
+ * @name Blueprint
+ * @author MimiClip
+ * @description White lines on blue paper, like a building plan
+ * @version 1.0
+ */
+
+:root {
+  --background: #0d3b66;
+  --panel: #0f4373;
+  --field: #134d83;
+  --line: #5b93c4;
+  --text: #eaf4ff;
+  --accent: #ffffff;
+  --accent-2: #ffd97d;
+  --red: #ff9c94;
+  --green: #a7f0c1;
+  --music: #cdbdff;
+  --roundness: 0.15;
+  --ribbon: none;
+  --decorations: grid;
+  --ears: off;
+}
+
+.sidebar {
+  background: #0a3157;
+  border: 1px solid #5b93c4;
+}
+
+.card, .clip, .dialog, .header {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid #8fbce3;
+}
+
+.clip:hover {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: #ffffff;
+}
+
+.dialog {
+  background: #0d3b66;
+}
+
+button {
+  background: #0d3b66;
+  border: 1px solid #8fbce3;
+}
+
+button.main {
+  background: #ffffff;
+  color: #0d3b66;
+}
+
+h1, h3 {
+  color: #ffd97d;
+}
+
+h1, code {
+  font-family: monospace;
+}

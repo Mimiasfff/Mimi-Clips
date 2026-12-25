@@ -1,5 +1,9 @@
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+mod standby;
+#[cfg(windows)]
+pub use standby::wanted;
 
 pub fn lines(from: impl Read) -> impl Iterator<Item = String> {
     BufReader::new(from).split(b'\n').map_while(Result::ok).map(|l| String::from_utf8_lossy(&l).trim_end_matches('\r').to_string())
@@ -26,6 +30,12 @@ pub fn command(program: &str) -> Command {
 
 #[cfg(windows)]
 pub fn command(program: &str) -> Command {
+    standby::wanted(program);
+    plain(program)
+}
+
+#[cfg(windows)]
+fn plain(program: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let bundled = std::env::current_exe().ok().map(|p| p.with_file_name(format!("{program}.exe")));
     let mut cmd = match bundled.filter(|p| p.is_file()) {
@@ -33,6 +43,30 @@ pub fn command(program: &str) -> Command {
         None => Command::new(program),
     };
     cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(unix)]
+pub fn step_back(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+pub fn step_back(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+}
+
+pub fn in_background(program: &str) -> Command {
+    let mut cmd = command(program);
+    step_back(&mut cmd);
     cmd
 }
 

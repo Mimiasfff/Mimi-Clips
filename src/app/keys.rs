@@ -78,7 +78,7 @@ impl App {
                     }
                     let shown = if keys.is_empty() { "off" } else { &keys };
                     ui.label(RichText::new(shown).font(mono(13.0)).color(if taken { RED() } else { BLUE() }));
-                    if taken {
+                    if taken && ui.available_width() > 120.0 {
                         ui.label(RichText::new("used by another app").font(font(11.5)).color(RED()));
                     }
                 });

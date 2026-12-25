@@ -4,9 +4,9 @@ mod app;
 #[cfg(windows)]
 #[path = "windows/audio.rs"]
 mod audio;
+mod captions;
 mod config;
 mod controller;
-mod curl;
 #[cfg(windows)]
 #[path = "windows/desktop.rs"]
 mod desktop;
@@ -18,20 +18,31 @@ mod editor;
 mod effects;
 mod encoders;
 mod export;
+#[cfg(windows)]
+mod eyes;
 mod fonts;
+mod full;
 mod game;
 mod gameicon;
 #[cfg(unix)]
 mod gpu;
 mod hdr;
+#[cfg_attr(windows, path = "windows/hello.rs")]
+mod hello;
+mod hide;
+mod hold;
 #[cfg_attr(windows, path = "windows/hotkeys.rs")]
 mod hotkeys;
 mod icons;
 mod image_overlay;
 mod importer;
+mod keep;
 mod library;
+mod loud;
 mod media;
+mod mix;
 mod moments;
+mod net;
 mod overlay;
 mod phone;
 mod played;
@@ -42,7 +53,10 @@ mod process;
 mod recorder;
 mod setup;
 mod shortcut;
+mod shrink;
 mod social;
+mod speech;
+mod streaming;
 mod theme;
 mod themes;
 mod tray;
@@ -50,6 +64,7 @@ mod uninstall;
 mod updater;
 mod updates;
 mod webcam;
+mod words;
 
 use eframe::egui;
 
@@ -136,9 +151,12 @@ fn main() -> eframe::Result {
     let mut vp = egui::ViewportBuilder::default()
         .with_title("MimiClip")
         .with_app_id(hotkeys::APP_ID)
-        .with_active(std::env::var_os("MIMICLIP_SCREENSHOT").is_none())
         .with_inner_size([1320.0, 840.0])
         .with_min_inner_size([980.0, 640.0]);
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MIMICLIP_SCREENSHOT").is_some() {
+        vp = vp.with_active(false);
+    }
     #[cfg(debug_assertions)]
     if let Some((w, h)) =
         std::env::var("MIMICLIP_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))

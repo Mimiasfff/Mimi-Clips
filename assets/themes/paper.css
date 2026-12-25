@@ -1,0 +1,47 @@
+/**
+ * @name Paper
+ * @author MimiClip
+ * @description Dark ink on warm white paper, for bright rooms
+ * @version 1.0
+ */
+
+:root {
+  --background: #f7f3ea;
+  --panel: #fffdf8;
+  --field: #f0eadd;
+  --selected: #e4dccb;
+  --line: #d8cfbc;
+  --text: #2b2620;
+  --accent: #a3441f;
+  --accent-2: #2f5d8c;
+  --red: #b3261e;
+  --green: #2c6e49;
+  --music: #6a4c93;
+  --roundness: 0.55;
+  --ribbon: #a3441f, #d9a441, #2f5d8c;
+  --decorations: none;
+  --ears: off;
+}
+
+.sidebar {
+  background: #efe8d9;
+  border: 1px solid #dcd2bd;
+}
+
+.card, .clip, .dialog {
+  border: 1px solid #ddd3bf;
+  box-shadow: 0 2px 6px rgba(80, 60, 30, 0.12);
+}
+
+.clip:hover {
+  border-color: #a3441f;
+}
+
+button.main {
+  background: #a3441f;
+  color: #fffdf8;
+}
+
+h1 {
+  color: #1d1812;
+}

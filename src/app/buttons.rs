@@ -43,6 +43,11 @@ fn picker(ui: &mut egui::Ui, chosen: &mut Vec<String>, enabled: bool) {
     }
 }
 
+pub(super) fn press_layer(clip: &Clip) -> Option<PressLayer> {
+    let look = clip.meta.presses.clone().filter(|l| l.show)?;
+    Some(PressLayer { log: Arc::new(PressLog::read(&clip.path)?), look })
+}
+
 impl App {
     pub(super) fn sync_buttons(&mut self) {
         let s = &self.cfg.presses;
@@ -50,7 +55,7 @@ impl App {
         let hold = self.buttons.waiting.iter().map(|(_, from)| *from).chain(self.session.part_from).reduce(f64::min);
         self.buttons.rec.sync(s, recording, self.replay_secs(), hold);
         self.controller.watch(s.enabled && s.controller && recording);
-        let done = self.buttons.done.lock().map_or_default(|mut d| std::mem::take(&mut *d));
+        let done = std::mem::take(&mut *self.buttons.done.hold());
         for clip in done {
             self.buttons.waiting.retain(|(c, _)| *c != clip);
             if presses::sidecar(&clip).is_file() {
@@ -85,16 +90,9 @@ impl App {
                     log::warn("Buttons", format!("Couldn't save the buttons | {}", e.kind()));
                 }
             }
-            if let Ok(mut d) = done.lock() {
-                d.push(clip);
-            }
+            done.hold().push(clip);
             ctx.request_repaint();
         });
-    }
-
-    pub(super) fn press_layer(&self, clip: &Clip) -> Option<PressLayer> {
-        let look = clip.meta.presses.clone().filter(|l| l.show)?;
-        Some(PressLayer { log: Arc::new(PressLog::read(&clip.path)?), look })
     }
 
     pub(super) fn buttons_card(&mut self, ui: &mut egui::Ui) {

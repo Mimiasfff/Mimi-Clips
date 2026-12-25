@@ -37,6 +37,10 @@ impl App {
         tex
     }
 
+    pub(super) fn in_game(&self) -> bool {
+        self.games.game_now().is_some()
+    }
+
     pub(super) fn now_playing(&mut self, ui: &mut egui::Ui) {
         let game = if self.games_only() { self.games.game_now() } else { self.games.current() };
         let Some(game) = game else { return };
@@ -44,7 +48,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(t) = &icon {
-                ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(16.0)).corner_radius(CornerRadius::same(3)));
+                ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(16.0)).corner_radius(theme::corner(3)));
             }
             ui.label(RichText::new("Playing").font(font(11.5)).color(DIM()));
             ui.add(egui::Label::new(RichText::new(&game).font(font_semi(11.5)).color(GREEN())).truncate());
@@ -71,13 +75,13 @@ impl App {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
             let p = ui.painter();
             if sel {
-                p.rect_filled(rect, CornerRadius::same(R_SM), BG3());
+                p.rect_filled(rect, theme::corner(R_SM), BG3());
             } else if resp.hovered() {
-                p.rect_filled(rect, CornerRadius::same(R_SM), BG2());
+                p.rect_filled(rect, theme::corner(R_SM), BG2());
             }
             p.rect_filled(
                 Rect::from_center_size(rect.left_center() + Vec2::new(12.0, 0.0), Vec2::new(9.0, 7.0)),
-                CornerRadius::same(2),
+                theme::corner(2),
                 folder_color(&self.cfg.folders, f),
             );
             let galley = ui.painter().layout_no_wrap(f.clone(), font(13.0), if sel { WHITE() } else { TEXT() });
@@ -132,7 +136,7 @@ impl App {
     }
 
     pub(super) fn trash_clips(&mut self, paths: &[PathBuf]) {
-        let failed = self.lib.trash(paths);
+        let (gone, failed) = self.lib.trash(paths);
         for p in paths.iter().filter(|p| !p.exists()) {
             self.selected.remove(p);
             if self.editor.as_ref().is_some_and(|e| &e.clip.path == p) {
@@ -140,15 +144,18 @@ impl App {
                 self.view = View::Library;
             }
         }
-        let moved = paths.len() - failed.len();
-        match (moved, failed.first()) {
-            (_, Some(e)) => self.toast(format!("Couldn't trash {} clip(s): {e}", failed.len()), RED()),
-            (1, None) => self.toast("Moved to trash", DIM()),
-            (n, None) => self.toast(format!("Moved {n} clips to trash"), DIM()),
+        if let Some(e) = failed.first() {
+            self.toast(format!("Couldn't trash {} clip(s): {e}", failed.len()), RED());
+        }
+        match gone.len() {
+            0 => {}
+            1 => self.trashed(gone, "Moved to trash".into(), true),
+            n => self.trashed(gone, format!("Moved {n} clips to trash"), true),
         }
     }
 
     pub(super) fn selection_bar(&mut self, ui: &mut egui::Ui) {
+        let films = self.lib.clips.iter().filter(|c| self.selected.contains(&c.path) && !c.is_shot).count();
         let (paths, all_fav, has, size, common) = {
             let picked: Vec<&Clip> = self.lib.clips.iter().filter(|c| self.selected.contains(&c.path)).collect();
             let has: Vec<(String, bool)> = self
@@ -166,7 +173,7 @@ impl App {
         egui::Frame::new()
             .fill(BLUE().gamma_multiply(0.12))
             .stroke(Stroke::new(1.0, BLUE().gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(R_MD))
+            .corner_radius(theme::corner(R_MD))
             .inner_margin(egui::Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -175,7 +182,10 @@ impl App {
                     ui.label(RichText::new(format!("{} selected", paths.len())).font(font_bold(14.0)).color(WHITE()));
                     ui.label(RichText::new(human_size(size)).font(mono(12.0)).color(DIM()));
                     ui.add_space(8.0);
-                    if ui.button(if all_fav { "☆ Unfavorite" } else { "★ Favorite" }).clicked() {
+                    let (star, about) = if all_fav { ("☆", "Remove from favourites") } else { ("★", "Add to favourites") };
+                    let star = ui.button(star);
+                    theme::named(&star, about);
+                    if star.on_hover_text(about).clicked() {
                         act = Some("fav");
                     }
                     ui.menu_button("Folders", |ui| {
@@ -193,7 +203,7 @@ impl App {
                             ui.close();
                         }
                     });
-                    if ui.button("Change game…").clicked() {
+                    if ui.button("Game…").on_hover_text("Change which game they're from").clicked() {
                         act = Some("game");
                     }
                     if ui.button("Export…").on_hover_text("Export them all, one after another").clicked() {
@@ -202,20 +212,38 @@ impl App {
                     if ui.button("Copy").on_hover_text("Ctrl+C · paste into Discord, a chat or a folder").clicked() {
                         act = Some("copy");
                     }
-                    if ui.button(RichText::new("Move to trash…").color(RED())).clicked() {
+                    if films > 1 && ui.button("Sort").on_hover_text("Go through them one by one: keep, favourite, trash or post").clicked()
+                    {
+                        act = Some("sort");
+                    }
+                    if self.cfg.mix.montages && films > 0 {
+                        let more = ui.button("Montage").on_hover_text("All of them in one video, one after the other, with a song");
+                        if more.clicked() {
+                            act = Some("montage");
+                        }
+                    }
+                    if self.cfg.mix.angles && (2..=crate::mix::angles::MOST).contains(&films) {
+                        let same = ui.button("All angles").on_hover_text("The same moment from everyone in one video");
+                        if same.clicked() {
+                            act = Some("angles");
+                        }
+                    }
+                    if ui.button(RichText::new("Trash…").color(RED())).on_hover_text("Move them to the trash").clicked() {
                         act = Some("trash");
                     }
                     let font = egui::TextStyle::Button.resolve(ui.style());
                     let button = |text: &str| {
                         ui.painter().layout_no_wrap(text.into(), font.clone(), WHITE()).size().x + 2.0 * ui.spacing().button_padding.x + 8.0
                     };
-                    let spare = ui.available_size_before_wrap().x - button("Select all") - button("Clear");
+                    let spare = ui.available_size_before_wrap().x - button("Select all") - button("×");
                     if spare > 0.0 {
                         ui.add_space(spare);
                     }
                     let all = ui.button("Select all").on_hover_text("Ctrl+A · Ctrl+click adds one, Shift+click adds a range");
                     self.select_all |= all.clicked();
-                    if ui.button("Clear").on_hover_text("Esc").clicked() {
+                    let clear = ui.button("×");
+                    theme::named(&clear, "Clear");
+                    if clear.on_hover_text("Select nothing (Esc)").clicked() {
                         act = Some("clear");
                     }
                 });
@@ -235,6 +263,18 @@ impl App {
             Some("game") => self.edit = Some(Edit::Game(paths, common.unwrap_or_default())),
             Some("trash") => self.ask_trash(paths),
             Some("copy") => self.copy_files(&paths),
+            Some("sort") => {
+                self.sort_clips(paths.into_iter().rev().collect(), false);
+                self.selected.clear();
+            }
+            Some("montage") => {
+                self.open_montage(&paths);
+                self.selected.clear();
+            }
+            Some("angles") => {
+                self.open_angles(&paths);
+                self.selected.clear();
+            }
             Some("clear") => self.selected.clear(),
             _ => {}
         }
@@ -280,7 +320,7 @@ impl App {
         theme::dialog(ctx, "games-edit", 400.0, |ui| {
             ui.label(RichText::new(title).font(font_bold(18.0)));
             if let Edit::AddGame(p, _) = &edit {
-                ui.label(RichText::new(p.display().to_string()).font(mono(11.5)).color(DIM()));
+                ui.label(RichText::new(hide::path(p)).font(mono(11.5)).color(DIM()));
                 ui.label(
                     RichText::new("MimiClip will recognise this game whenever this file is running, and use its icon.")
                         .font(font(12.0))
@@ -310,7 +350,7 @@ impl App {
             }
             ui.add_space(8.0);
             theme::button_row(ui, |ui| {
-                if theme::primary_button(ui, button, BLUE(), !text.trim().is_empty() && !clash).clicked() {
+                if theme::primary_button(ui, button, GREEN(), !text.trim().is_empty() && !clash).clicked() {
                     commit = true;
                 }
                 if theme::ghost_button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -402,7 +442,7 @@ impl App {
                     }
                     (true, Some(g)) => {
                         if let Some(t) = self.game_icon(&ctx, &g) {
-                            ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(20.0)).corner_radius(CornerRadius::same(4)));
+                            ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(20.0)).corner_radius(theme::corner(4)));
                         }
                         theme::pill(ui, &g, BG0(), GREEN());
                         if self.games.game_now().as_ref() == Some(&g)
@@ -448,17 +488,17 @@ impl App {
                     let icon = self.game_icon(&ctx, &g.name);
                     match &icon {
                         Some(t) => {
-                            ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(28.0)).corner_radius(CornerRadius::same(5)));
+                            ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(28.0)).corner_radius(theme::corner(5)));
                         }
                         None => {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                            ui.painter().rect_filled(r, CornerRadius::same(5), BG3());
+                            ui.painter().rect_filled(r, theme::corner(5), BG3());
                             icons::paint(ui.painter(), Icon::Play, r.center(), 12.0, DIM());
                         }
                     }
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&g.name).font(font_semi(13.5)));
-                        ui.label(RichText::new(g.path.display().to_string()).font(mono(11.0)).color(FAINT()));
+                        ui.label(RichText::new(hide::path(&g.path)).font(mono(11.0)).color(FAINT()));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::ghost_button(ui, "Remove").clicked() {
@@ -475,7 +515,7 @@ impl App {
                 self.cfg.custom_games.remove(i);
                 self.sync_game_rules();
             }
-            if theme::primary_button(ui, "  Add a game…  ", BLUE(), true).clicked()
+            if theme::primary_button(ui, "Add a game…", PINK(), true).clicked()
                 && let Some(path) = rfd::FileDialog::new().set_title("Pick the game's program file").pick_file()
             {
                 let stem = path.file_stem().map_or_default(|s| s.to_string_lossy().replace(['_', '-', '.'], " "));

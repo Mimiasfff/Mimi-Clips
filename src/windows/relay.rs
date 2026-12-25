@@ -1,7 +1,8 @@
+use crate::hold::Hold;
 use std::{
     collections::VecDeque,
     io::{self, Write},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
 };
 
@@ -22,12 +23,6 @@ struct Waiting {
 struct Shared {
     waiting: Mutex<Waiting>,
     wake: Condvar,
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Waiting> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 pub struct Relay {
@@ -54,7 +49,7 @@ fn pass_on(shared: &Shared, pipe: &mut impl Write) -> bool {
         out.clear();
         {
             let idle = |w: &mut Waiting| !w.late && !w.closed && w.silent == 0 && w.sound.len() < GATHER;
-            let mut w = shared.wake.wait_while(shared.lock(), idle).unwrap_or_else(PoisonError::into_inner);
+            let mut w = shared.wake.wait_while(shared.waiting.hold(), idle).unwrap_or_else(PoisonError::into_inner);
             if w.late {
                 return true;
             }
@@ -71,7 +66,7 @@ fn pass_on(shared: &Shared, pipe: &mut impl Write) -> bool {
             return false;
         }
         if pipe.write_all(&out).is_err() {
-            shared.lock().closed = true;
+            shared.waiting.hold().closed = true;
             return false;
         }
     }
@@ -79,7 +74,7 @@ fn pass_on(shared: &Shared, pipe: &mut impl Write) -> bool {
 
 impl Write for Relay {
     fn write(&mut self, block: &[u8]) -> io::Result<usize> {
-        let mut w = self.shared.lock();
+        let mut w = self.shared.waiting.hold();
         if w.closed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -107,7 +102,7 @@ impl Write for Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.shared.lock().closed = true;
+        self.shared.waiting.hold().closed = true;
         self.shared.wake.notify_one();
     }
 }
@@ -127,7 +122,7 @@ mod tests {
     impl Write for Gate {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             let (lock, wake) = &*self.open;
-            drop(wake.wait_while(lock.lock().unwrap(), |open| !*open).unwrap());
+            drop(wake.wait_while(lock.hold(), |open| !*open).unwrap());
             self.heard.extend(data);
             Ok(data.len())
         }
@@ -151,7 +146,7 @@ mod tests {
         for n in 1..=count {
             relay.write_all(&n.to_le_bytes()).unwrap();
         }
-        *open.0.lock().unwrap() = true;
+        *open.0.hold() = true;
         open.1.notify_all();
         drop(relay);
         let heard = heard.recv_timeout(Duration::from_secs(5)).unwrap();

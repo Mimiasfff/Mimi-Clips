@@ -1,0 +1,41 @@
+/**
+ * @name Pure Black
+ * @author MimiClip
+ * @description Real black and very little else, made for OLED screens
+ * @version 1.0
+ */
+
+:root {
+  --background: #000000;
+  --panel: #000000;
+  --field: #121214;
+  --selected: #1e1e22;
+  --line: #2a2a2f;
+  --text: #dcdce0;
+  --text-bright: #ffffff;
+  --accent: #e8e8ee;
+  --accent-2: #9a9aa6;
+  --music: #b9b4d6;
+  --roundness: 0.8;
+  --ribbon: none;
+  --decorations: none;
+  --ears: off;
+}
+
+.sidebar {
+  border: 1px solid #1c1c20;
+}
+
+.card, .clip, .dialog, .header {
+  border: 1px solid #26262b;
+}
+
+.clip:hover {
+  background: #0c0c0e;
+  border-color: #6a6a74;
+}
+
+button.main {
+  background: #f2f2f5;
+  color: #000000;
+}

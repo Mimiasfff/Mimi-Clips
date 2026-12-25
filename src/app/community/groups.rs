@@ -30,11 +30,11 @@ enum Do {
     Leave(bool),
 }
 
-fn some(n: usize, one: &str, many: &str) -> String {
+pub(in crate::app) fn some(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn listed(mut names: Vec<String>) -> String {
+pub(super) fn listed(mut names: Vec<String>) -> String {
     match names.pop() {
         Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
         last => last.unwrap_or_default(),
@@ -60,7 +60,7 @@ fn tick_row(ui: &mut egui::Ui, pics: &mut Pictures, card: &Card, on: bool, look:
         return false;
     }
     let back = if on || resp.contains_pointer() { BG3() } else { BG2() };
-    ui.painter().rect_filled(rect, CornerRadius::same(R_MD), back);
+    ui.painter().rect_filled(rect, theme::corner(R_MD), back);
     look::paint_face(ui, pics, card, Pos2::new(rect.left() + 26.0, rect.center().y), 14.0, look, None);
     look::paint_name(ui, card, Pos2::new(rect.left() + 52.0, rect.center().y), 14.0, rect.width() - 100.0, look, back);
     let (p, c) = (ui.painter(), Pos2::new(rect.right() - 24.0, rect.center().y));
@@ -74,7 +74,7 @@ fn tick_row(ui: &mut egui::Ui, pics: &mut Pictures, card: &Card, on: bool, look:
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn ticks(ui: &mut egui::Ui, pics: &mut Pictures, friends: &[Card], picked: &mut Vec<String>, most: usize, look: &Look) {
+pub(super) fn ticks(ui: &mut egui::Ui, pics: &mut Pictures, friends: &[Card], picked: &mut Vec<String>, most: usize, look: &Look) {
     egui::ScrollArea::vertical().id_salt("ticks").max_height(230.0).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         for f in friends {
@@ -110,8 +110,8 @@ impl App {
         if self.community.chats.is_some() {
             self.load_chats();
         }
-        let text = format!("{by} invited you to {name}");
-        self.toast(text.clone(), BLUE());
+        let text = format!("{} invited you to {}", hide::name(by), if hide::on() { "a group" } else { name });
+        self.say_who(text.clone(), BLUE());
         self.pop_up(self.cfg.account.notify_requests && !self.window_focused, "Group invite", &text);
     }
 
@@ -153,7 +153,7 @@ impl App {
         let free = !self.community.working("/v1/chat/group/answer");
         let Community { asks, pics, .. } = &mut self.community;
         for a in asks.iter() {
-            egui::Frame::new().fill(BG1()).stroke(Stroke::new(1.0, PINK())).corner_radius(CornerRadius::same(R_MD)).inner_margin(10).show(
+            egui::Frame::new().fill(BG1()).stroke(Stroke::new(1.0, PINK())).corner_radius(theme::corner(R_MD)).inner_margin(10).show(
                 ui,
                 |ui| {
                     ui.set_width(ui.available_width());
@@ -451,7 +451,7 @@ impl App {
             }
             Do::TakeBack(who) => {
                 let body = json!({ "key": key, "person": who });
-                self.tell_server("/v1/chat/group/remove", &who.clone(), body, move |app| app.chat_group_changed(&key));
+                self.tell_server("/v1/chat/group/remove", &who, body, move |app| app.chat_group_changed(&key));
             }
             Do::Remove(card) => {
                 let title = format!("Remove {} from the group?", card.shown());
@@ -468,11 +468,11 @@ impl App {
                 });
             }
             Do::Leave(wipe) => {
-                let said = format!("You left {}", g.name);
+                let name = g.name.clone();
                 self.tell_server("/v1/chat/group/leave", &key.clone(), json!({ "key": key, "wipe": wipe }), move |app| {
                     app.close_group(&key);
                     app.load_chats();
-                    app.toast(said, WHITE());
+                    app.toast(format!("You left {}", if hide::on() { "the group" } else { &name }), WHITE());
                 });
             }
         }

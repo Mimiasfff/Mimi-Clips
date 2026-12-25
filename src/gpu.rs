@@ -1,3 +1,4 @@
+use crate::hold::Hold;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,14 +192,12 @@ impl Meter {
             std::thread::spawn(move || {
                 let Ok(mut sampler) = sampler.try_lock() else { return };
                 let now = sampler.sample(recorder, gpu.as_ref());
-                if let Ok(mut usage) = usage.lock() {
-                    *usage = now;
-                }
+                *usage.hold() = now;
                 c.request_repaint();
             });
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        self.usage.lock().map(|u| u.clone()).unwrap_or_default()
+        self.usage.hold().clone()
     }
 }
 

@@ -1,0 +1,51 @@
+/**
+ * @name Sunset Drive
+ * @author MimiClip
+ * @description Orange to violet with buttons that glow
+ * @version 1.0
+ */
+
+:root {
+  --background: #1d0f2b;
+  --panel: rgba(24, 10, 38, 0.72);
+  --field: #34194a;
+  --text: #fbeef6;
+  --accent: #ff9a5c;
+  --accent-2: #ff6fae;
+  --music: #c79bff;
+  --roundness: 1.1;
+  --ribbon: #ffd166, #ff9a5c, #ff6fae, #a45cff;
+  --decorations: stars, waves;
+  --ears: off;
+}
+
+body {
+  background: linear-gradient(180deg, #2a1140 0%, #5a1f56 62%, #a0425a 100%);
+}
+
+.sidebar {
+  background: linear-gradient(180deg, #1c0c2c, #30123f);
+}
+
+.card, .clip {
+  border: 1px solid rgba(255, 154, 92, 0.22);
+}
+
+.clip:hover {
+  border-color: #ff9a5c;
+  box-shadow: 0 6px 24px rgba(255, 111, 174, 0.40);
+}
+
+.dialog, .menu {
+  background: #2b1440;
+}
+
+button.main {
+  background: linear-gradient(90deg, #ff9a5c, #ff6fae);
+  color: #2a0d24;
+  box-shadow: 0 4px 20px rgba(255, 111, 174, 0.45);
+}
+
+.nav.selected {
+  background: linear-gradient(90deg, rgba(255, 154, 92, 0.35), rgba(255, 111, 174, 0.10));
+}

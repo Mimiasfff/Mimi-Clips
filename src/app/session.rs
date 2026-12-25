@@ -62,9 +62,7 @@ impl App {
         let (done, ctx) = (self.session.recovering.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             for part in files.iter().filter_map(|f| recover(f)) {
-                if let Ok(mut d) = done.lock() {
-                    d.push(part);
-                }
+                done.hold().push(part);
                 ctx.request_repaint();
             }
         });
@@ -141,7 +139,7 @@ impl App {
     }
 
     pub(super) fn poll_session(&mut self, ctx: &egui::Context) {
-        let recovered = self.session.recovering.lock().map_or_default(|mut r| std::mem::take(&mut *r));
+        let recovered = std::mem::take(&mut *self.session.recovering.hold());
         for part in recovered {
             self.on_recorded(part);
             self.toast("Recovered a recording that was cut off", GREEN());
@@ -224,6 +222,7 @@ impl App {
         let Some((path, size)) = self.store_clip(&part.path, &game, " session") else { return };
         log::info("Session", format!("Recording saved | {} | {} tracks", human_size(size), part.tracks.len()));
         self.lib.add_new(&path, ClipMeta { game: game.clone(), tracks: part.tracks, marks, session: true, ..Default::default() });
+        self.note_match(&path, part.seconds);
         if let Some(from) = part.started {
             self.cut_cam_for(&path, cam::CamTime::Started(from));
             self.save_buttons_for(&path, cam::CamTime::Started(from));
@@ -269,7 +268,7 @@ impl App {
             }
             theme::switch(ui, &mut s.notify, "Tell me when recording starts and stops");
             ui.add_space(6.0);
-            egui::Grid::new("session").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "session", |ui| {
                 let minutes = |v: f64, off: &str| match v as u32 {
                     0 => off.to_string(),
                     m if m % 60 == 0 => format!("{} h", m / 60),

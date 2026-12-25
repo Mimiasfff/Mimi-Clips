@@ -3,25 +3,100 @@ use super::*;
 use crate::export::{self, Edit, ExportSettings, Preset};
 use crate::social::pictures::{fits, preview};
 use crate::social::{KINDS, WHO, files};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const COVER_BYTES: u64 = 3 << 20;
-const CONFIG_BYTES: usize = 64 * 1024;
+pub(super) const CONFIG_BYTES: usize = 64 * 1024;
+pub(super) const LONG_THEME: &str = "This theme is too long to post. The most is 64 KB.";
 const TOO_BIG: &str = "That file is too big. Config files can be 64 KB.";
 const CONFIG_ENDS: [&str; 10] = ["cfg", "con", "ini", "json", "mimiclip", "toml", "txt", "vdf", "xml", "yaml"];
+const THEME_END: &str = "css";
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct More {
+    talk: String,
+    watch: bool,
+    found: bool,
+    matched: Vec<String>,
+    people: Vec<Card>,
+}
+
+impl More {
+    fn put(&self, body: &mut Json, clip: bool) {
+        if !self.talk.is_empty() {
+            body["talk"] = self.talk.clone().into();
+        }
+        if clip && self.watch {
+            body["watch"] = true.into();
+        }
+        if clip && self.found && !self.matched.is_empty() {
+            body["match"] = self.matched.clone().into();
+        }
+        if !self.people.is_empty() {
+            body["people"] = self.people.iter().map(|p| p.key.clone()).collect::<Vec<_>>().into();
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Words {
+    pub title: String,
+    pub text: String,
+    pub game: String,
+    pub who: String,
+    pub more: More,
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Goes {
-    Post { title: String, text: String, game: String, who: String },
-    Chat { to: String, name: String, text: String },
+    Post(Box<Words>),
+    Chat { to: String, name: String, text: String, answers: Option<i64> },
 }
 
 pub(super) struct Parcel {
-    along: Along,
-    edit: Option<Edit>,
-    goes: Goes,
-    since: Instant,
+    pub along: Along,
+    pub edit: Option<Edit>,
+    pub goes: Goes,
+    pub since: Instant,
+    pub held: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Fit {
+    pub most_mb: u32,
+    pub mbps: u32,
+}
+
+impl Fit {
+    fn preset(self, secs: f64) -> Preset {
+        Preset::About { mb: self.mb(secs), most: self.most() }
+    }
+
+    fn most(self) -> f64 {
+        f64::from(self.most_mb) * 0.98
+    }
+
+    fn mb(self, secs: f64) -> f64 {
+        if self.mbps == 0 { self.most() } else { self.most().min((secs * f64::from(self.mbps) / 8.0).max(1.0)) }
+    }
+
+    fn is_too_big(self, clip: &Clip) -> bool {
+        clip.size > u64::from(self.most_mb) << 20
+    }
+
+    fn is_worth_it(self, clip: &Clip) -> bool {
+        let (size, goal) = (clip.size as f64, self.mb(clip.duration()) * 1e6);
+        self.mbps > 0 && size > goal * 1.25 && size - goal > 2e6
+    }
+
+    fn says(self, clip: &Clip) -> String {
+        let goal = human_size((self.mb(clip.duration()) * 1e6) as u64);
+        format!("It's {}, so a smaller copy of about {goal} goes instead.", human_size(clip.size))
+    }
 }
 
 enum Stage {
@@ -37,10 +112,25 @@ struct Active {
     temps: Vec<PathBuf>,
 }
 
-#[derive(Default)]
 pub(super) struct Parcels {
-    queue: VecDeque<Parcel>,
+    pub queue: VecDeque<Parcel>,
     active: Option<Active>,
+    pub held: Vec<later::Held>,
+}
+
+impl Parcels {
+    pub(super) fn new() -> Parcels {
+        Parcels { queue: VecDeque::new(), active: None, held: later::load() }
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.active.is_some() || !self.queue.is_empty()
+    }
+
+    pub(super) fn answers(&self, ask: i64) -> bool {
+        let mut all = self.active.iter().map(|a| &a.parcel).chain(&self.queue);
+        all.any(|p| matches!(p.goes, Goes::Chat { answers, .. } if answers == Some(ask)))
+    }
 }
 
 impl Drop for Parcels {
@@ -58,6 +148,7 @@ impl Drop for Parcels {
 enum What {
     #[default]
     Clip,
+    Theme,
     Setup,
     Config,
 }
@@ -72,9 +163,26 @@ pub(super) struct Dialog {
     game: String,
     who: String,
     config: String,
+    more: More,
+    waits: bool,
     sections: Vec<bool>,
     named: bool,
     trouble: Option<String>,
+    said: String,
+    pub theme: Option<String>,
+    pub done: bool,
+}
+
+impl Dialog {
+    pub fn take_words(&mut self, title: &str, text: &str) {
+        if !self.named {
+            self.title = title.chars().take(100).collect();
+        }
+        if self.text == self.said {
+            self.said = text.into();
+            self.text = self.said.clone();
+        }
+    }
 }
 
 fn copies() -> PathBuf {
@@ -98,14 +206,13 @@ pub(super) fn fresh_copy(end: &str) -> Result<PathBuf, String> {
     Ok(copies().join(format!("{stamp}-{n}.{end}")))
 }
 
-pub(super) fn copy_reason(clip: &Clip, most_mb: u32) -> Option<String> {
+pub(super) fn copy_reason(clip: &Clip, fit: Fit) -> Option<String> {
     let probe = clip.meta.probe.as_ref()?;
-    let shown = |on: Option<bool>| on.unwrap_or(false);
-    if clip.size > u64::from(most_mb) << 20 {
-        return Some(format!("It's {}, so a copy of {most_mb} MB or less goes instead.", human_size(clip.size)));
+    if fit.is_too_big(clip) {
+        return Some(fit.says(clip));
     }
-    if shown(clip.meta.webcam.as_ref().map(|l| l.show)) || shown(clip.meta.presses.as_ref().map(|l| l.show)) {
-        return Some("Your webcam or buttons are shown on this clip, so a copy with them on it goes instead.".into());
+    if let Some(why) = clip.drawn_on() {
+        return Some(why.into());
     }
     if probe.audio_streams > 1 {
         return Some("Its sound tracks are mixed into one, so everyone hears all of it.".into());
@@ -115,7 +222,10 @@ pub(super) fn copy_reason(clip: &Clip, most_mb: u32) -> Option<String> {
     }
     let mp4 = clip.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) && !probe.odd;
     let played = matches!(probe.vcodec.as_str(), "h264" | "hevc" | "av1");
-    (!mp4 || !played).then(|| "Not everyone could play it as it is, so an H.264 copy goes instead.".into())
+    if !mp4 || !played {
+        return Some("Not everyone could play it as it is, so an H.264 copy goes instead.".into());
+    }
+    fit.is_worth_it(clip).then(|| fit.says(clip))
 }
 
 pub(super) fn too_long(seconds: f64, most_minutes: u32, ours: bool) -> Option<String> {
@@ -124,7 +234,7 @@ pub(super) fn too_long(seconds: f64, most_minutes: u32, ours: bool) -> Option<St
     (seconds > f64::from(most) * 60.0).then(|| format!("Clips can be {most} minutes at most. {way} the part you like."))
 }
 
-pub(super) fn worrying(text: &str) -> Option<&'static str> {
+fn worrying(text: &str) -> Option<&'static str> {
     let small = text.to_lowercase();
     let words =
         ["password", "rcon_", "sv_password", "token", "api_key", "apikey", "secret", "session_id", "@gmail", "@outlook", "@hotmail"];
@@ -139,16 +249,28 @@ pub(super) fn worrying(text: &str) -> Option<&'static str> {
     })
 }
 
+fn post_name(title: &str, end: &str) -> String {
+    let kept: String = title.chars().map(|c| if c.is_alphanumeric() || " ._()-".contains(c) { c } else { ' ' }).collect();
+    let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = words.trim_start_matches(|c: char| !c.is_alphanumeric()).chars().take(48).collect();
+    let short = short.trim_end_matches(['.', ' ']);
+    format!("{}.{end}", if short.is_empty() { "MimiClip" } else { short })
+}
+
 pub(super) fn config_name(name: &str) -> Option<String> {
     let name: String = name.chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).take(60).collect();
     let end = name.rsplit_once('.').map(|(_, e)| e.to_lowercase())?;
-    CONFIG_ENDS.contains(&end.as_str()).then_some(name)
+    (CONFIG_ENDS.contains(&end.as_str()) || end == THEME_END).then_some(name)
 }
 
 impl App {
     pub(super) fn most_mb(&self) -> u32 {
         let most = self.accounts.about.as_ref().map_or(100, |a| (a.clip_bytes >> 20).max(1) as u32);
         self.cfg.account.post_mb.clamp(5, most)
+    }
+
+    pub(super) fn fit(&self) -> Fit {
+        Fit { most_mb: self.most_mb(), mbps: self.cfg.account.post_mbps }
     }
 
     pub(super) fn most_minutes(&self) -> u32 {
@@ -160,12 +282,46 @@ impl App {
         self.share_file(newest);
     }
 
+    pub(super) fn post_a_theme(&mut self, id: Option<&str>) {
+        self.share_file(None);
+        let Some(mut d) = self.community.sharing.take() else { return };
+        d.what = What::Theme;
+        self.choose_theme(&mut d, id);
+        self.community.sharing = Some(d);
+    }
+
     #[cfg(debug_assertions)]
-    pub(super) fn dev_share(&mut self, setup: bool) {
-        self.open_share();
-        if let Some(d) = self.community.sharing.as_mut().filter(|_| setup) {
-            d.what = What::Setup;
+    pub(super) fn dev_share(&mut self, which: &str) -> bool {
+        match which {
+            "theme" => self.post_a_theme(None),
+            "waiting" => {
+                self.games.pretend(Some("Rocket League"));
+                let Some(clip) = self.lib.clips.first().cloned() else { return false };
+                for title in ["Ace on the last round", "Triple save", "Two more", "And another"] {
+                    self.hold(clip.path.clone(), false, None, Words { title: title.into(), ..Default::default() });
+                }
+                self.held_failed(2, "You can post 20 clips an hour. Try again later.");
+            }
+            "playing" => {
+                self.games.pretend(Some("Rocket League"));
+                return self.dev_share("clip");
+            }
+            "clip" => {
+                let Some(clip) = self.lib.clips.iter().find(|c| c.meta.probe.is_some()).cloned() else { return false };
+                self.lib.update_meta(&clip.path, |m| m.matched = vec!["ab".repeat(16)]);
+                self.share_clip(&clip);
+                if let Some(d) = &mut self.community.sharing {
+                    d.who = "public".into();
+                }
+            }
+            _ => {
+                self.open_share();
+                if let Some(d) = self.community.sharing.as_mut().filter(|_| which == "setup") {
+                    d.what = What::Setup;
+                }
+            }
         }
+        true
     }
 
     pub(in crate::app) fn share_clip(&mut self, clip: &Clip) {
@@ -176,12 +332,40 @@ impl App {
         self.share_file(Some(clip.path.clone()));
     }
 
-    fn share_file(&mut self, file: Option<PathBuf>) {
+    pub(super) fn share_file(&mut self, file: Option<PathBuf>) {
         let known = WHO.iter().find(|(w, _)| *w == self.cfg.account.post_who);
         let who = known.unwrap_or(&WHO[0]).0.to_string();
-        let mut d = Dialog { who, sections: vec![true; crate::setup::SECTIONS.len()], ..Default::default() };
+        let a = &self.cfg.account;
+        let more = More { talk: self.usual_talk(), watch: a.post_watch, found: a.post_found, ..Default::default() };
+        let sections = vec![true; crate::setup::SECTIONS.len()];
+        let mut d = Dialog { who, more, waits: a.post_waits, sections, ..Default::default() };
         self.choose(&mut d, file);
         self.community.sharing = Some(d);
+    }
+
+    pub(super) fn share_again(&mut self, file: PathBuf, edit: Option<Edit>, words: Words, why: &str) -> bool {
+        let free = self.community.sharing.is_none() && self.community.aside.is_none();
+        if free {
+            self.share_file(Some(file));
+            if let Some(d) = &mut self.community.sharing {
+                (d.title, d.text, d.game, d.who, d.more, d.named) = (words.title, words.text, words.game, words.who, words.more, true);
+                d.edit = edit;
+                d.trouble = Some(why.to_string()).filter(|w| !w.is_empty());
+            }
+        }
+        free
+    }
+
+    fn is_young(&self) -> bool {
+        self.accounts.me.as_ref().is_some_and(|m| !m.adult)
+    }
+
+    fn usual_talk(&self) -> String {
+        if !self.has_talk() {
+            return String::new();
+        }
+        let all = watch::who_talks(self.is_young());
+        all.iter().find(|(w, _)| *w == self.cfg.account.post_talk).unwrap_or(&all[0]).0.into()
     }
 
     fn choose(&self, d: &mut Dialog, file: Option<PathBuf>) {
@@ -200,6 +384,14 @@ impl App {
         }
         d.file = file;
         d.trouble = None;
+    }
+
+    pub(in crate::app) fn might_post(&self) -> bool {
+        self.community.sharing.is_some() || self.posts.is_asking() || (self.view == View::Community && self.window_focused)
+    }
+
+    pub(in crate::app) fn is_in_a_post(&self, clip: &Path) -> bool {
+        [&self.community.sharing, &self.community.aside].into_iter().flatten().any(|d| d.file.as_deref() == Some(clip))
     }
 
     pub(in crate::app) fn post_waits(&self) -> bool {
@@ -244,21 +436,22 @@ impl App {
     }
 
     pub(super) fn send_parcel(&mut self, along: Along, edit: Option<Edit>, goes: Goes) {
-        self.community.parcels.queue.push_back(Parcel { along, edit, goes, since: Instant::now() });
+        self.community.parcels.queue.push_back(Parcel { along, edit, goes, since: Instant::now(), held: None });
     }
 
     pub(super) fn poll_parcels(&mut self) {
+        self.poll_held();
         enum Next {
             Send(PathBuf),
             Ended(Result<Json, Trouble>),
         }
         let next = self.community.parcels.active.as_mut().and_then(|a| match &a.stage {
-            Stage::Fitting(job) => match job.status.lock().ok().and_then(|s| s.done.clone()) {
+            Stage::Fitting(job) => match job.done() {
                 Some(Ok((path, _))) => {
                     a.temps.push(path.clone());
                     Some(Next::Send(path))
                 }
-                Some(Err(e)) => Some(Next::Ended(Err(Trouble::from(e)))),
+                Some(Err(e)) => Some(Next::Ended(Err(Trouble::here(e)))),
                 None => None,
             },
             Stage::Sending { answer, .. } => answer.try_recv().ok().map(Next::Ended),
@@ -301,13 +494,13 @@ impl App {
         if let Some(why) = too_long(secs, self.most_minutes(), !parcel.along.is_outside()) {
             return self.not_sent(parcel, why);
         }
-        let most = self.most_mb();
-        if edit.is_none() && copy_reason(&clip, most).is_none() {
+        let fit = self.fit();
+        if edit.is_none() && copy_reason(&clip, fit).is_none() {
             return self.send_as_it_is(parcel);
         }
         let Some(probe) = &clip.meta.probe else { return };
         let gentle = self.cfg.account.gentle && self.games.game_now().is_some();
-        let plain = ExportSettings { gentle, ..self.copy_settings(&clip, Preset::Target(f64::from(most) * 0.98), Codec::H264) };
+        let plain = ExportSettings { gentle, ..self.copy_settings(&clip, fit.preset(secs), Codec::H264) };
         let edit = match edit {
             Some(e) => Edit { settings: ExportSettings { look: e.settings.look, ..plain }, ..e },
             None => Edit::whole(probe, plain),
@@ -328,7 +521,11 @@ impl App {
     }
 
     fn words_back(&mut self, mut parcel: Parcel, why: &str) {
+        if let Some(id) = parcel.held {
+            return self.held_failed(id, why);
+        }
         match parcel.goes {
+            Goes::Chat { answers: Some(_), .. } => {}
             Goes::Chat { to, text, .. } => {
                 self.give_back(&to, &text);
                 if parcel.along.trouble().is_none() {
@@ -336,15 +533,7 @@ impl App {
                     self.attach(&to, along::Attach::File(parcel.along));
                 }
             }
-            Goes::Post { title, text, game, who } if self.community.sharing.is_none() && self.community.aside.is_none() => {
-                self.share_file(Some(parcel.along.file.clone()));
-                if let Some(d) = &mut self.community.sharing {
-                    (d.title, d.text, d.game, d.who, d.named) = (title, text, game, who, true);
-                    d.edit = parcel.edit;
-                    d.trouble = Some(why.into());
-                }
-            }
-            Goes::Post { .. } => {}
+            Goes::Post(words) => _ = self.share_again(parcel.along.file.clone(), parcel.edit, *words, why),
         }
     }
 
@@ -382,9 +571,11 @@ impl App {
             Ok(v) => {
                 log::info("Account", format!("Sent a {}", if a.parcel.along.is_shot { "picture" } else { "clip" }));
                 match &a.parcel.goes {
-                    Goes::Post { who, .. } => {
-                        self.posted(v["id"].as_str().unwrap_or_default(), who);
+                    Goes::Post(w) if a.parcel.held.is_some() => {
+                        self.community.walls().into_iter().for_each(feed::Feed::again);
+                        self.held_is_up(a.parcel.held, &w.title);
                     }
+                    Goes::Post(w) => self.posted(v["id"].as_str().unwrap_or_default(), &w.who, v["watch"].as_str()),
                     Goes::Chat { .. } => {
                         if let Ok(m) = serde_json::from_value(v["message"].clone()) {
                             self.message_came(m);
@@ -392,7 +583,15 @@ impl App {
                     }
                 }
             }
-            Err(_) if a.cancel.load(Ordering::Relaxed) => self.toast("Stopped sending", DIM()),
+            Err(_) if a.cancel.load(Ordering::Relaxed) => {
+                self.toast("Stopped sending", DIM());
+                if let Some(id) = a.parcel.held {
+                    self.held_failed(id, "Stopped");
+                }
+            }
+            Err(t) if a.parcel.held.is_some() && matches!(t.code.as_str(), "offline" | "server" | "busy" | "slow") => {
+                self.held_waits(a.parcel.held);
+            }
             Err(t) => {
                 self.words_back(a.parcel, &t.message);
                 self.refused("send", t);
@@ -400,9 +599,12 @@ impl App {
         }
     }
 
-    fn posted(&mut self, id: &str, who: &str) {
-        self.community.feed.again();
-        if who == "link" && social::valid_post(id) {
+    fn posted(&mut self, id: &str, who: &str, watch: Option<&str>) {
+        self.community.walls().into_iter().for_each(feed::Feed::again);
+        if let Some(link) = watch.filter(|l| self.is_watch_link(l)) {
+            self.ctx.copy_text(link.to_string());
+            self.toast("Posted. Its watch link is copied, ready to paste.", GREEN());
+        } else if who == "link" && social::valid_post(id) {
             self.ctx.copy_text(id.to_string());
             self.toast("Posted. Its code is copied: give it to the people who may see it.", GREEN());
         } else {
@@ -411,14 +613,15 @@ impl App {
     }
 
     pub(super) fn parcel_progress(&mut self, ui: &mut egui::Ui) {
+        self.held_rows(ui);
         let Some(a) = &self.community.parcels.active else { return };
         let to = match &a.parcel.goes {
-            Goes::Post { .. } => "Posting".to_string(),
+            Goes::Post(_) => "Posting".to_string(),
             Goes::Chat { name, .. } => format!("Sending to {name}"),
         };
         let text = match &a.stage {
             Stage::Ready => to,
-            Stage::Fitting(job) => format!("{to} · making the copy · {:.0} %", job.status.lock().map_or(0.0, |s| s.progress) * 100.0),
+            Stage::Fitting(job) => format!("{to} · making the copy · {:.0} %", job.progress() * 100.0),
             Stage::Sending { done, size, .. } => {
                 let done = done.load(Ordering::Relaxed);
                 format!("{to} · sending · {:.0} %", if *size == 0 { 0.0 } else { (done as f64 / *size as f64 * 100.0).min(100.0) })
@@ -437,7 +640,7 @@ impl App {
             a.cancel.store(true, Ordering::Relaxed);
             if let Stage::Fitting(job) = &a.stage {
                 job.cancel();
-                self.parcel_ended(Err(Trouble::from("Stopped".to_string())));
+                self.parcel_ended(Err(Trouble::from(crate::net::STOPPED.to_string())));
             }
         }
     }
@@ -445,18 +648,25 @@ impl App {
     pub(super) fn share_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.community.sharing.take() else { return };
         let (mut keep, mut send, mut edit) = (true, false, false);
+        let mut kinds = vec![
+            (What::Clip, "A clip or screenshot"),
+            (What::Theme, "A theme"),
+            (What::Setup, "Your setup"),
+            (What::Config, "A game config"),
+        ];
+        kinds.retain(|k| k.0 != What::Theme || self.cant_post_themes().is_none());
         let shown = theme::dialog(ctx, "community-share", 520.0, |ui| {
             ui.label(RichText::new("Post something").font(font_bold(18.0)).color(WHITE()));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (what, label) in [(What::Clip, "A clip or screenshot"), (What::Setup, "Your setup"), (What::Config, "A game config")] {
+                for (what, label) in kinds {
                     if theme::choice(ui, label, d.what == what).clicked() && d.what != what {
+                        d.take_words(if what == What::Setup { "My MimiClip setup" } else { "" }, "");
                         d.what = what;
-                        d.trouble = None;
                         d.config.clear();
-                        (d.file, d.edit) = (None, None);
-                        if !d.named {
-                            d.title = if what == What::Setup { "My MimiClip setup".into() } else { String::new() };
+                        (d.trouble, d.file, d.edit, d.theme) = (None, None, None, None);
+                        if what == What::Theme {
+                            self.choose_theme(&mut d, None);
                         }
                     }
                 }
@@ -464,26 +674,49 @@ impl App {
             ui.add_space(8.0);
             match d.what {
                 What::Clip => edit = self.pick_clip(ui, &mut d),
+                What::Theme => self.pick_theme(ui, &mut d),
                 What::Setup => self.pick_setup(ui, &mut d),
                 What::Config => pick_config(ui, &mut d),
             }
             ui.add_space(8.0);
+            let nothing = d.what == What::Theme && self.looks.themes().is_empty();
+            if nothing {
+                keep = !theme::ghost_button(ui, "Cancel").clicked();
+                return;
+            }
             egui::Grid::new("share-words").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
                 let title = egui::TextEdit::singleline(&mut d.title).char_limit(100).desired_width(380.0);
                 d.named |= theme::field_row(ui, "Title", title).changed();
                 let about =
                     egui::TextEdit::multiline(&mut d.text).char_limit(1000).desired_rows(2).desired_width(380.0).hint_text("Optional");
                 theme::field_row(ui, "Description", about);
-                let game = egui::TextEdit::singleline(&mut d.game).char_limit(60).desired_width(240.0).hint_text("Optional");
-                theme::field_row(ui, "Game", game);
+                if d.what != What::Theme {
+                    let game = egui::TextEdit::singleline(&mut d.game).char_limit(60).desired_width(240.0).hint_text("Optional");
+                    theme::field_row(ui, "Game", game);
+                }
                 ui.label("Who sees it");
                 if let Some(who) = pick(ui, "share-who", 260.0, &WHO, &d.who) {
                     d.who = who.into();
                 }
                 ui.end_row();
+                if !d.more.talk.is_empty() && d.who != "private" {
+                    ui.label("Who can comment");
+                    if let Some(talk) = pick(ui, "share-talk", 260.0, &watch::who_talks(self.is_young()), &d.more.talk) {
+                        d.more.talk = talk.into();
+                    }
+                    ui.end_row();
+                }
             });
             if d.who == "public" {
                 note(ui, "Anyone with a MimiClip account can see this, and could save it.");
+            }
+            if d.what == What::Clip && d.who != "private" {
+                self.share_more(ui, &mut d);
+            }
+            if let Some(game) = self.games.game_now().filter(|_| d.what == What::Clip && d.file.is_some()) {
+                theme::switch(ui, &mut d.waits, format!("Wait until {game} is closed")).on_hover_text(
+                    "Uploading can slow your game down. It goes up by itself afterwards, even if you turn your PC off first.",
+                );
             }
             if let Some(t) = &d.trouble {
                 ui.label(RichText::new(t).color(PINK()));
@@ -491,7 +724,12 @@ impl App {
             ui.add_space(8.0);
             let busy = self.community.working("/v1/posts");
             theme::button_row(ui, |ui| {
-                let ready = !busy && !d.title.trim().is_empty() && (d.what != What::Clip || d.file.is_some());
+                let picked = match d.what {
+                    What::Clip => d.file.is_some(),
+                    What::Theme => d.theme.is_some(),
+                    _ => true,
+                };
+                let ready = !busy && !d.title.trim().is_empty() && picked;
                 send = theme::primary_button(ui, "Post", PINK(), ready).clicked();
                 if theme::ghost_button(ui, "Cancel").clicked() {
                     keep = false;
@@ -510,15 +748,68 @@ impl App {
                 Err(e) => d.trouble = Some(e),
             }
         }
-        if keep && !shown.should_close() {
+        if keep && !d.done && !shown.should_close() {
             self.community.sharing = Some(d);
+        }
+    }
+
+    fn clip_of(&self, d: &Dialog) -> Option<&Clip> {
+        let file = d.file.as_ref().filter(|_| d.what == What::Clip)?;
+        self.lib.clips.iter().find(|c| c.path == *file && !c.is_shot)
+    }
+
+    fn share_more(&mut self, ui: &mut egui::Ui, d: &mut Dialog) {
+        let about = self.accounts.about.clone().unwrap_or_default();
+        let (clip, matched) = self.clip_of(d).map_or((false, false), |c| (true, !c.meta.matched.is_empty()));
+        if clip && about.watch {
+            theme::switch(ui, &mut d.more.watch, "Make a watch link")
+                .on_hover_text("Anyone with the link can watch this clip, in a browser or right inside Discord, without an account.");
+        }
+        if matched && about.found && d.who == "public" {
+            theme::switch(ui, &mut d.more.found, "Let people from this match find it").on_hover_text(
+                "Players from this match who look for their own clips can see it there. Their name only shows on it if you both agree.",
+            );
+        }
+        if about.talk && d.file.is_some() {
+            let friends: Vec<Card> = self.friends().into_iter().filter(|f| !d.more.people.iter().any(|p| p.key == f.key)).collect();
+            let any = !friends.is_empty() || !d.more.people.is_empty();
+            let open = any.then(|| self.streamer.uncover(ui, "share-tags", "Tags are")).flatten();
+            if open.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    d.more
+                        .people
+                        .retain(|p| !theme::chip(ui, &format!("{}  ✕", p.shown()), BLUE()).on_hover_text("Don't tag them").clicked());
+                    if !friends.is_empty() && d.more.people.len() < 12 {
+                        d.more.people.extend(talk::pick_friend(ui, &friends));
+                    }
+                });
+            }
+        }
+        if clip && about.quiet_days > 0 {
+            note(
+                ui,
+                &format!(
+                    "If nobody opens, likes or comments on this clip within {} days, it's removed from Community. The file on your PC stays.",
+                    about.quiet_days
+                ),
+            );
         }
     }
 
     fn send_share(&mut self, d: &Dialog) -> Result<(), String> {
         let (title, text, game) = (d.title.trim().to_string(), d.text.trim().to_string(), d.game.trim().to_string());
         self.cfg.account.post_who.clone_from(&d.who);
+        if !d.more.talk.is_empty() {
+            self.cfg.account.post_talk.clone_from(&d.more.talk);
+        }
         self.cfg.save();
+        let (private, public, clip) = (d.who == "private", d.who == "public", self.clip_of(d));
+        let more = More {
+            watch: d.more.watch && !private && clip.is_some(),
+            matched: clip.filter(|_| public && d.more.found).map(|c| c.meta.matched.clone()).unwrap_or_default(),
+            people: if private { vec![] } else { d.more.people.clone() },
+            ..d.more.clone()
+        };
         if d.what == What::Clip {
             let file = d.file.clone().ok_or("Pick a clip or a screenshot first.")?;
             let clip = self.lib.clips.iter().find(|c| c.path == file);
@@ -531,12 +822,26 @@ impl App {
             if let Some(why) = too_long(seconds, self.most_minutes(), true).filter(|_| !is_shot) {
                 return Err(why);
             }
-            self.send_parcel(Along::plain(file, is_shot), d.edit.clone(), Goes::Post { title, text, game, who: d.who.clone() });
+            let words = Words { title, text, game, who: d.who.clone(), more };
+            self.sort_posted(&file);
+            match self.games.game_now().filter(|_| d.waits) {
+                Some(open) => {
+                    self.hold(file, is_shot, d.edit.clone(), words);
+                    self.toast(format!("It goes up once {open} is closed"), BLUE());
+                }
+                None => self.send_parcel(Along::plain(file, is_shot), d.edit.clone(), Goes::Post(Box::new(words))),
+            }
             return Ok(());
         }
+        let mut picture = None;
         let (name, config) = if d.what == What::Setup {
-            let config = crate::setup::export(&self.cfg, &title, &d.sections)?;
-            (format!("{}.{}", crate::game::sanitize(&title), crate::setup::EXTENSION), config)
+            let (config, _) = self.setup_text(&title, &d.sections)?;
+            (post_name(&title, crate::setup::EXTENSION), config)
+        } else if d.what == What::Theme {
+            let gone = "That theme isn't in your themes folder any more.";
+            let found = d.theme.as_ref().and_then(|id| self.looks.themes().iter().find(|f| f.id == *id)).ok_or(gone)?;
+            picture = super::themes::along(found).picture.map(|(_, file)| file);
+            (post_name(&title, THEME_END), crate::themes::sheet::with_about(&found.text, "post", ""))
         } else {
             let name = d.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             (config_name(&name).ok_or("Pick a config file first.")?, d.config.clone())
@@ -545,18 +850,32 @@ impl App {
             return Err("There's nothing in it.".into());
         }
         if config.len() > CONFIG_BYTES {
-            return Err(TOO_BIG.into());
+            return Err(if d.what == What::Theme { LONG_THEME } else { TOO_BIG }.into());
         }
         let who = d.who.clone();
-        let body =
+        let game = if d.what == What::Theme { String::new() } else { game };
+        let mut body =
             json!({ "kind": "config", "title": title, "text": text, "game": game, "who": who, "config_name": name, "config": config });
+        More { people: vec![], ..more }.put(&mut body, false);
+        let most = self.picture_limit().min(super::themes::PICTURE_BYTES);
         self.ask(
             "/v1/posts",
             "",
-            move |c| c.act("/v1/posts", body),
+            move |c| {
+                if let Some(from) = picture {
+                    let to = fresh_copy("jpg").map_err(Trouble::here)?;
+                    let fit = fits(&from, &to, most).map_err(Trouble::here)?;
+                    let sent = c.upload("shot", &fit, &AtomicBool::new(false), &AtomicU64::new(0));
+                    if fit != from {
+                        let _ = std::fs::remove_file(&fit);
+                    }
+                    body["file"] = sent?.into();
+                }
+                c.act("/v1/posts", body)
+            },
             move |app, v| {
                 app.community.sharing = None;
-                app.posted(v["id"].as_str().unwrap_or_default(), &who);
+                app.posted(v["id"].as_str().unwrap_or_default(), &who, None);
             },
         );
         Ok(())
@@ -575,9 +894,9 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(132.0, 74.0), Sense::click());
                     theme::named(&resp, &clip.title());
                     let on = d.file.as_ref() == Some(&clip.path);
-                    ui.painter().rect_filled(r, CornerRadius::same(R_SM), BG3());
+                    ui.painter().rect_filled(r, theme::corner(R_SM), BG3());
                     if let Some(t) = self.thumb(ui.ctx(), clip, &mut budget) {
-                        egui::Image::new(&t).corner_radius(CornerRadius::same(R_SM)).paint_at(ui, r);
+                        egui::Image::new(&t).corner_radius(theme::corner(R_SM)).paint_at(ui, r);
                     }
                     let edge = if on { Stroke::new(3.0, PINK()) } else { Stroke::new(1.0, LINE()) };
                     theme::stroke_rect(ui.painter(), r, R_SM, edge);
@@ -628,7 +947,7 @@ impl App {
                 None => {
                     let about = match &d.edit {
                         Some(e) => format!("Your edit goes · {} · the clip itself stays as it is", media::human_time(e.seconds())),
-                        None => copy_reason(c, self.most_mb()).unwrap_or_else(|| format!("It goes as it is · {}", human_size(c.size))),
+                        None => copy_reason(c, self.fit()).unwrap_or_else(|| format!("It goes as it is · {}", human_size(c.size))),
                     };
                     note(ui, &about);
                 }
@@ -636,6 +955,12 @@ impl App {
             None => note(ui, "Pick one."),
         }
         edit
+    }
+
+    fn setup_text(&self, name: &str, sections: &[bool]) -> Result<(String, bool), String> {
+        let make = |themes| crate::setup::export(&self.cfg, name, sections, themes);
+        let whole = make(Some(self.own_css()))?;
+        if whole.len() <= CONFIG_BYTES { Ok((whole, true)) } else { Ok((make(None)?, false)) }
     }
 
     fn pick_setup(&self, ui: &mut egui::Ui, d: &mut Dialog) {
@@ -646,8 +971,11 @@ impl App {
             }
         });
         hint(ui, "Folders, accounts, links and anything else that's only yours is never included.");
+        let (text, whole) = self.setup_text(d.title.trim(), &d.sections).unwrap_or_else(|why| (why, true));
+        if !whole {
+            hint(ui, "Your own themes are too big to go along. You can post them in the Themes tab instead.");
+        }
         egui::CollapsingHeader::new("See exactly what goes").id_salt("share-setup").show(ui, |ui| {
-            let text = crate::setup::export(&self.cfg, d.title.trim(), &d.sections).unwrap_or_else(|why| why);
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(text).font(mono(11.5))).selectable(true));
             });
@@ -716,8 +1044,8 @@ fn deliver(
     let r = (|| {
         let is_shot = duration.is_none();
         let sent = if is_shot {
-            let to = fresh_copy("jpg").map_err(Trouble::from)?;
-            let fit = fits(file, &to, picture_bytes).map_err(Trouble::from)?;
+            let to = fresh_copy("jpg").map_err(Trouble::here)?;
+            let fit = fits(file, &to, picture_bytes).map_err(Trouble::here)?;
             if fit != file {
                 temps.push(fit.clone());
             }
@@ -725,7 +1053,7 @@ fn deliver(
         } else {
             file.to_path_buf()
         };
-        let cover = fresh_copy("jpg").map_err(Trouble::from)?;
+        let cover = fresh_copy("jpg").map_err(Trouble::here)?;
         let made = match duration {
             None => preview(file, &cover).is_some(),
             Some(d) => media::make_thumbnail(&sent, &cover, d, None),
@@ -739,11 +1067,16 @@ fn deliver(
         };
         let id = client.upload(what, &sent, cancel, done)?;
         match goes {
-            Goes::Post { title, text, game, who } => client.act(
-                "/v1/posts",
-                json!({ "kind": what, "title": title, "text": text, "game": game, "who": who, "file": id, "cover": cover }),
-            ),
-            Goes::Chat { to, text, .. } => client.act("/v1/chat/send", json!({ "to": to, "text": text, "file": id, "cover": cover })),
+            Goes::Post(w) => {
+                let mut body =
+                    json!({ "kind": what, "title": w.title, "text": w.text, "game": w.game, "who": w.who, "file": id, "cover": cover });
+                w.more.put(&mut body, !is_shot);
+                client.act("/v1/posts", body)
+            }
+            Goes::Chat { to, text, answers, .. } => {
+                let body = json!({ "to": to, "text": text, "file": id, "cover": cover, "answers": answers });
+                client.act("/v1/chat/send", body)
+            }
         }
     })();
     for t in temps {
@@ -752,8 +1085,13 @@ fn deliver(
     r
 }
 
-pub(super) fn kind_label(kind: &str) -> &'static str {
-    KINDS.iter().find(|(k, _)| *k == kind).map_or("Post", |(_, l)| l.trim_end_matches('s'))
+pub(super) fn label(post: &Post) -> &'static str {
+    let kind = KINDS.iter().find(|(k, _)| *k == post.kind).map_or("Post", |(_, l)| l.trim_end_matches('s'));
+    if post.is_theme() { "Theme" } else { kind }
+}
+
+pub(super) fn title(post: &Post) -> &str {
+    if post.title.is_empty() { label(post) } else { &post.title }
 }
 
 #[cfg(test)]
@@ -774,6 +1112,22 @@ mod tests {
         assert_eq!(config_name("a/b\\c:d.CFG").as_deref(), Some("abcd.CFG"));
         assert_eq!(config_name("game.exe"), None);
         assert_eq!(config_name("noend"), None);
+        assert_eq!(config_name("Night sky.css").as_deref(), Some("Night sky.css"));
+    }
+
+    #[test]
+    fn any_title_makes_a_file_name_the_server_takes() {
+        for (title, name) in [
+            ("My setup!", "My setup.css"),
+            ("★ Night ★ sky", "Night sky.css"),
+            ("../../up", "up.css"),
+            ("ドット絵", "ドット絵.css"),
+            ("💜💜", "MimiClip.css"),
+            ("a.b. ", "a.b.css"),
+        ] {
+            assert_eq!(post_name(title, "css"), name, "{title}");
+        }
+        assert!(post_name(&"é".repeat(100), "mimiclip").chars().count() <= 57);
     }
 
     #[test]
@@ -804,17 +1158,40 @@ mod tests {
         assert!(too_long(c.duration(), 10, true).is_some_and(|w| w.contains("Edit")));
         assert!(too_long(c.duration(), 10, false).is_some_and(|w| w.contains("Import")));
         assert!(too_long(c.duration(), 15, true).is_none());
-        assert!(copy_reason(&c, 50).is_none(), "a plain clip goes as it is");
+        let fit = Fit { most_mb: 50, mbps: 8 };
+        assert!(copy_reason(&c, fit).is_none(), "a plain clip goes as it is");
         if let Some(p) = &mut c.meta.probe {
             p.odd = true;
         }
-        assert!(copy_reason(&c, 50).is_some(), "extra tracks, sideways or in pieces");
+        assert!(copy_reason(&c, fit).is_some(), "extra tracks, sideways or in pieces");
         if let Some(p) = &mut c.meta.probe {
             p.odd = false;
         }
         if let Some(p) = &mut c.meta.probe {
             p.audio_streams = 3;
         }
-        assert!(copy_reason(&c, 50).unwrap().contains("sound"));
+        assert!(copy_reason(&c, fit).unwrap().contains("sound"));
+        if let Some(p) = &mut c.meta.probe {
+            (p.audio_streams, p.duration) = (1, 30.0);
+        }
+        c.size = 44_000_000;
+        assert!(copy_reason(&c, fit).unwrap().contains("smaller copy of about"), "8 Mbit/s is about 30 MB");
+        let as_recorded = Fit { mbps: 0, ..fit };
+        assert!(copy_reason(&c, as_recorded).is_none(), "it goes as it is when people want that");
+        c.size = 34_000_000;
+        assert!(copy_reason(&c, fit).is_none(), "a copy that saves next to nothing isn't worth it");
+        c.size = 80_000_000;
+        assert!(copy_reason(&c, as_recorded).is_some(), "too big is too big");
+    }
+
+    #[test]
+    fn copies_are_as_small_as_asked() {
+        let mb = |mbps, secs| Fit { most_mb: 50, mbps }.mb(secs);
+        assert_eq!(mb(8, 15.0), 15.0);
+        assert_eq!(mb(8, 30.0), 30.0);
+        assert_eq!(mb(8, 60.0), 49.0, "never more than the biggest clip");
+        assert_eq!(mb(0, 15.0), 49.0);
+        assert_eq!(mb(5, 32.0), 20.0);
+        assert_eq!(mb(8, 0.2), 1.0);
     }
 }

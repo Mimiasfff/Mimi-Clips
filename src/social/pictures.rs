@@ -1,5 +1,6 @@
 use super::files::{folder, name_of, trim};
 use crate::account::Client;
+use crate::hold::Hold;
 use eframe::egui::{self, TextureHandle};
 use image::codecs::{gif, png, webp};
 use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
@@ -95,7 +96,7 @@ impl Desk {
             std::thread::spawn(move || {
                 loop {
                     let batch: Vec<Want> = {
-                        let Ok(rx) = wanted.lock() else { return };
+                        let rx = wanted.hold();
                         let Ok(first) = rx.recv() else { return };
                         std::iter::once(first).chain(rx.try_iter().take(BATCH - 1)).collect()
                     };
@@ -297,8 +298,8 @@ pub fn decode(bytes: &[u8], side: u32, may_move: bool) -> Option<Moving> {
     Some(vec![(smaller(reader.decode().ok()?, side).into_rgba8(), 0.0)])
 }
 
-pub fn tidy(most_mb: u32) -> u64 {
-    trim(&folder(), u64::from(most_mb) << 20)
+pub fn tidy(most_mb: u32, used: &[PathBuf]) -> u64 {
+    trim(&folder(), u64::from(most_mb) << 20, used)
 }
 
 pub struct Crop {

@@ -22,6 +22,15 @@ pub enum Icon {
     Pin,
     File,
     Plus,
+    Heart,
+    Liked,
+    Talk,
+    Bell,
+    Split,
+    Film,
+    Hidden,
+    Full,
+    Small,
 }
 
 pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
@@ -124,6 +133,22 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             p.line_segment([Pos2::new(r.left() + s * 0.95, base - s * 0.25), Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25)], st);
             p.line_segment([Pos2::new(r.left() + s * 1.35, r.center().y - s * 0.25), Pos2::new(r.right() - w, base - s * 0.15)], st);
         }
+        Icon::Split => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.9, s * 1.5));
+            p.rect_stroke(r, CornerRadius::same(2), st, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.center_top(), r.center_bottom()], st);
+            p.line_segment([r.center(), r.right_center()], st);
+        }
+        Icon::Film => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.9, s * 1.5));
+            p.rect_stroke(r, CornerRadius::same(2), st, eframe::egui::StrokeKind::Middle);
+            for x in [r.left() + s * 0.45, r.right() - s * 0.45] {
+                p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], st);
+            }
+            for x in [r.left(), r.right() - s * 0.45] {
+                p.line_segment([Pos2::new(x, r.center().y), Pos2::new(x + s * 0.45, r.center().y)], st);
+            }
+        }
         Icon::Gamepad => {
             let body = Rect::from_center_size(c, Vec2::new(s * 2.0, s * 1.3));
             p.rect_stroke(body, CornerRadius::same((s * 0.6) as u8), st, eframe::egui::StrokeKind::Middle);
@@ -154,6 +179,13 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
             head(0.5, 0.78);
             head(-0.28, 1.0);
         }
+        Icon::Hidden => {
+            let lid = |k: f32| (-5..=5).map(|i| i as f32 / 5.0).map(|x| c + Vec2::new(x * s * 0.95, k * s * 0.6 * (1.0 - x * x))).collect();
+            p.add(Shape::line(lid(-1.0), st));
+            p.add(Shape::line(lid(1.0), st));
+            p.circle_filled(c, s * 0.24, col);
+            p.line_segment([c + Vec2::new(-s * 0.7, s * 0.8), c + Vec2::new(s * 0.7, -s * 0.8)], st);
+        }
         Icon::Send => {
             let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
             p.add(Shape::convex_polygon(vec![at(-0.85, -0.8), at(0.95, 0.0), at(-0.5, -0.08)], col, Stroke::NONE));
@@ -175,6 +207,50 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
         Icon::Plus => {
             p.line_segment([c - Vec2::new(s * 0.75, 0.0), c + Vec2::new(s * 0.75, 0.0)], Stroke::new(w * 1.3, col));
             p.line_segment([c - Vec2::new(0.0, s * 0.75), c + Vec2::new(0.0, s * 0.75)], Stroke::new(w * 1.3, col));
+        }
+        Icon::Heart | Icon::Liked => {
+            let at = |i: usize| {
+                let t = i as f32 / 40.0 * TAU;
+                let (x, y) = (16.0 * t.sin().powi(3), 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+                c + Vec2::new(x, -y - 1.5) * (s / 17.0)
+            };
+            let edge: Vec<Pos2> = (0..=40).map(at).collect();
+            if matches!(icon, Icon::Liked) {
+                let mut mesh = eframe::egui::Mesh::default();
+                mesh.colored_vertex(c, col);
+                edge.iter().for_each(|e| mesh.colored_vertex(*e, col));
+                (1..=40).for_each(|i| mesh.add_triangle(0, i, i + 1));
+                p.add(Shape::mesh(mesh));
+            }
+            for half in [&edge[..=20], &edge[20..]] {
+                p.add(Shape::line(half.to_vec(), st));
+            }
+        }
+        Icon::Talk => {
+            let r = Rect::from_center_size(c - Vec2::new(0.0, s * 0.18), Vec2::new(s * 1.9, s * 1.35));
+            p.rect_stroke(r, CornerRadius::same((s * 0.45) as u8), st, eframe::egui::StrokeKind::Middle);
+            let tail = vec![
+                r.left_bottom() + Vec2::new(s * 0.4, 0.0),
+                r.left_bottom() + Vec2::new(s * 0.45, s * 0.55),
+                r.left_bottom() + Vec2::new(s * 0.95, 0.0),
+            ];
+            p.add(Shape::convex_polygon(tail, col, Stroke::NONE));
+        }
+        Icon::Bell => {
+            let at = |x: f32, y: f32| c + Vec2::new(x * s, y * s);
+            let mut dome: Vec<Pos2> =
+                (0..=12).map(|i| at(0.0, -0.18) + Vec2::angled(-TAU / 2.0 * (1.0 - i as f32 / 12.0)) * s * 0.58).collect();
+            dome.extend([at(0.62, 0.3), at(0.85, 0.52), at(-0.85, 0.52), at(-0.62, 0.3)]);
+            p.add(Shape::closed_line(dome, st));
+            p.line_segment([at(0.0, -0.95), at(0.0, -0.75)], st);
+            p.add(Shape::line((0..=8).map(|i| at(0.0, 0.62) + Vec2::angled(i as f32 / 8.0 * TAU / 2.0) * s * 0.28).collect(), st));
+        }
+        Icon::Full | Icon::Small => {
+            let (corner, arm) = if matches!(icon, Icon::Full) { (0.85, -0.55) } else { (0.25, 0.55) };
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let at = c + Vec2::new(dx, dy) * s * corner;
+                p.add(Shape::line(vec![at + Vec2::new(dx * arm * s, 0.0), at, at + Vec2::new(0.0, dy * arm * s)], st));
+            }
         }
         Icon::Record => {
             p.circle_stroke(c, s * 0.9, st);
@@ -198,7 +274,7 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, col: Color32) {
 pub fn button(ui: &mut eframe::egui::Ui, icon: Icon, name: &str, size: f32, fg: Color32, bg: Color32) -> eframe::egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), eframe::egui::Sense::click());
     let fill = if resp.hovered() { crate::theme::BG3() } else { bg };
-    ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::R_SM), fill);
+    ui.painter().rect_filled(rect, crate::theme::corner(crate::theme::R_SM), fill);
     paint(ui.painter(), icon, rect.center(), size * 0.5, if resp.hovered() { crate::theme::WHITE() } else { fg });
     crate::theme::named(&resp, name);
     resp.on_hover_text(name)

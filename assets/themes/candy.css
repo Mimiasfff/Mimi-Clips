@@ -1,0 +1,46 @@
+/**
+ * @name Candy Shop
+ * @author MimiClip
+ * @description Light pink, very round and full of bows
+ * @version 1.0
+ */
+
+:root {
+  --background: #fff0f6;
+  --panel: #ffffff;
+  --field: #ffe3ef;
+  --selected: #ffd0e3;
+  --line: #f7bfd6;
+  --text: #4a2338;
+  --accent: #c2266f;
+  --accent-2: #7a4fc4;
+  --red: #c21f45;
+  --green: #217a55;
+  --music: #7a4fc4;
+  --roundness: 1.9;
+  --ribbon: #ff8fbd, #ffc9de, #ffffff, #cdb8ff, #a98bf0;
+  --decorations: bows, hearts;
+  --ears: on;
+}
+
+body {
+  background: linear-gradient(160deg, #fff4f9 0%, #ffe1ee 55%, #efe4ff 100%);
+}
+
+.sidebar {
+  background: #ffe6f1;
+}
+
+.card, .clip, .dialog {
+  border: 2px solid #ffc9de;
+  box-shadow: 0 6px 18px rgba(214, 80, 140, 0.16);
+}
+
+.clip:hover {
+  border-color: #ff8fbd;
+}
+
+button.main {
+  background: linear-gradient(90deg, #d13a80, #8a5bd6);
+  color: #ffffff;
+}

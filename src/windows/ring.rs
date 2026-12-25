@@ -165,6 +165,9 @@ impl Ring {
     pub fn newest(&self) -> Option<Arc<Fragment>> {
         self.fragments.back().cloned()
     }
+    pub fn header(&self) -> &[u8] {
+        &self.header
+    }
     pub fn keep(&mut self, seconds: u32) {
         self.seconds = u64::from(seconds.max(1));
         self.trim();

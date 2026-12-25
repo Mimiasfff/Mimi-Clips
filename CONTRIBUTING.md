@@ -9,9 +9,16 @@ Start with the [Linux build dependencies](README.md#linux) or the [Windows build
 | Startup and desktop integration | `main.rs`, `hotkeys.rs`, `dnd.rs`, `overlay.rs` |
 | Windows capture, sound, game detection and desktop integration | `windows/`, `build-windows.ps1`, `package-windows.ps1` |
 | Recording and recovery | `recorder.rs`, `gpu.rs`, `encoders.rs`, `app/health.rs` |
-| Library and game detection | `library.rs`, `game.rs`, `gameicon.rs`, `app/games.rs` |
-| Playback, editing and export | `media.rs`, `editor.rs`, `export.rs`, `app/share.rs`, `app/screenshot.rs` |
-| UI and preferences | `app.rs`, `app/settings.rs`, `config.rs`, `theme.rs`, `themes.rs`, `icons.rs` |
+| Library and game detection | `library.rs`, `game.rs`, `gameicon.rs`, `app/games.rs`, `app/undo.rs`, `app/memories.rs` |
+| Playback, editing and export | `media.rs`, `media/` (player, ready players, small pictures), `full.rs`, `editor.rs`, `export.rs`, `app/share.rs`, `app/screenshot.rs` |
+| Captions, loud moments and clip by voice | `speech.rs`, `captions.rs`, `loud.rs`, `words.rs`, `words/`, `app/speech.rs`, `app/loud.rs`, `app/words.rs` |
+| Things on screen | `eyes.rs`, `eyes/`, `app/eyes.rs`, `app/teach.rs` |
+| Montages, highlight reels and all angles | `mix.rs`, `mix/`, `app/mix.rs`, `app/mix/`, `app/evening.rs` |
+| Sorting clips and making them smaller | `app/sorting.rs`, `shrink.rs`, `app/shrink.rs`, `library/tidy.rs` |
+| Streamer mode | `streaming.rs`, `hide.rs`, `app/streamer.rs` |
+| Account, community and connection | `net.rs`, `account.rs`, `social.rs`, `app/account.rs`, `app/community/` |
+| Themes and seasons | `theme.rs`, `themes.rs`, `themes/`, `app/looks.rs`, `app/looks/` |
+| UI and preferences | `app.rs`, `app/settings.rs`, `app/find.rs`, `app/fresh.rs`, `config.rs`, `icons.rs` |
 
 ## Check a change
 

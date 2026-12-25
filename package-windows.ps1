@@ -6,6 +6,7 @@ param(
     [switch]$Test
 )
 $ErrorActionPreference = 'Stop'
+[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $NvencArchive = (Resolve-Path -LiteralPath $NvencArchive).Path
 $compiler = (Get-Command $MakeNSIS -CommandType Application | Select-Object -First 1).Source
@@ -28,6 +29,10 @@ try {
         if (Test-Path -LiteralPath $path) { throw "Output file already exists: $path" }
     }
     & .\build-windows.ps1 -Destination $payload -NvencArchive $NvencArchive -Test:$Test
+    $program = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$payload\MimiClip.exe"))
+    foreach ($private in $env:USERPROFILE,$PSScriptRoot) {
+        if ($program.IndexOf($private, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "MimiClip.exe contains a path from this PC: $private" }
+    }
     foreach ($notice in 'FFmpeg-README.txt','FFmpeg-LICENSE','FFmpeg-NVENC-README.txt','FFmpeg-NVENC-LICENSE') {
         if (!(Test-Path -LiteralPath "$payload\Licenses\$notice")) { throw "Missing distribution file: $notice" }
     }
@@ -39,9 +44,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($payload, $portable, [System.IO.Compression.CompressionLevel]::Optimal, $true)
-    Get-FileHash -LiteralPath $setup,$portable -Algorithm SHA256 | ForEach-Object {
+    $lines = Get-FileHash -LiteralPath $setup,$portable -Algorithm SHA256 | ForEach-Object {
         '{0}  {1}' -f $_.Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_.Path)
-    } | Set-Content -LiteralPath $sums -Encoding ascii
+    }
+    [IO.File]::WriteAllText($sums, ($lines -join "`n") + "`n")
     Write-Output "Release assets saved in $OutputDirectory"
 } finally {
     Pop-Location

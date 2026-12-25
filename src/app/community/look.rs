@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 const AMBER: Color32 = Color32::from_rgb(240, 178, 50);
 
 #[derive(Clone, Copy)]
-pub(super) struct Look {
+pub(in crate::app) struct Look {
     pub time: f64,
     pub awake: bool,
     pub moving: bool,
@@ -150,7 +150,7 @@ fn frame(p: &egui::Painter, kind: &str, c: Pos2, r: f32, cols: (Color32, Color32
             {
                 p.add(egui::Shape::convex_polygon(vec![at(t[0], t[1]), at(t[2], t[3]), at(t[4], t[5])], main, Stroke::NONE));
             }
-            p.rect_filled(Rect::from_two_pos(at(-0.56, -0.86), at(0.56, -0.68)), CornerRadius::same(1), accent);
+            p.rect_filled(Rect::from_two_pos(at(-0.56, -0.86), at(0.56, -0.68)), theme::corner(1), accent);
             for (x, y) in [(-0.66, -1.32), (0.0, -1.46), (0.66, -1.32)] {
                 p.circle_filled(at(x, y), r * 0.08, accent);
             }
@@ -184,6 +184,10 @@ fn frame(p: &egui::Painter, kind: &str, c: Pos2, r: f32, cols: (Color32, Color32
 
 pub(super) fn paint_face(ui: &egui::Ui, pics: &mut Pictures, card: &Card, c: Pos2, r: f32, look: &Look, dot: Option<Color32>) {
     let p = ui.painter();
+    if hide::on() {
+        p.circle_filled(c, r, BG3());
+        return icons::paint(p, Icon::Hidden, c, r * 1.1, FAINT());
+    }
     let cols = tones(card, look);
     let kind = word(card, look, |s| &s.frame);
     if kind == "ears" {
@@ -191,7 +195,7 @@ pub(super) fn paint_face(ui: &egui::Ui, pics: &mut Pictures, card: &Card, c: Pos
     }
     let size = if r > 44.0 { Size::Card } else { Size::Face };
     if let Some(picture) = pics.get(card.avatar.as_ref().filter(|_| look.pictures), size) {
-        paint_picture(ui, picture, look, Rect::from_center_size(c, Vec2::splat(r * 2.0)), CornerRadius::same(r.min(255.0) as u8));
+        paint_picture(ui, picture, look, Rect::from_center_size(c, Vec2::splat(r * 2.0)), theme::corner(r.min(255.0) as u8));
     } else {
         p.circle_filled(c, r, cols.0);
         let first = card.shown().chars().next().map_or("?".into(), |c| c.to_uppercase().to_string());
@@ -211,7 +215,7 @@ pub(super) fn paint_face(ui: &egui::Ui, pics: &mut Pictures, card: &Card, c: Pos
             }
             Presence::Busy => {
                 p.circle_filled(at, d, RED());
-                p.rect_filled(Rect::from_center_size(at, Vec2::new(d * 1.2, d * 0.45)), CornerRadius::same(2), back);
+                p.rect_filled(Rect::from_center_size(at, Vec2::new(d * 1.2, d * 0.45)), theme::corner(2), back);
             }
             Presence::Offline => _ = p.circle_stroke(at, d * 0.72, Stroke::new(d * 0.5, FAINT())),
         }
@@ -226,7 +230,7 @@ pub(super) fn group_mark(p: &egui::Painter, c: Pos2, r: f32, back: Color32) {
 
 pub(super) fn face(ui: &mut egui::Ui, pics: &mut Pictures, card: &Card, r: f32, look: &Look, dot: Option<Color32>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(r * 2.5), Sense::click());
-    theme::named(&resp, &format!("{}'s picture", card.shown()));
+    theme::named(&resp, &format!("{}'s picture", hide::name(card.shown())));
     if ui.is_rect_visible(rect) {
         paint_face(ui, pics, card, rect.center(), r, look, dot);
     }
@@ -261,7 +265,7 @@ fn ink(card: &Card, size: f32, look: &Look, back: Color32) -> Ink {
         "mono" => mono(size * 0.95),
         _ => font_semi(size),
     };
-    let usual = if light(back) > 0.35 { Color32::from_rgb(28, 24, 36) } else { WHITE() };
+    let usual = if light(back) > 0.35 { Color32::from_rgb(28, 24, 36) } else { theme::on_dark() };
     let of = |c: &Option<String>| colour(c.as_ref()).filter(|_| look.styles);
     let one = of(&card.style.ink).map_or(usual, |c| legible(c, back));
     let two = of(&card.style.ink2).unwrap_or_else(|| tones(card, look).0);
@@ -323,7 +327,7 @@ pub(super) fn paint_name(ui: &egui::Ui, card: &Card, left: Pos2, size: f32, most
     let ink = ink(card, size, look, back);
     let pins = badges::beside(card, look);
     let room = badges::room_for(&pins, size);
-    let g = name_shape(ui, card.shown(), &ink, (most - room).max(most * 0.4), back, look);
+    let g = name_shape(ui, hide::name(card.shown()), &ink, (most - room).max(most * 0.4), back, look);
     letter(ui.painter(), left - Vec2::new(0.0, g.size().y / 2.0), &g, &ink);
     badges::row_of(ui.painter(), left + Vec2::new(g.size().x, 0.0), &pins, size);
     g.size().x + room
@@ -334,9 +338,9 @@ pub(super) fn name(ui: &mut egui::Ui, card: &Card, size: f32, look: &Look, back:
     let pins = badges::beside(card, look);
     let room = badges::room_for(&pins, size);
     let most = ui.available_width();
-    let g = name_shape(ui, card.shown(), &ink, (most - room).max(most * 0.4), back, look);
+    let g = name_shape(ui, hide::name(card.shown()), &ink, (most - room).max(most * 0.4), back, look);
     let (rect, resp) = ui.allocate_exact_size(g.size() + Vec2::new(room, 0.0), Sense::click());
-    theme::named(&resp, card.shown());
+    theme::named(&resp, hide::name(card.shown()));
     letter(ui.painter(), rect.min, &g, &ink);
     if !pins.is_empty() {
         let left = Pos2::new(rect.left() + g.size().x, rect.center().y);
@@ -355,10 +359,10 @@ pub(super) fn plate(ui: &egui::Ui, rect: Rect, card: &Card, look: &Look) {
     let (main, accent) = tones(card, look);
     let p = ui.painter_at(rect);
     if kind == "solid" {
-        p.rect_filled(rect, CornerRadius::same(R_MD), main.gamma_multiply(0.25));
+        p.rect_filled(rect, theme::corner(R_MD), main.gamma_multiply(0.25));
         return;
     }
-    let round = f32::from(R_MD);
+    let round = f32::from(themes::rounded(R_MD));
     theme::round_hgradient(&p, rect, round, &[Color32::TRANSPARENT, main.gamma_multiply(0.12), main.gamma_multiply(0.42)]);
     let right = Rect::from_min_max(Pos2::new(rect.left() + rect.width() * 0.45, rect.top()), rect.max);
     if kind == "stripes" {
@@ -410,7 +414,7 @@ pub(super) fn paper(card: &Card, look: &Look) -> Paper {
         _ => (back.unwrap_or(BG2()), back.unwrap_or(BG2())),
     };
     let middle = if top.a() < 255 { BG1() } else { top.lerp_to_gamma(bottom, 0.5) };
-    let text = if light(middle) > 0.35 { Color32::from_rgb(32, 27, 42) } else { TEXT() };
+    let text = if light(middle) > 0.35 { Color32::from_rgb(32, 27, 42) } else { theme::text_on_dark() };
     Paper { top, middle, bottom, text, dim: text.lerp_to_gamma(middle, 0.35), line: text.gamma_multiply(0.14) }
 }
 
@@ -428,7 +432,7 @@ pub(super) fn banner(ui: &egui::Ui, pics: &mut Pictures, person: &Person, rect: 
     }
 }
 
-pub(super) fn badge_about(word: &str) -> (Color32, &'static str, String) {
+fn badge_about(word: &str) -> (Color32, &'static str, String) {
     let nice = || word.replace('-', " ");
     match word {
         "owner" => (Color32::from_rgb(255, 170, 60), "★", "Made MimiClip".into()),

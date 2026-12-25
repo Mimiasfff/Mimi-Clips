@@ -1,0 +1,52 @@
+/**
+ * @name Green Terminal
+ * @author MimiClip
+ * @description One typewriter font, sharp corners and glowing green
+ * @version 1.0
+ */
+
+:root {
+  --background: #050805;
+  --panel: #0a0f0a;
+  --field: #0f170f;
+  --line: #1f4a2b;
+  --text: #b7f5c5;
+  --text-bright: #7dffa0;
+  --accent: #4dff88;
+  --accent-2: #c7f464;
+  --red: #ff6b5e;
+  --green: #4dff88;
+  --music: #6be5d0;
+  --roundness: 0;
+  --ribbon: #0f3d1f, #4dff88, #0f3d1f;
+  --decorations: none;
+  --ears: off;
+}
+
+body, h1 {
+  font-family: monospace;
+}
+
+.card, .clip, .dialog, .header {
+  border: 1px solid #1f4a2b;
+}
+
+.clip:hover {
+  border-color: #4dff88;
+  box-shadow: 0 0 18px rgba(77, 255, 136, 0.35);
+}
+
+button {
+  border: 1px solid #2f7a45;
+}
+
+button.main {
+  background: #0c2413;
+  color: #7dffa0;
+  border: 1px solid #4dff88;
+}
+
+button.main:hover {
+  background: #4dff88;
+  color: #04140a;
+}

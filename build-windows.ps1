@@ -14,6 +14,7 @@ if ($NvencArchive) {
     }
 }
 $savedFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$savedCl = $env:CL
 Push-Location $PSScriptRoot
 try {
     $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
@@ -25,11 +26,18 @@ try {
     $flags = @()
     if ($savedFlags) { $flags += $savedFlags }
     elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+    $trims = @()
+    if ($savedCl) { $trims += $savedCl }
+    $folders = New-Object -ComObject Scripting.FileSystemObject
     $roots = @($env:USERPROFILE, $env:CARGO_HOME, $PSScriptRoot, $metadata.target_directory)
     foreach ($root in $roots) {
-        if ($root) { $flags += "--remap-path-prefix=$root=/build" }
+        if (!$root) { continue }
+        $flags += "--remap-path-prefix=$root=/build"
+        $trims += "`"/d1trimfile:$root`""
+        if ($folders.FolderExists($root)) { $trims += "`"/d1trimfile:$($folders.GetFolder($root).ShortPath)`"" }
     }
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    $env:CL = $trims -join ' '
     if ($Test) {
         cargo test --release --locked -- --test-threads=1
         if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
@@ -73,5 +81,6 @@ try {
     Write-Output "Ready to launch from $Destination\MimiClip.exe"
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $savedFlags
+    $env:CL = $savedCl
     Pop-Location
 }

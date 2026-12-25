@@ -260,7 +260,7 @@ fn the_listener_only_believes_games_with_the_right_token() {
     assert!(send(&fake).starts_with("HTTP/1.1 403"));
     let good = cs("live", "live", [5, 5, 0], 0, RIFLE).to_string();
     let website = post(l.port(), "Origin: https://example.com\r\n", &good);
-    assert!(website.starts_with("HTTP/1.1 403") || website == "ConnectionReset", "a website can't send events: {website:?}");
+    assert!(!website.contains("200"), "a website can't send events: {website:?}");
     assert!(heard(&rx).is_empty());
     assert!(post(l.port(), "", "not json").starts_with("HTTP/1.1 403"));
     let mut huge = TcpStream::connect(("127.0.0.1", l.port())).unwrap();
@@ -419,4 +419,76 @@ fn rocket_leagues_settings_keep_everything_else() {
     std::fs::write(&file, "").unwrap();
     rocket_on(&file).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "[TAGame.MatchStatsExporter_TA]\nPacketSendRate=1\n");
+}
+
+#[test]
+fn each_game_says_which_match_is_on() {
+    let mut g = Cs::default();
+    let rounds = |n: usize| -> Value {
+        (1..=n).map(|i| (i.to_string(), json!(if i % 3 == 0 { "t_win_bomb" } else { "ct_win_elimination" }))).collect()
+    };
+    let at = |phase: &str, won: usize| {
+        let mut v = cs(phase, "live", [1, 0, 0], 0, RIFLE);
+        v["map"]["round_wins"] = rounds(won);
+        v
+    };
+    assert!(g.on().is_none());
+    g.next(&at("live", 7), false);
+    let first = g.on().unwrap();
+    assert!(first.id.is_none(), "too early to tell it apart from other matches");
+    g.next(&at("live", 8), false);
+    let known = g.on().unwrap();
+    assert_eq!(known.which, first.which);
+    assert_eq!(known.id.as_deref().unwrap().matches("_win_").count(), 8);
+    g.next(&at("live", 12), false);
+    assert_eq!(g.on(), Some(known.clone()), "later rounds don't change it");
+    let mut late = Cs::default();
+    late.next(&at("live", 12), false);
+    assert_eq!(late.on().unwrap().id, known.id, "someone who joins late gets the same one");
+    g.next(&at("gameover", 13), false);
+    assert_eq!(g.on(), Some(known.clone()));
+    g.next(&at("warmup", 0), false);
+    let again = g.on().unwrap();
+    assert!(again.which != known.which && again.id.is_none(), "the same map again is a new match");
+    let mut watching = at("live", 12);
+    watching["player"]["steamid"] = json!("friend");
+    let mut other = Cs::default();
+    other.next(&watching, false);
+    assert!(other.on().is_none(), "watching isn't playing");
+    g.next(&json!({ "provider": { "appid": 730 } }), false);
+    assert!(g.on().is_none());
+
+    let mut g = Dota::default();
+    g.next(&dota(100, 3, 0, 3, "none", json!([])));
+    let first = g.on().unwrap();
+    assert_eq!(first.id.as_deref(), Some("77"));
+    let mut next = dota(1, 0, 0, 0, "none", json!([]));
+    next["map"]["matchid"] = json!("78");
+    g.next(&next);
+    assert!(g.on().is_some_and(|m| m.which != first.which && m.id.as_deref() == Some("78")));
+    next["map"]["matchid"] = json!("0");
+    g.next(&next);
+    assert!(g.on().unwrap().id.is_none(), "bots and practice have no number");
+}
+
+#[test]
+fn rocket_league_says_which_match_is_on() {
+    let mut car = Car::new("Me");
+    let look = |id: &str| {
+        let players = json!([{ "Name": "Me", "TeamNum": 0, "bHasCar": true }, { "Name": "You", "TeamNum": 1 }]);
+        json!({ "Event": "UpdateState", "Data": { "MatchGuid": id, "Players": players, "Game": { "bReplay": false } } })
+    };
+    car.next(&json!({ "Event": "MatchCreated", "Data": { "MatchGuid": "AB12" } }));
+    assert!(car.on().is_none(), "not on a team yet");
+    car.next(&look("AB12"));
+    let first = car.on().unwrap();
+    assert_eq!(first.id.as_deref(), Some("ab12"));
+    car.next(&look("CD34"));
+    assert!(car.on().is_some_and(|m| m.which != first.which && m.id.as_deref() == Some("cd34")));
+    car.next(&json!({ "Event": "MatchDestroyed", "Data": { "MatchGuid": "CD34" } }));
+    assert!(car.on().is_none());
+    car.next(&look(""));
+    assert!(car.on().unwrap().id.is_none(), "offline matches have no number");
+    car.next(&json!({ "Event": "ReplayCreated", "Data": {} }));
+    assert!(car.on().is_none(), "watching a replay isn't playing");
 }

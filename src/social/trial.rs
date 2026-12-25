@@ -1,5 +1,5 @@
 use super::*;
-use crate::account::{Client, Heard, Json, Live, Me};
+use crate::account::{Client, Heard, Json, Live, Me, Second};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -69,7 +69,7 @@ fn people_messages_and_posts_work_against_the_real_server() {
     let about: crate::account::About = open.get("/v1/about").unwrap();
     assert!(about.signups == "open" && about.reasons.contains_key("scam") && about.clip_bytes > 1 << 20);
     let key = "ab".repeat(32);
-    let join = |name: &str, born: &str| open.sign_up(name, &key, born, "").unwrap().client();
+    let join = |name: &str, born: &str| open.sign_up(name, &key, born, "", &Second::default()).unwrap().saved.client();
     let (cleo, dan, kid) = (join("cleo", "1999-04"), join("dan", "2000-01"), join("kid", "2011-02"));
     let who = |c: &Client| c.get::<Me>("/v1/me").unwrap();
     let (c, d, k) = (who(&cleo), who(&dan), who(&kid));
@@ -145,7 +145,7 @@ fn people_messages_and_posts_work_against_the_real_server() {
     cleo.act("/v1/chat/send", json!({ "to": d.key, "text": "nice", "post": id })).unwrap();
     assert!(matches!(news(&dl, |n| matches!(n, News::Message(m) if m.post.is_some())), News::Message(m) if m.post.as_deref() == Some(&id)));
 
-    let setup = crate::setup::export(&crate::config::Config::default(), "Mine", &vec![true; crate::setup::SECTIONS.len()]).unwrap();
+    let setup = crate::setup::export(&crate::config::Config::default(), "Mine", &vec![true; crate::setup::SECTIONS.len()], None).unwrap();
     let body = json!({ "kind": "config", "title": "My setup", "text": "", "game": "", "who": "public", "config_name": "Mine.mimiclip", "config": setup });
     let config = cleo.act("/v1/posts", body).unwrap()["id"].as_str().unwrap().to_string();
     let whole: Post = dan.get(&address("/v1/post", &[("id", &config)])).unwrap();
@@ -220,5 +220,20 @@ fn people_messages_and_posts_work_against_the_real_server() {
 fn a_test_profile_signs_in() {
     let [at, name, key] = ["SERVER", "NAME", "KEY"].map(|v| std::env::var(format!("MIMICLIP_TEST_{v}")).unwrap());
     assert!(crate::desktop::profile().is_some(), "never the real one");
-    Client::new(&at).sign_in(&name, &key, "").unwrap().store().unwrap();
+    Client::new(&at).sign_in(&name, &key, &Second::default()).unwrap().saved.store().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "signs a separate test profile in to two accounts, for looking at the pages"]
+fn leaves_two_accounts_for_a_look() {
+    use crate::account::{Kept, Shelf};
+    let at = std::env::var("MIMICLIP_TEST_SERVER").unwrap();
+    assert!(crate::desktop::profile().is_some(), "never the real one");
+    let (open, key) = (Client::new(&at), "ef".repeat(32));
+    let mut shelf = Shelf { others: vec![open.join("robin", &key).unwrap()], kept: vec![] };
+    let wren = open.join("wren", &key).unwrap();
+    shelf.keep(Kept::new(&at, "wren", key));
+    shelf.store().unwrap();
+    wren.store().unwrap();
 }

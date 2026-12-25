@@ -1,5 +1,5 @@
 use crate::theme::{self, BG1, DIM, LINE, R_LG, TEXT, font, font_bold};
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, epaint};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, epaint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,10 @@ impl Canvas {
         c
     }
 
+    pub fn resize(&mut self, size: Vec2) {
+        self.size = size;
+    }
+
     pub fn draw(&mut self, paint: impl Fn(&egui::Painter, Rect)) -> Vec<[u8; 4]> {
         let (screen, ppp) = (Rect::from_min_size(Pos2::ZERO, self.size), self.ppp);
         let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
@@ -99,6 +103,11 @@ impl Canvas {
     }
 }
 
+pub fn straight(drawn: Vec<[u8; 4]>) -> Vec<u8> {
+    let solid = |v: u8, a: u8| if a == 0 { 0 } else { (u32::from(v) * 255 / u32::from(a)).min(255) as u8 };
+    drawn.into_iter().flat_map(|[r, g, b, a]| [solid(r, a), solid(g, a), solid(b, a), a]).collect()
+}
+
 pub fn render(title: &str, body: &str) -> Pixels {
     let mut canvas = Canvas::new(Vec2::new(W, H), SCALE as f32);
     let kitty = image::load_from_memory(crate::app::KITTY_PNG).ok().map(|i| {
@@ -113,21 +122,17 @@ pub fn render(title: &str, body: &str) -> Pixels {
 
 fn paint(p: &egui::Painter, screen: Rect, title: &str, body: &str, kitty: Option<&egui::TextureHandle>) {
     let r = screen.shrink(3.0);
-    p.add(epaint::RectShape::filled(
-        r.translate(Vec2::new(0.0, 2.0)).expand(2.0),
-        CornerRadius::same(R_LG + 2),
-        Color32::from_black_alpha(60),
-    ));
-    p.rect_filled(r, CornerRadius::same(R_LG), BG1().gamma_multiply(0.97));
-    p.rect_stroke(r, CornerRadius::same(R_LG), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
+    p.add(epaint::RectShape::filled(r.translate(Vec2::new(0.0, 2.0)).expand(2.0), theme::corner(R_LG + 2), Color32::from_black_alpha(60)));
+    p.rect_filled(r, theme::corner(R_LG), BG1().gamma_multiply(0.97));
+    p.rect_stroke(r, theme::corner(R_LG), Stroke::new(1.0, LINE()), egui::StrokeKind::Inside);
     let band = Rect::from_min_size(Pos2::new(r.left() + 9.0, r.top() + 14.0), Vec2::new(5.0, r.height() - 28.0));
-    theme::ribbon_bands(p, band, CornerRadius::same(3));
+    theme::ribbon_bands(p, band, theme::corner(3));
     let mut x = r.left() + 24.0;
     if let Some(k) = kitty {
         let s = r.height() - 22.0;
         let kr = Rect::from_min_size(Pos2::new(x, r.center().y - s / 2.0), Vec2::splat(s));
         p.add(
-            epaint::RectShape::filled(kr, CornerRadius::same(255), Color32::WHITE)
+            epaint::RectShape::filled(kr, theme::corner(255), Color32::WHITE)
                 .with_texture(k.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))),
         );
         x += s + 14.0;

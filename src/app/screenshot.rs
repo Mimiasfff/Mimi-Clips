@@ -158,7 +158,7 @@ impl App {
         settings::card(ui, "Screenshots", |ui| {
             settings::note(ui, "Screenshots are saved in your clips folder, under Screenshots.");
             ui.add_space(6.0);
-            egui::Grid::new("shots").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "shots", |ui| {
                 ui.label("Format");
                 theme::segments(ui, |ui| {
                     ui.selectable_value(&mut self.cfg.screenshot_format, ShotFormat::Png, "PNG").on_hover_text("Lossless, larger files");
@@ -265,15 +265,17 @@ pub struct Viewer {
     tex: Option<(PathBuf, TextureHandle)>,
     loading: Option<(PathBuf, Receiver<Option<egui::ColorImage>>)>,
     broken: Option<PathBuf>,
+    full: crate::full::Full,
 }
 
 impl App {
     pub(super) fn open_viewer(&mut self, path: PathBuf, list: Vec<PathBuf>) {
-        self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None, broken: None });
+        let full = Default::default();
+        self.viewer = Some(Viewer { edit: None, saving: None, path, list, tex: None, loading: None, broken: None, full });
     }
 
     pub(super) fn shot_key(&self) -> Option<String> {
-        let p = self.portal.lock().unwrap();
+        let p = self.portal.hold();
         p.bound.iter().find(|(d, key)| d.contains("screenshot") && !key.is_empty()).map(|(_, key)| key.clone())
     }
 
@@ -356,6 +358,7 @@ impl App {
         let mut act: Option<&str> = None;
         let modal_open = self.confirm_trash.is_some() || self.rename.is_some() || self.edit.is_some();
         if !modal_open && v.edit.is_none() {
+            v.full.leaves(ctx);
             ctx.input(|i| {
                 if i.key_pressed(egui::Key::Escape) {
                     close = true;
@@ -376,7 +379,7 @@ impl App {
         egui::Area::new(egui::Id::unique("shot-viewer")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, bg) = ui.allocate_exact_size(screen.size(), Sense::click());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(246));
+            p.rect_filled(rect, CornerRadius::ZERO, theme::curtain());
 
             let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 64.0));
             let mut bar_ui = ui.new_child(
@@ -389,7 +392,7 @@ impl App {
                     v.edit = None;
                 } else {
                     edit.toolbar(&mut bar_ui);
-                    if theme::primary_button(&mut bar_ui, "Save as copy", BLUE(), true).clicked() {
+                    if theme::primary_button(&mut bar_ui, "Save as copy", GREEN(), true).clicked() {
                         let (tx, rx) = channel();
                         let src = v.path.clone();
                         let edits = edit.clone();
@@ -428,6 +431,9 @@ impl App {
                     if ui.button("Open in image viewer").clicked() {
                         act = Some("open");
                     }
+                    if ui.button("Full screen").on_hover_text("F11, or double-click the picture").clicked() {
+                        act = Some("full");
+                    }
                     if theme::ghost_button_if(ui, tex.is_some(), "Edit").clicked() {
                         v.edit = Some(ShotEdit::default());
                     }
@@ -436,7 +442,7 @@ impl App {
                     }
                     let fav = clip.meta.favorite;
                     if ui
-                        .button(RichText::new(if fav { "★ Favorite" } else { "☆ Favorite" }).color(if fav { PINK() } else { TEXT() }))
+                        .button(RichText::new(if fav { "★ Favourite" } else { "☆ Favourite" }).color(if fav { PINK() } else { TEXT() }))
                         .clicked()
                     {
                         act = Some("fav");
@@ -450,10 +456,15 @@ impl App {
                     let ts = t.resolution_vec2();
                     let s = (area.width() / ts.x).min(area.height() / ts.y).min(1.0);
                     let r = Rect::from_center_size(area.center(), ts * s);
-                    egui::Image::new(t).corner_radius(CornerRadius::same(R_MD)).paint_at(ui, r);
+                    egui::Image::new(t).corner_radius(theme::corner(R_MD)).paint_at(ui, r);
                     theme::stroke_rect(ui.painter(), r, R_MD, Stroke::new(1.0, LINE()));
                     if let Some(edit) = &mut v.edit {
                         edit.canvas(ui, r, v.saving.is_none());
+                    } else if !modal_open {
+                        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                        let twice =
+                            act == Some("full") || (bg.double_clicked() && bg.interact_pointer_pos().is_some_and(|p| r.contains(p)));
+                        v.full.picture(ctx, twice, ts, &clip.title(), |ui, r| _ = ui.painter().image(t.id(), r, whole, Color32::WHITE));
                     }
                 }
                 None => {
@@ -517,12 +528,16 @@ struct ShotEdit {
 
 impl ShotEdit {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        theme::segments(ui, |ui| {
-            ui.selectable_value(&mut self.pen, false, "Crop");
-            ui.selectable_value(&mut self.pen, true, "Pen");
+        let line = ui.available_rect_before_wrap();
+        let line = Rect::from_center_size(line.center(), Vec2::new(line.width(), 34.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| {
+            theme::segments(ui, |ui| {
+                ui.selectable_value(&mut self.pen, false, "Crop");
+                ui.selectable_value(&mut self.pen, true, "Pen");
+            });
         });
-        for &color in theme::current_theme().ribbon {
-            let selected = self.pen && self.color.unwrap_or(theme::current_theme().ribbon[0]) == color;
+        for &color in &crate::themes::now().ribbon {
+            let selected = self.pen && self.color.unwrap_or(crate::themes::now().ribbon[0]) == color;
             let stroke = Stroke::new(if selected { 2.5 } else { 1. }, if selected { WHITE() } else { LINE() });
             if ui.add(egui::Button::new("").min_size(Vec2::splat(23.)).fill(color).stroke(stroke)).clicked() {
                 self.color = Some(color);
@@ -549,7 +564,7 @@ impl ShotEdit {
                 let start = space.inverse().transform_pos_clamped(ui.input(|i| i.pointer.press_origin()).unwrap_or(pos));
                 self.anchor = Some(start);
                 if self.pen {
-                    self.lines.push((self.color.unwrap_or(theme::current_theme().ribbon[0]), vec![start]));
+                    self.lines.push((self.color.unwrap_or(crate::themes::now().ribbon[0]), vec![start]));
                 }
             }
             if self.pen {
@@ -581,7 +596,7 @@ impl ShotEdit {
             ] {
                 painter.rect_filled(mask, 0., Color32::from_black_alpha(150));
             }
-            theme::stroke_rect(&painter, c, 0, Stroke::new(2., WHITE()));
+            theme::stroke_rect(&painter, c, 0, Stroke::new(2., theme::on_dark()));
         }
     }
 

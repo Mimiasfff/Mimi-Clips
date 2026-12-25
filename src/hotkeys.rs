@@ -1,3 +1,4 @@
+use crate::hold::Hold;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -98,13 +99,13 @@ pub fn register_portal(tx: Sender<Command>, ctx: eframe::egui::Context, keys: &c
         let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(rt) => rt,
             Err(e) => {
-                st.lock().unwrap().status = format!("Hotkeys unavailable: {e}");
+                st.hold().status = format!("Hotkeys unavailable: {e}");
                 return;
             }
         };
         rt.block_on(async move {
             if let Err(e) = portal_loop(&tx, &st, &ctx, &keys).await {
-                let mut s = st.lock().unwrap();
+                let mut s = st.hold();
                 s.ok = false;
                 s.status =
                     format!("Global shortcuts portal unavailable ({e}). Bind `mimiclip save` to a key in your desktop settings instead.");
@@ -154,7 +155,7 @@ async fn portal_loop(
     let req = gs.bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default()).await?;
     let resp = req.response()?;
     {
-        let mut s = st.lock().unwrap();
+        let mut s = st.hold();
         s.ok = true;
         s.bound = resp.shortcuts().iter().map(|sc| (sc.description().to_string(), sc.trigger_description().to_string())).collect();
         s.status = "Global shortcuts active".into();

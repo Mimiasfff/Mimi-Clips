@@ -1,6 +1,7 @@
 use crate::config::{PressLook, PressSettings};
 use crate::controller::Button;
-use crate::overlay::Canvas;
+use crate::hold::Hold;
+use crate::overlay::{Canvas, straight};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -187,12 +188,8 @@ impl Presses {
     pub fn sync(&self, settings: &PressSettings, recording: bool, secs: u32, hold: Option<f64>) {
         let on = settings.enabled && recording;
         if on {
-            if let Ok(mut r) = self.shared.rules.lock() {
-                *r = Rules::of(settings);
-            }
-            if let Ok(mut k) = self.shared.keep.lock() {
-                *k = (f64::from(secs), hold);
-            }
+            *self.shared.rules.hold() = Rules::of(settings);
+            *self.shared.keep.hold() = (f64::from(secs), hold);
         }
         if self.shared.on.swap(on, Ordering::Relaxed) != on {
             self.thread.unpark();
@@ -200,16 +197,14 @@ impl Presses {
     }
 
     pub fn between(&self, from: f64, to: f64, shown: u64) -> Option<PressLog> {
-        PressLog::cut(self.shared.moments.lock().ok()?.iter(), from, to, shown)
+        PressLog::cut(self.shared.moments.hold().iter(), from, to, shown)
     }
 }
 
 fn note(s: &Shared, last: &mut Moment, now: Moment) {
     if (now.keys, now.pad) != (last.keys, last.pad) {
         *last = now;
-        if let Ok(mut m) = s.moments.lock() {
-            m.push_back(now);
-        }
+        s.moments.hold().push_back(now);
     }
 }
 
@@ -224,7 +219,7 @@ fn watch(s: &Shared, game: &AtomicU32, pad_held: impl Fn() -> u32) {
             std::thread::park();
             continue;
         }
-        let rules = s.rules.lock().map_or_default(|r| *r);
+        let rules = *s.rules.hold();
         let playing = crate::game::in_front(game.load(Ordering::Relaxed));
         let now = crate::webcam::now();
         let down = if playing { keys_down(rules.keys | rules.chat | rules.ends) } else { 0 };
@@ -233,12 +228,11 @@ fn watch(s: &Shared, game: &AtomicU32, pad_held: impl Fn() -> u32) {
         note(s, &mut last, Moment { at: now, keys, pad });
         if tidied.elapsed() > Duration::from_secs(10) {
             tidied = Instant::now();
-            let (secs, hold) = s.keep.lock().map_or_default(|k| *k);
+            let (secs, hold) = *s.keep.hold();
             let cutoff = hold.map_or(now - secs - 30.0, |h| (h - 10.0).min(now - secs - 30.0));
-            if let Ok(mut m) = s.moments.lock() {
-                while m.len() > 1 && m[1].at < cutoff {
-                    m.pop_front();
-                }
+            let mut m = s.moments.hold();
+            while m.len() > 1 && m[1].at < cutoff {
+                m.pop_front();
             }
         }
         std::thread::park_timeout(Duration::from_millis(if playing { 8 } else { 250 }));
@@ -440,11 +434,7 @@ impl<'a> Reel<'a> {
             self.done.clear();
         }
         let (canvas, board, look) = (&mut self.canvas, &self.board, self.look);
-        self.done.entry(held).or_insert_with(|| {
-            let drawn = canvas.draw(|p, area| board.paint(p, area, look, held));
-            let solid = |v: u8, a: u8| if a == 0 { 0 } else { (u32::from(v) * 255 / u32::from(a)).min(255) as u8 };
-            drawn.into_iter().flat_map(|[r, g, b, a]| [solid(r, a), solid(g, a), solid(b, a), a]).collect()
-        })
+        self.done.entry(held).or_insert_with(|| straight(canvas.draw(|p, area| board.paint(p, area, look, held))))
     }
 }
 
@@ -525,7 +515,7 @@ mod tests {
         for now in [m(1.0, 0), m(5.0, 1), m(5.1, 1), m(9.0, 0), m(60.0, 2)] {
             note(&s, &mut last, now);
         }
-        let all = s.moments.lock().unwrap();
+        let all = s.moments.hold();
         assert_eq!(all.len(), 3, "only changes are kept");
         let log = PressLog::cut(all.iter(), 50.0, 70.0, 7).unwrap();
         assert_eq!(log.moments, [(0, 0, 0), (10_000, 2, 0)]);

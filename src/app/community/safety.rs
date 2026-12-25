@@ -63,7 +63,7 @@ impl App {
         });
         if send {
             let body = json!({ "kind": r.kind, "target": r.target, "reason": r.reason, "text": r.text.trim() });
-            self.tell_server("/v1/report", &r.target.clone(), body, |app| {
+            self.tell_server("/v1/report", &r.target, body, |app| {
                 app.community.report = None;
                 app.toast("Thank you. It'll be looked at.", GREEN());
             });

@@ -6,11 +6,12 @@ use toml::{Table, Value};
 pub const EXTENSION: &str = "mimiclip";
 const VERSION: u32 = 1;
 const LARGEST: u64 = 1 << 20;
+const LARGEST_THEME: usize = crate::themes::sheet::LARGEST;
 
 pub struct Section {
     pub name: &'static str,
     pub about: &'static str,
-    keys: &'static [&'static str],
+    pub keys: &'static [&'static str],
 }
 
 pub const SECTIONS: [Section; 7] = [
@@ -19,6 +20,8 @@ pub const SECTIONS: [Section; 7] = [
         about: "Theme, colours, decorations and layout",
         keys: &[
             "theme",
+            "seasons.look",
+            "seasons.days",
             "decorations",
             "deco_density",
             "animations",
@@ -31,10 +34,15 @@ pub const SECTIONS: [Section; 7] = [
             "header",
             "recording_choices",
             "log_in_sidebar",
+            "feedback_button",
             "full_explanations",
         ],
     },
-    Section { name: "Shortcuts", about: "Hotkeys and controller buttons", keys: &["hotkeys", "controller"] },
+    Section {
+        name: "Shortcuts",
+        about: "Hotkeys, controller buttons and what your words do",
+        keys: &["hotkeys", "controller", "words.act", "words.sure", "words.in_games"],
+    },
     Section {
         name: "Recording",
         about: "Length, frame rate, quality, HDR and full sessions",
@@ -70,9 +78,13 @@ pub const SECTIONS: [Section; 7] = [
     Section { name: "Per-game settings", about: "What each game does differently", keys: &["game_profiles"] },
     Section {
         name: "Editing and exports",
-        about: "Export defaults, GIFs, music lowering, mic clean-up and the editor",
+        about: "Export defaults, GIFs, music lowering, mic clean-up, captions and the editor",
         keys: &[
             "editor",
+            "captions.look",
+            "captions.short",
+            "mix.angle_look",
+            "mix.montage_look",
             "gif",
             "batch.gif",
             "batch.preset",
@@ -104,6 +116,10 @@ pub const SECTIONS: [Section; 7] = [
             "moments.name_clips",
             "moments.sound",
             "moments.warmup",
+            "moments.loud.act",
+            "moments.loud.from",
+            "moments.loud.gap",
+            "moments.loud.in_games",
             "moments.cs2.acts",
             "moments.dota2.acts",
             "moments.rocket_league.acts",
@@ -112,12 +128,21 @@ pub const SECTIONS: [Section; 7] = [
     },
 ];
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Css {
+    #[serde(default)]
+    pub name: String,
+    pub css: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct File {
     mimiclip_setup: u32,
     #[serde(default)]
     name: String,
     settings: Table,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    themes: Option<Vec<Css>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +155,7 @@ pub struct Change {
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub name: String,
+    pub themes: Option<Vec<Css>>,
     parts: Vec<(usize, Table)>,
 }
 
@@ -166,18 +192,44 @@ fn drop_key(t: &mut Table, path: &str) {
     }
 }
 
-pub fn export(cfg: &Config, name: &str, chosen: &[bool]) -> Result<String, String> {
-    let all = table_of(cfg).ok_or("Your settings couldn't be read.")?;
-    let mut settings = Table::new();
-    for (s, _) in SECTIONS.iter().zip(chosen).filter(|(_, on)| **on) {
-        for key in s.keys {
-            if let Some(v) = look_up(&all, key) {
-                put(&mut settings, key, v.clone());
-            }
+pub fn take(cfg: &Config, keys: &[&str]) -> Option<Table> {
+    let (all, mut out) = (table_of(cfg)?, Table::new());
+    for key in keys {
+        if let Some(v) = look_up(&all, key) {
+            put(&mut out, key, v.clone());
         }
     }
+    Some(out)
+}
+
+pub fn give(cfg: &Config, keys: &[&str], from: &Table) -> Config {
+    let Some(mut now) = table_of(cfg) else { return cfg.clone() };
+    for key in keys {
+        let Some(v) = look_up(from, key) else {
+            if key.ends_with("_override") || key.ends_with("_image") || *key == "seasons.look" {
+                drop_key(&mut now, key);
+            }
+            continue;
+        };
+        let mut trial = now.clone();
+        put(&mut trial, key, v.clone());
+        if trial.clone().try_into::<Config>().is_ok() {
+            now = trial;
+        }
+    }
+    let Ok(mut new) = now.try_into::<Config>() else { return cfg.clone() };
+    new.unknown = cfg.unknown.clone();
+    new.tidy();
+    new
+}
+
+pub fn export(cfg: &Config, name: &str, chosen: &[bool], themes: Option<Vec<Css>>) -> Result<String, String> {
+    let picked = SECTIONS.iter().zip(chosen).filter(|(_, on)| **on);
+    let keys: Vec<&str> = picked.flat_map(|(s, _)| s.keys).copied().collect();
+    let settings = take(cfg, &keys).ok_or("Your settings couldn't be read.")?;
     let name = name.trim().chars().take(60).collect();
-    toml::to_string_pretty(&File { mimiclip_setup: VERSION, name, settings }).map_err(|e| e.to_string())
+    let themes = themes.filter(|_| chosen.first() == Some(&true));
+    toml::to_string_pretty(&File { mimiclip_setup: VERSION, name, settings, themes }).map_err(|e| e.to_string())
 }
 
 pub fn open(path: &Path) -> Result<Setup, String> {
@@ -209,7 +261,8 @@ pub fn read(text: &str) -> Result<Setup, String> {
         return Err("There are no settings in that file.".into());
     }
     let name = file.name.chars().filter(|c| !c.is_control()).take(60).collect();
-    Ok(Setup { name, parts })
+    let themes = file.themes.map(|t| t.into_iter().filter(|t| t.css.len() <= LARGEST_THEME).take(10).collect());
+    Ok(Setup { name, themes, parts })
 }
 
 impl Setup {
@@ -218,26 +271,8 @@ impl Setup {
     }
 
     pub fn apply(&self, cfg: &Config, chosen: &[bool]) -> Config {
-        let Some(mut now) = table_of(cfg) else { return cfg.clone() };
-        for (i, part) in self.parts.iter().filter(|(i, _)| chosen.get(*i) == Some(&true)) {
-            for key in SECTIONS[*i].keys {
-                let Some(v) = look_up(part, key) else {
-                    if key.ends_with("_override") {
-                        drop_key(&mut now, key);
-                    }
-                    continue;
-                };
-                let mut trial = now.clone();
-                put(&mut trial, key, v.clone());
-                if trial.clone().try_into::<Config>().is_ok() {
-                    now = trial;
-                }
-            }
-        }
-        let Ok(mut new) = now.try_into::<Config>() else { return cfg.clone() };
-        new.unknown = cfg.unknown.clone();
-        new.tidy();
-        new
+        let picked = self.parts.iter().filter(|(i, _)| chosen.get(*i) == Some(&true));
+        picked.fold(cfg.clone(), |cfg, (i, part)| give(&cfg, SECTIONS[*i].keys, part))
     }
 
     pub fn changes(&self, cfg: &Config, section: usize) -> Vec<Change> {
@@ -318,7 +353,7 @@ mod tests {
 
     #[test]
     fn a_shared_setup_has_nothing_private_in_it() {
-        let text = export(&private_config(), "Mine", &ALL).unwrap();
+        let text = export(&private_config(), "Mine", &ALL, Some(vec![])).unwrap();
         for private in ["Secret", "webhook", "discord.com", "Users", "device", "enabled = true\nkeyboard"] {
             assert!(!text.contains(private), "{private} is in the file:\n{text}");
         }
@@ -327,7 +362,7 @@ mod tests {
 
     #[test]
     fn opening_one_changes_only_what_was_picked() {
-        let setup = read(&export(&private_config(), "Mine", &ALL).unwrap()).unwrap();
+        let setup = read(&export(&private_config(), "Mine", &ALL, Some(vec![])).unwrap()).unwrap();
         assert_eq!(setup.name, "Mine");
         let mine = Config { fps: 60, clips_dir: "D:/Clips".into(), ..Default::default() };
         let look = setup.apply(&mine, &[true, false, false, false, false, false]);
@@ -344,6 +379,20 @@ mod tests {
 
     fn all_from(s: &Setup, c: &Config) -> Config {
         s.apply(c, &ALL)
+    }
+
+    #[test]
+    fn own_themes_go_along_with_the_look_only() {
+        let css = vec![Css { name: "Neon".into(), css: "body { color: red }\n\"\"\"\\ 'x' é".into() }];
+        let text = export(&private_config(), "Mine", &ALL, Some(css.clone())).unwrap();
+        assert_eq!(read(&text).unwrap().themes, Some(css.clone()));
+        let no_look: Vec<bool> = (0..SECTIONS.len()).map(|i| i != 0).collect();
+        assert_eq!(read(&export(&private_config(), "Mine", &no_look, Some(css)).unwrap()).unwrap().themes, None);
+        let mut c = private_config();
+        c.own_themes.on = vec!["Secret/theme.css".into()];
+        c.own_themes.links = vec![crate::config::ThemeLink { url: "https://secret.example/x.css".into(), on: true }];
+        c.own_themes.author = "SecretName".into();
+        assert!(!export(&c, "Mine", &ALL, Some(vec![])).unwrap().to_lowercase().contains("secret"));
     }
 
     #[test]

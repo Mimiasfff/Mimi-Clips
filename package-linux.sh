@@ -10,8 +10,15 @@ name="MimiClip-$version-Linux-$arch"
 out=${OUTPUT_DIRECTORY:-target/release-assets}
 target=${CARGO_TARGET_DIR:-target}
 
+separator=$(printf '\037')
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build$separator--remap-path-prefix=$PWD=/build"
+CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
+export CARGO_ENCODED_RUSTFLAGS CFLAGS
 cargo build --release --locked --target-dir "$target"
 "$target/release/mimiclip" --version | grep -qx "mimiclip $version" || { echo 'The build reports the wrong version.' >&2; exit 1; }
+for private in "$HOME" "$PWD"; do
+    ! grep -qaF -- "$private/" "$target/release/mimiclip" || { echo "The program contains a path from this PC: $private" >&2; exit 1; }
+done
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

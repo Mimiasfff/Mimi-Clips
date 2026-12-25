@@ -112,15 +112,16 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         Page::Hotkey => (
             f.hotkey.as_ref().map_or_else(|| "Save the moment with one key".into(), |key| format!("Save the moment with {key}")),
             format!(
-                "Press it in any game and the last {} seconds become a clip, sorted by game. The big Save clip button does the same. Change the key or use a controller in Settings › Hotkeys.",
+                "Press it in any game and the last {} seconds become a clip, sorted by game. The big Save clip button does the same. In Settings › Hotkeys you can change the key, use a controller, or just say “Clip that!”.",
                 f.secs
             ),
         ),
         Page::Auto => (
             "Or let MimiClip do it for you".into(),
             format!(
-                "Automatic clips save your best moments by themselves in {}. Want the whole match? Press Record full session and get it as one long video. Both are up to you: turn on the first one in Settings › Automatic clips.",
-                importing::and_list(&crate::moments::Game::ALL.iter().map(|g| g.name().to_string()).collect::<Vec<_>>())
+                "Automatic clips save your best moments by themselves in {}. In any game, they notice when someone shouts or {}. Want the whole match? Press Record full session for one long video. Both are up to you: turn on the first in Settings › Automatic clips.",
+                importing::and_list(&crate::moments::Game::ALL.iter().map(|g| g.name().to_string()).collect::<Vec<_>>()),
+                if cfg!(windows) { "something you've shown MimiClip comes up" } else { "laughs out loud" }
             ),
         ),
         Page::Audio => (
@@ -129,11 +130,11 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         ),
         Page::Export => (
             "Trim it, shrink it, export it".into(),
-            "Click a clip to open the editor and cut out the boring parts. On the Export tab you see the file size first, the Discord sizes fit the upload limit, and you can make a GIF instead. To export several at once, tick them on the Clips page.".into(),
+            "Click a clip to cut out or speed up the boring parts in the editor. On the Export tab you see the file size first, the Discord sizes fit the upload limit, and you can make a GIF instead. Tick several clips to export them at once or make a montage. After a game, one click turns your best moments into a highlight reel.".into(),
         ),
         Page::Effects => (
-            "Zoom in and hide names".into(),
-            "On the editor's Edit tab, zoom in on the big moment, blur names or chat, and add a logo. Changed your mind? Undo goes back step by step, and your original clip always stays as it was.".into(),
+            "Zoom in, hide names, add captions".into(),
+            "On the editor's Edit tab, zoom in on the big moment, blur names or chat, and let MimiClip write captions from what you say. Changed your mind? Undo goes back step by step, and your original clip always stays as it was.".into(),
         ),
         Page::Share => (
             "Drag clips straight into any app".into(),
@@ -145,12 +146,12 @@ fn copy(page: Page, f: &Facts) -> (String, String) {
         ),
         Page::Together => (
             "Clip together with friends".into(),
-            "Make a group in Settings › Clip Together. When one of you saves a clip, everyone's MimiClip saves the same moment from their own screen. It needs a free account, and sends your group your username and the clip's length, never video or sound.".into(),
+            "Make a group in Settings › Clip Together. When one of you saves a clip, everyone's MimiClip saves the same moment from their own screen. Then ask for their angle and put them all into one video. It needs a free account, and sends your group your username and the clip's length, never video or sound.".into(),
         ),
         Page::Themes => (
             "Make it yours".into(),
             format!(
-                "Choose from {} themes and add your own pictures in Settings › Appearance. Everything can be changed or turned off: type what you're looking for into the search box in Settings.",
+                "Choose from {} themes, or let Seasons change the look with the time of year. Your own pictures go in Settings › Appearance. Everything can be changed or turned off: type what you're looking for into the search box in Settings.",
                 THEMES.len()
             ),
         ),
@@ -190,7 +191,7 @@ impl App {
         let home = dirs::home_dir().unwrap_or_default();
         let folder = match self.cfg.clips_dir.strip_prefix(&home) {
             Ok(rel) if !cfg!(windows) => format!("~/{}", rel.display()),
-            _ => self.cfg.clips_dir.display().to_string(),
+            _ => hide::path(&self.cfg.clips_dir),
         };
         Facts {
             profile: self.brand.profile.id(),
@@ -252,15 +253,15 @@ impl App {
             let p = ui.painter().clone();
             p.rect_filled(screen, 0.0, BG0().gamma_multiply(0.93));
             let o = themes::DecoOpts { time: now as f32, animate: motion, density: 0.9, strength: 0.10 };
-            themes::scatter(&p, screen, themes::current_theme(), &o, 71);
+            themes::scatter(&p, screen, &themes::now().deco, &o, 71);
 
             let size = Vec2::new((screen.width() - 48.0).min(800.0), (screen.height() - 48.0).min(590.0));
             let card = Rect::from_center_size(screen.center() + Vec2::new(0.0, 24.0 * (1.0 - opening)), size);
-            p.rect_filled(card.translate(Vec2::new(0.0, 10.0)), CornerRadius::same(R_LG + 4), Color32::from_black_alpha(70));
-            p.rect_filled(card, CornerRadius::same(R_LG + 4), BG1());
+            p.rect_filled(card.translate(Vec2::new(0.0, 10.0)), theme::corner(R_LG + 4), Color32::from_black_alpha(70));
+            p.rect_filled(card, theme::corner(R_LG + 4), BG1());
             theme::stroke_rect(&p, card, R_LG + 4, Stroke::new(1.0, LINE()));
             let band = Rect::from_min_size(card.min, Vec2::new(card.width(), 5.0));
-            theme::ribbon_bands(&p, band, CornerRadius { nw: R_LG + 4, ne: R_LG + 4, sw: 0, se: 0 });
+            theme::ribbon_bands(&p, band, theme::top_corners(R_LG + 4));
 
             let slide = Vec2::new(dir * 44.0 * (1.0 - enter), 0.0);
             let art = Rect::from_min_size(card.min + Vec2::new(28.0, 30.0), Vec2::new(card.width() - 56.0, card.height() * 0.5));
@@ -305,7 +306,7 @@ impl App {
                 } else {
                     LINE()
                 };
-                p.rect_filled(dot, CornerRadius::same(4), if resp.hovered() && !cur { DIM() } else { col });
+                p.rect_filled(dot, theme::corner(4), if resp.hovered() && !cur { DIM() } else { col });
                 if resp.clicked() {
                     act = Act::Go(i);
                 }
@@ -316,18 +317,18 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if last {
                     if ready_to_record {
-                        if theme::primary_button(ui, "  Start the replay buffer  ", BLUE(), true).clicked() {
+                        if theme::primary_button(ui, "Start the replay buffer", PINK(), true).clicked() {
                             act = Act::StartAndClose;
                         }
                         if theme::ghost_button(ui, "Just look around").clicked() {
                             act = Act::Close;
                         }
-                    } else if theme::primary_button(ui, "  Let's go!  ", BLUE(), true).clicked() {
+                    } else if theme::primary_button(ui, "Let's go!", PINK(), true).clicked() {
                         act = Act::Close;
                     }
                 } else {
-                    let label = if page == 0 { "  Show me  " } else { "  Next  " };
-                    if theme::primary_button(ui, label, BLUE(), true).clicked() {
+                    let label = if page == 0 { "Show me" } else { "Next" };
+                    if theme::primary_button(ui, label, PINK(), true).clicked() {
                         act = Act::Go(page + 1);
                     }
                 }
@@ -379,7 +380,7 @@ fn avatar(p: &egui::Painter, tex: egui::TextureId, c: Pos2, radius: f32) {
     }
     p.circle_filled(c, radius, WHITE());
     let rect = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
-    let rounding = CornerRadius::same(radius.min(255.0) as u8);
+    let rounding = theme::corner(radius.min(255.0) as u8);
     p.add(
         egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE)
             .with_texture(tex, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))),
@@ -395,7 +396,7 @@ fn arc(p: &egui::Painter, c: Pos2, radius: f32, start: f32, sweep: f32, stroke: 
 }
 
 fn theme_deco() -> Deco {
-    themes::current_theme().deco.iter().copied().find(|d| !d.is_scene()).unwrap_or(Deco::Sparkles)
+    themes::now().deco.iter().copied().find(|d| !d.is_scene()).unwrap_or(Deco::Sparkles)
 }
 
 fn twinkles(p: &egui::Painter, c: Pos2, radius: f32, t: f32, count: usize, appear: f32) {
@@ -438,9 +439,9 @@ fn frame_tile(p: &egui::Painter, rect: Rect, k: i32, alpha: f32) {
     let hue = (k as f32 * 0.9).sin() * 0.5 + 0.5;
     let top = mix(BLUE(), PINK(), hue).gamma_multiply(0.55 * alpha);
     let bottom = mix(BG3(), BLUE(), 0.25 + 0.2 * (k as f32 * 1.7).cos()).gamma_multiply(alpha);
-    p.rect_filled(rect, CornerRadius::same(6), bottom);
+    p.rect_filled(rect, theme::corner(6), bottom);
     let sky = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + rect.height() * 0.55));
-    p.rect_filled(sky, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, top);
+    p.rect_filled(sky, theme::top_corners(6), top);
     let sun = Pos2::new(rect.left() + rect.width() * (0.25 + 0.5 * hue), sky.bottom() - 6.0);
     p.circle_filled(sun, 5.0, WHITE().gamma_multiply(0.6 * alpha));
 }
@@ -455,7 +456,7 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let base = (t * speed / pitch).floor() as i32;
     let appear = ease_out(span(t, 0.0, 0.6));
     let strip = Rect::from_center_size(Pos2::new(r.center().x, y), Vec2::new(r.width(), h + 22.0));
-    p.rect_filled(strip, CornerRadius::same(8), BG0().gamma_multiply(appear));
+    p.rect_filled(strip, theme::corner(8), BG0().gamma_multiply(appear));
     let mut x = r.left() - offset;
     let mut k = 0;
     while x < r.right() + pitch {
@@ -467,11 +468,7 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     for i in 0..((r.width() / 18.0) as i32 + 2) {
         let hx = r.left() - (t * speed) % 18.0 + i as f32 * 18.0;
         for hy in [strip.top() + 5.5, strip.bottom() - 5.5] {
-            p.rect_filled(
-                Rect::from_center_size(Pos2::new(hx, hy), Vec2::new(8.0, 4.0)),
-                CornerRadius::same(1),
-                BG2().gamma_multiply(appear),
-            );
+            p.rect_filled(Rect::from_center_size(Pos2::new(hx, hy), Vec2::new(8.0, 4.0)), theme::corner(1), BG2().gamma_multiply(appear));
         }
     }
     let fade = Rect::from_min_max(strip.min - Vec2::new(2.0, 2.0), Pos2::new(r.left() + r.width() * 0.38, strip.bottom() + 2.0));
@@ -482,13 +479,13 @@ fn art_buffer(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let win =
         Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.56, strip.top() - 10.0), Pos2::new(r.right() - 2.0, strip.bottom() + 10.0));
     let win = Rect::from_min_max(Pos2::new(win.right() - win.width() * keep, win.top()), win.max);
-    p.rect_filled(win, CornerRadius::same(12), BLUE().gamma_multiply(0.08 * keep));
+    p.rect_filled(win, theme::corner(12), BLUE().gamma_multiply(0.08 * keep));
     theme::stroke_rect(p, win, 12, Stroke::new(2.5, BLUE().gamma_multiply(keep)));
     let label = format!("last {} s", f.secs);
     let lp = Pos2::new(win.center().x, win.top() - 6.0);
     let g = p.layout_no_wrap(label, font_bold(13.0), BG0());
     let pill = Rect::from_center_size(lp, g.size() + Vec2::new(18.0, 8.0));
-    p.rect_filled(pill, CornerRadius::same(255), BLUE().gamma_multiply(keep));
+    p.rect_filled(pill, theme::corner(255), BLUE().gamma_multiply(keep));
     p.galley(pill.center() - g.size() / 2.0, g, BG0());
     let pulse = 0.55 + 0.45 * (t * 4.0).sin();
     let rec = Pos2::new(win.right() - 16.0, strip.bottom() + 26.0);
@@ -501,19 +498,19 @@ fn keycap(p: &egui::Painter, center: Pos2, label: &str, pressed: f32) {
     let size = Vec2::new((g.size().x + 34.0).max(62.0), 58.0);
     let depth = 7.0 * (1.0 - pressed);
     let base = Rect::from_center_size(center + Vec2::new(0.0, 4.0), size);
-    p.rect_filled(base.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(12), BG0());
+    p.rect_filled(base.translate(Vec2::new(0.0, 3.0)), theme::corner(12), BG0());
     let top = base.translate(Vec2::new(0.0, -depth));
-    p.rect_filled(top, CornerRadius::same(12), mix(BG3(), BLUE(), 0.35 * pressed));
+    p.rect_filled(top, theme::corner(12), mix(BG3(), BLUE(), 0.35 * pressed));
     theme::stroke_rect(p, top, 12, Stroke::new(1.5, mix(LINE(), BLUE(), pressed)));
     p.galley(top.center() - g.size() / 2.0, g, WHITE());
 }
 
 fn mini_card(p: &egui::Painter, rect: Rect, k: i32, alpha: f32, highlight: f32) {
-    p.rect_filled(rect, CornerRadius::same(8), BG2().gamma_multiply(alpha));
+    p.rect_filled(rect, theme::corner(8), BG2().gamma_multiply(alpha));
     let th = Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() * 0.64));
     frame_tile(p, th, k, alpha);
     let line = Rect::from_min_size(Pos2::new(rect.left() + 6.0, th.bottom() + 6.0), Vec2::new(rect.width() * 0.6, 4.0));
-    p.rect_filled(line, CornerRadius::same(2), LINE().gamma_multiply(alpha));
+    p.rect_filled(line, theme::corner(2), LINE().gamma_multiply(alpha));
     if highlight > 0.0 {
         theme::stroke_rect(p, rect.expand(2.0), 9, Stroke::new(2.0, PINK().gamma_multiply(highlight * alpha)));
     }
@@ -547,7 +544,7 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
         );
     }
     let lib = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.56, r.top() + 30.0), Pos2::new(r.right() - 6.0, r.bottom() - 20.0));
-    p.rect_filled(lib, CornerRadius::same(12), BG0());
+    p.rect_filled(lib, theme::corner(12), BG0());
     p.text(lib.left_top() + Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, "Your clips", font_bold(13.0), TEXT());
     let gap = 10.0;
     let cw = (lib.width() - 28.0 - gap * 2.0) / 3.0;
@@ -576,7 +573,7 @@ fn art_hotkey(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     let toast_in = ease_out(span(ph, 1.7, 0.35)) * (1.0 - span(ph, 3.0, 0.35));
     if toast_in > 0.0 {
         let tr = Rect::from_min_size(Pos2::new(lib.right() - 190.0, lib.top() - 22.0 + 10.0 * (1.0 - toast_in)), Vec2::new(184.0, 34.0));
-        p.rect_filled(tr, CornerRadius::same(10), BG3().gamma_multiply(toast_in));
+        p.rect_filled(tr, theme::corner(10), BG3().gamma_multiply(toast_in));
         p.circle_filled(tr.left_center() + Vec2::new(16.0, 0.0), 5.0, GREEN().gamma_multiply(toast_in));
         p.text(
             tr.left_center() + Vec2::new(28.0, 0.0),
@@ -612,7 +609,7 @@ fn art_audio(p: &egui::Painter, r: Rect, t: f32) {
         for s in 0..n {
             let on = (s as f32 + 0.5) / n as f32 <= level;
             let seg = Rect::from_min_size(Pos2::new(meter.left() + s as f32 * sw, meter.top()), Vec2::new(sw - 3.0, meter.height()));
-            p.rect_filled(seg, CornerRadius::same(2), if on { col.gamma_multiply(a) } else { BG2().gamma_multiply(a) });
+            p.rect_filled(seg, theme::corner(2), if on { col.gamma_multiply(a) } else { BG2().gamma_multiply(a) });
         }
         p.text(Pos2::new(x1 + dx, y), egui::Align2::RIGHT_CENTER, format!("{:.0}%", vol * 100.0), mono(13.0), DIM().gamma_multiply(a));
     }
@@ -640,7 +637,7 @@ fn art_export(p: &egui::Painter, r: Rect, t: f32) {
     p.line_segment([Pos2::new(a, tl.bottom()), Pos2::new(b, tl.bottom())], Stroke::new(3.0, WHITE().gamma_multiply(0.85)));
     for (x, col) in [(a, BLUE()), (b, PINK())] {
         let h = Rect::from_center_size(Pos2::new(x, tl.center().y), Vec2::new(12.0, tl.height() + 14.0));
-        p.rect_filled(h, CornerRadius::same(5), col);
+        p.rect_filled(h, theme::corner(5), col);
         for k in [-1.0, 0.0, 1.0] {
             p.line_segment(
                 [Pos2::new(x - 2.5, tl.center().y + k * 5.0), Pos2::new(x + 2.5, tl.center().y + k * 5.0)],
@@ -654,12 +651,12 @@ fn art_export(p: &egui::Painter, r: Rect, t: f32) {
     p.text(Pos2::new(tl.left(), tl.bottom() + 20.0), egui::Align2::LEFT_TOP, "drag the blue and pink handles to trim", font(12.0), FAINT());
 
     let panel = Rect::from_min_max(Pos2::new(tl.right() + 28.0, r.top() + 34.0), Pos2::new(r.right() - 4.0, r.bottom() - 26.0));
-    p.rect_filled(panel, CornerRadius::same(12), BG0());
+    p.rect_filled(panel, theme::corner(12), BG0());
     let tab = Vec2::new((panel.width() - 40.0) / 2.0, 26.0);
     for (i, name) in ["Edit", "Export"].into_iter().enumerate() {
         let on = i == 1;
         let r = Rect::from_min_size(panel.left_top() + Vec2::new(16.0 + i as f32 * (tab.x + 8.0), 14.0), tab);
-        p.rect_filled(r, CornerRadius::same(7), if on { WHITE() } else { BG2() });
+        p.rect_filled(r, theme::corner(7), if on { WHITE() } else { BG2() });
         p.text(r.center(), egui::Align2::CENTER_CENTER, name, font_bold(12.0), if on { BG0() } else { DIM() });
     }
     let shrink = ease_in_out(span(ph, 1.2, 1.4)) * (1.0 - ease_in_out(span(ph, 5.2, 0.7)));
@@ -672,17 +669,17 @@ fn art_export(p: &egui::Painter, r: Rect, t: f32) {
         mix(WHITE(), GREEN(), span(shrink, 0.85, 0.15)),
     );
     let bar = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 102.0), Vec2::new(panel.width() - 32.0, 8.0));
-    p.rect_filled(bar, CornerRadius::same(4), BG2());
+    p.rect_filled(bar, theme::corner(4), BG2());
     p.rect_filled(
         Rect::from_min_size(bar.min, Vec2::new(bar.width() * (mb / 50.0).min(1.0), 8.0)),
-        CornerRadius::same(4),
+        theme::corner(4),
         mix(PINK(), GREEN(), shrink),
     );
     let ok = span(shrink, 0.9, 0.1);
     if ok > 0.0 {
         let g = p.layout_no_wrap("Fits Discord · 10 MB".into(), font_semi(12.0), BG0());
         let pill = Rect::from_min_size(panel.left_top() + Vec2::new(16.0, 124.0), g.size() + Vec2::new(16.0, 8.0));
-        p.rect_filled(pill, CornerRadius::same(255), GREEN().gamma_multiply(ok));
+        p.rect_filled(pill, theme::corner(255), GREEN().gamma_multiply(ok));
         p.galley(pill.min + Vec2::new(8.0, 4.0), g, BG0());
     }
 }
@@ -715,7 +712,7 @@ fn art_share(p: &egui::Painter, r: Rect, t: f32) {
     p.text(card.center_bottom() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_TOP, "MimiClip", font_semi(12.0), FAINT());
     let win = Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.46, r.top() + 14.0), Pos2::new(r.right() - 4.0, r.bottom() - 14.0));
     let over = span(ph, 1.4, 0.2) * (1.0 - span(ph, 1.9, 0.2));
-    p.rect_filled(win, CornerRadius::same(12), BG0());
+    p.rect_filled(win, theme::corner(12), BG0());
     theme::stroke_rect(p, win, 12, Stroke::new(1.0 + 1.5 * over, mix(LINE(), BLUE(), over)));
     for (i, c) in [RED(), PINK(), GREEN()].iter().enumerate() {
         p.circle_filled(win.left_top() + Vec2::new(16.0 + i as f32 * 14.0, 15.0), 4.0, c.gamma_multiply(0.7));
@@ -723,12 +720,12 @@ fn art_share(p: &egui::Painter, r: Rect, t: f32) {
     p.line_segment([Pos2::new(win.left(), win.top() + 30.0), Pos2::new(win.right(), win.top() + 30.0)], Stroke::new(1.0, LINE()));
     let bubble = |y: f32, w: f32, right: bool, col: Color32| {
         let x = if right { win.right() - 14.0 - w } else { win.left() + 14.0 };
-        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 22.0)), CornerRadius::same(10), col);
+        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 22.0)), theme::corner(10), col);
     };
     bubble(win.top() + 44.0, win.width() * 0.55, false, BG2());
     bubble(win.top() + 74.0, win.width() * 0.38, false, BG2());
     let input = Rect::from_min_max(Pos2::new(win.left() + 12.0, win.bottom() - 36.0), Pos2::new(win.right() - 12.0, win.bottom() - 12.0));
-    p.rect_filled(input, CornerRadius::same(8), BG2());
+    p.rect_filled(input, theme::corner(8), BG2());
     p.text(win.center_top() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, "any app", font_semi(11.5), FAINT());
     let sent = ease_back(span(ph, 1.95, 0.45)) * fade_all;
     if sent > 0.0 {
@@ -773,16 +770,16 @@ fn art_themes(p: &egui::Painter, r: Rect, t: f32) {
             continue;
         }
         let on = if i == lit { 1.0 - span(t % 0.9, 0.65, 0.25) } else { 0.0 };
-        p.rect_filled(rect, CornerRadius::same(10), pal.bg0);
+        p.rect_filled(rect, theme::corner(10), pal.bg0);
         let fw = rect.width() / th_.ribbon.len() as f32;
         for (k, c) in th_.ribbon.iter().enumerate() {
             p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(fw * k as f32, 0.0), Vec2::new(fw + 0.5, 5.0)), 0.0, *c);
         }
         let side = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::new(rect.width() * 0.22, rect.height() - 5.0));
-        p.rect_filled(side, CornerRadius { sw: 10, ..Default::default() }, pal.bg1);
+        p.rect_filled(side, CornerRadius { sw: 10, ..CornerRadius::ZERO }, pal.bg1);
         p.rect_filled(
             Rect::from_min_size(rect.right_top() + Vec2::new(-48.0, 14.0) * pop, Vec2::new(36.0, 10.0) * pop),
-            CornerRadius::same(4),
+            theme::corner(4),
             pal.accent,
         );
         if let Some(d) = th_.deco.iter().copied().find(|d| !d.is_scene()) {
@@ -868,8 +865,8 @@ fn art_auto(p: &egui::Painter, r: Rect, t: f32) {
     let line = Rect::from_min_max(Pos2::new(r.left() + 30.0, r.bottom() - 74.0), Pos2::new(r.right() - 30.0, r.bottom() - 60.0));
     let along = span(ph, 0.4, 5.4);
     let head = line.left() + line.width() * along;
-    p.rect_filled(line, CornerRadius::same(7), BG0());
-    p.rect_filled(line.with_max_x(head.max(line.left() + 14.0)), CornerRadius::same(7), PINK().gamma_multiply(0.55 * fade));
+    p.rect_filled(line, theme::corner(7), BG0());
+    p.rect_filled(line.with_max_x(head.max(line.left() + 14.0)), theme::corner(7), PINK().gamma_multiply(0.55 * fade));
     p.circle_filled(Pos2::new(head, line.center().y), 10.0, WHITE().gamma_multiply(fade));
     p.circle_filled(Pos2::new(head, line.center().y), 6.0, RED().gamma_multiply(fade * (0.6 + 0.4 * (t * 5.0).sin())));
     let below = line.left_bottom() + Vec2::new(2.0, 14.0);
@@ -892,7 +889,7 @@ fn art_auto(p: &egui::Painter, r: Rect, t: f32) {
         mini_card(p, card, 6 + 5 * i as i32, fade, (1.0 - span(since, 0.8, 0.6)) * fade);
         let words = p.layout_no_wrap(label.to_string(), font_bold(13.0), BG0());
         let pill = Rect::from_center_size(card.center_top(), words.size() + Vec2::new(20.0, 8.0));
-        p.rect_filled(pill, CornerRadius::same(255), col.gamma_multiply(rise.clamp(0.0, 1.0) * fade));
+        p.rect_filled(pill, theme::corner(255), col.gamma_multiply(rise.clamp(0.0, 1.0) * fade));
         p.galley(pill.center() - words.size() / 2.0, words, BG0());
     }
 }
@@ -911,14 +908,14 @@ fn art_effects(p: &egui::Painter, r: Rect, t: f32) {
     inside.circle_filled(at(0.24, 0.26), 26.0 * zoom, mix(PINK(), WHITE(), 0.35));
     inside.rect_filled(Rect::from_min_max(Pos2::new(view.left(), ground), view.max), CornerRadius::ZERO, mix(BG3(), BLUE(), 0.18));
     for (x, h) in [(0.08, 0.2), (0.4, 0.13), (0.88, 0.26)] {
-        inside.rect_filled(Rect::from_min_max(at(x - 0.06, 0.66 - h), at(x + 0.06, 0.66)), CornerRadius::same(4), mix(BG3(), PINK(), 0.2));
+        inside.rect_filled(Rect::from_min_max(at(x - 0.06, 0.66 - h), at(x + 0.06, 0.66)), theme::corner(4), mix(BG3(), PINK(), 0.2));
     }
     let hop = (t * 3.0).sin() * 0.006;
-    inside.rect_filled(Rect::from_min_max(at(0.59, 0.54 + hop), at(0.65, 0.72 + hop)), CornerRadius::same(10), PINK());
+    inside.rect_filled(Rect::from_min_max(at(0.59, 0.54 + hop), at(0.65, 0.72 + hop)), theme::corner(10), PINK());
     inside.circle_filled(at(0.62, 0.49 + hop), 13.0 * zoom, WHITE());
     let tag = Rect::from_center_size(at(0.62, 0.38 + hop), Vec2::new(92.0, 20.0) * zoom);
-    inside.rect_filled(tag, CornerRadius::same(6), Color32::from_black_alpha(170));
-    inside.text(tag.center(), egui::Align2::CENTER_CENTER, "PlayerName", font_semi(12.0 * zoom), WHITE());
+    inside.rect_filled(tag, theme::corner(6), Color32::from_black_alpha(170));
+    inside.text(tag.center(), egui::Align2::CENTER_CENTER, "PlayerName", font_semi(12.0 * zoom), theme::on_dark());
     let hidden = ease_out(span(ph, 3.2, 0.5)) * (1.0 - span(ph, 6.4, 0.3));
     if hidden > 0.0 {
         let cell = Vec2::new(tag.width() / 9.0, tag.height() / 2.0);
@@ -954,7 +951,7 @@ fn art_effects(p: &egui::Painter, r: Rect, t: f32) {
         let top = Pos2::new(left + 24.0 * (1.0 - come), view.top() + i as f32 * (height + 10.0));
         let row = Rect::from_min_max(top, Pos2::new(r.right() - 4.0, top.y + height));
         let on = i == step;
-        p.rect_filled(row, CornerRadius::same(10), if on { BG3() } else { BG0() }.gamma_multiply(come));
+        p.rect_filled(row, theme::corner(10), if on { BG3() } else { BG0() }.gamma_multiply(come));
         if on {
             theme::stroke_rect(p, row, 10, Stroke::new(1.5, BLUE().gamma_multiply(come)));
         }
@@ -991,7 +988,7 @@ fn art_community(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
     for (i, col) in [GREEN(), WHITE(), PINK(), BLUE(), RED()].into_iter().enumerate() {
         let k = ease_back(span(t, 0.7 + i as f32 * 0.12, 0.4));
         let c = Pos2::new(left + 16.0 + i as f32 * 41.0, below.top() + 110.0);
-        p.rect_filled(Rect::from_center_size(c, Vec2::splat(32.0 * k)), CornerRadius::same(8), col);
+        p.rect_filled(Rect::from_center_size(c, Vec2::splat(32.0 * k)), theme::corner(8), col);
         icons::paint(p, Icon::Gamepad, c, 17.0 * k, BG0());
     }
     let (from, to) = (card.right() + 26.0, r.right() - 12.0);
@@ -1003,7 +1000,7 @@ fn art_community(p: &egui::Painter, r: Rect, t: f32, f: &Facts) {
         let size = words.size() + Vec2::new(24.0, 16.0);
         let x = if mine { to - size.x } else { from };
         let bubble = Rect::from_min_size(Pos2::new(x, y + 12.0 * (1.0 - k)), size);
-        p.rect_filled(bubble, CornerRadius::same(12), (if mine { BLUE() } else { BG2() }).gamma_multiply(k));
+        p.rect_filled(bubble, theme::corner(12), (if mine { BLUE() } else { BG2() }).gamma_multiply(k));
         p.galley(bubble.min + Vec2::new(12.0, 8.0), words, ink);
         y += size.y + 10.0;
     }
@@ -1028,7 +1025,7 @@ fn art_together(p: &egui::Painter, r: Rect, t: f32) {
     for (i, (screen, name)) in places.iter().zip(["You", "A friend", "Another friend"]).enumerate() {
         let come = ease_out(span(t, i as f32 * 0.12, 0.5));
         let glow = if i == 0 { press } else { 0.0 };
-        p.rect_filled(*screen, CornerRadius::same(12), BG0().gamma_multiply(come));
+        p.rect_filled(*screen, theme::corner(12), BG0().gamma_multiply(come));
         frame_tile(p, screen.shrink(8.0), i as i32 * 4 + 2, come);
         theme::stroke_rect(p, *screen, 12, Stroke::new(1.5 + 1.5 * glow, mix(LINE(), BLUE(), glow)));
         p.text(screen.center_bottom() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_TOP, name, font_semi(13.0), TEXT().gamma_multiply(come));
@@ -1036,7 +1033,7 @@ fn art_together(p: &egui::Painter, r: Rect, t: f32) {
         if saved > 0.0 {
             let words = p.layout_no_wrap("Clip saved".into(), font_bold(12.0), BG0());
             let pill = Rect::from_center_size(screen.center(), (words.size() + Vec2::new(22.0, 12.0)) * saved);
-            p.rect_filled(pill, CornerRadius::same(255), GREEN().gamma_multiply(saved.min(1.0)));
+            p.rect_filled(pill, theme::corner(255), GREEN().gamma_multiply(saved.min(1.0)));
             if saved > 0.8 {
                 p.galley(pill.center() - words.size() / 2.0, words, BG0());
             }

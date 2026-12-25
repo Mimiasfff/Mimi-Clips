@@ -1,11 +1,12 @@
 use super::{State, face};
+use crate::hold::Hold;
 use crate::{desktop::wide, hotkeys::Command};
 use eframe::egui;
 use std::{
     cell::{Cell, OnceCell},
     ptr::{null, null_mut},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{Sender, channel},
     },
@@ -55,7 +56,7 @@ fn picture(on: bool) -> HICON {
 
 impl Icon {
     fn state(&self) -> State {
-        *self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.shared.state.hold()
     }
 
     fn run(&self, command: Command) {
@@ -187,7 +188,7 @@ impl Tray {
     }
 
     pub fn say(&self, state: State) {
-        let mut now = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = self.shared.state.hold();
         if *now != state {
             *now = state;
             unsafe { PostMessageW(self.window as HWND, CHANGED, 0, 0) };

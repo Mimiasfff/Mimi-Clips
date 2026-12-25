@@ -10,7 +10,7 @@ pub(super) struct Buttons {
 
 pub fn look_controls(ui: &mut egui::Ui, look: &mut PressLook, id: &str) -> bool {
     let mut keep = false;
-    egui::Grid::new(id).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+    theme::rows(ui, id, |ui| {
         let mut slider = |ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
             ui.label(name);
             let r = ui.add(egui::Slider::new(v, range).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
@@ -29,7 +29,7 @@ pub fn look_controls(ui: &mut egui::Ui, look: &mut PressLook, id: &str) -> bool 
                 ("Pressed key", &mut look.pressed),
                 ("Letters when pressed", &mut look.pressed_text),
             ] {
-                keep |= ui.color_edit_button_srgb(colour).on_hover_text(name).changed();
+                keep |= theme::colour_button_rgb(ui, colour, name).on_hover_text(name).changed();
             }
         });
         ui.end_row();
@@ -44,7 +44,7 @@ pub fn look_controls(ui: &mut egui::Ui, look: &mut PressLook, id: &str) -> bool 
 }
 
 impl Editor {
-    pub(super) fn set_buttons(&mut self, look: PressLook, keep: bool, out: &mut EditorOut) {
+    fn set_buttons(&mut self, look: PressLook, keep: bool, out: &mut EditorOut) {
         let Some(saved) = &mut self.buttons.saved else { return };
         saved.look = look.clone();
         self.settings.look.presses = Some(saved.clone()).filter(|p| p.look.show);
@@ -90,7 +90,7 @@ impl Editor {
         let Some(mut look) = self.buttons.saved.as_ref().map(|p| p.look.clone()) else { return };
         let before = look.clone();
         let mut keep = false;
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::card_title(ui, "Buttons");
             keep |= theme::switch(ui, &mut look.show, "Show the buttons I pressed").changed();

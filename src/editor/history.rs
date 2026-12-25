@@ -66,8 +66,8 @@ impl Editor {
         }
     }
 
-    pub(super) fn note_edit(&mut self, ui: &egui::Ui, limit: u32) {
-        if !ui.input(|i| i.pointer.any_down()) {
+    pub(super) fn note_edit(&mut self, ui: &egui::Ui, limit: u32, leaving: bool) {
+        if leaving || !(ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input()) {
             let edit = self.snapshot();
             self.history.note(edit, limit as usize);
         }

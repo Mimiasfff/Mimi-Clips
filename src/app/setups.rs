@@ -38,7 +38,7 @@ impl App {
 
     fn save_setup(&mut self) {
         let name = if self.setups.name.trim().is_empty() { "My MimiClip setup" } else { self.setups.name.trim() }.to_string();
-        let text = match setup::export(&self.cfg, &name, &self.setups.share) {
+        let text = match setup::export(&self.cfg, &name, &self.setups.share, Some(self.own_css())) {
             Ok(t) => t,
             Err(e) => return self.toast(e, RED()),
         };
@@ -64,7 +64,17 @@ impl App {
     }
 
     pub(super) fn show_setup(&mut self, setup: Setup) {
-        let changes = (0..SECTIONS.len()).map(|i| setup.changes(&self.cfg, i)).collect();
+        let mut changes: Vec<Vec<Change>> = (0..SECTIONS.len()).map(|i| setup.changes(&self.cfg, i)).collect();
+        if let Some(themes) = &setup.themes {
+            let names = |list: &[setup::Css]| match list {
+                [] => "none".to_string(),
+                _ => list.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ").chars().take(80).collect(),
+            };
+            let mine = self.own_css();
+            if mine.iter().map(|t| &t.css).ne(themes.iter().map(|t| &t.css)) {
+                changes[0].push(Change { what: "Own themes".into(), from: names(&mine), to: names(themes) });
+            }
+        }
         let chosen = (0..SECTIONS.len()).map(|i| setup.has(i)).collect();
         self.setups.opened = Some(Opened { setup, chosen, changes });
         self.view = View::Settings;
@@ -73,19 +83,19 @@ impl App {
 
     pub(super) fn setups_card(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Share yours").font(font_semi(13.5)));
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut self.setups.name).hint_text("My MimiClip setup").char_limit(60).desired_width(240.0));
+        theme::rows(ui, "setup-name", |ui| {
+            let field = egui::TextEdit::singleline(&mut self.setups.name).hint_text("My MimiClip setup").char_limit(60);
+            theme::field_row(ui, "Name", field.desired_width(240.0));
         });
         for (s, on) in SECTIONS.iter().zip(&mut self.setups.share) {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(on, s.name);
                 ui.label(RichText::new(s.about).font(font(12.0)).color(DIM()));
             });
         }
         theme::button_row(ui, |ui| {
             let any = self.setups.share.contains(&true);
-            if theme::primary_button(ui, "Save to a file", PINK(), any).clicked() && any {
+            if theme::primary_button(ui, "Save to a file", GREEN(), any).clicked() && any {
                 self.save_setup();
             }
             if theme::ghost_button(ui, "Open a setup").clicked() {
@@ -101,7 +111,7 @@ impl App {
         });
         hint(
             ui,
-            "A setup never has your Discord links, account, folders, devices, pictures or game files in it. Opening one shows every change first, and it can't turn on a webcam, key saving, posting, clip clean-up or automatic clips.",
+            "A setup never has your Discord links, account, folders, devices, pictures or game files in it. Opening one shows every change first, and it can't turn on a webcam, key saving, posting, clip clean-up, making clips smaller or automatic clips.",
         );
         let Some(mut o) = self.setups.opened.take() else { return };
         ui.add_space(8.0);
@@ -139,6 +149,9 @@ impl App {
             self.setups.before = Some(Box::new(self.cfg.clone()));
             let ctx = ui.ctx().clone();
             self.use_settings(new, &ctx);
+            if let Some(themes) = o.setup.themes.as_ref().filter(|_| o.chosen[0]) {
+                self.wear_shared(&ctx, &o.setup.name, themes);
+            }
             self.toast(format!("Now using \u{201c}{}\u{201d}", o.setup.name), GREEN());
         } else if !close {
             self.setups.opened = Some(o);

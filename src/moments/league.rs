@@ -1,22 +1,21 @@
 use super::{Game, News, Tell, number, text};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use ureq::Agent;
 
 const PORT: u16 = 2999;
-const END: u8 = 0x1e;
 const MOST: u64 = 4 << 20;
-const ROUND: u32 = 900;
+const EVERY: Duration = Duration::from_secs(1);
+const MOST_MISSES: u32 = 10;
 
 pub struct League {
     stop: Arc<AtomicBool>,
     thread: std::thread::Thread,
-    curl: Arc<Mutex<Option<Child>>>,
 }
 
 impl League {
@@ -26,92 +25,51 @@ impl League {
 
     pub(super) fn at(base: String, port: u16, tell: impl Tell) -> std::io::Result<League> {
         let stop = Arc::new(AtomicBool::new(false));
-        let curl: Arc<Mutex<Option<Child>>> = Arc::default();
-        let (stopped, running) = (stop.clone(), curl.clone());
+        let stopped = stop.clone();
         let handle = std::thread::Builder::new().name("league-events".into()).spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 if TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), super::KNOCK).is_ok() {
-                    follow(&base, &running, &stopped, &tell);
+                    follow(&base, &stopped, &tell);
                 }
                 std::thread::park_timeout(super::WAIT);
             }
         })?;
-        Ok(League { stop, thread: handle.thread().clone(), curl })
+        Ok(League { stop, thread: handle.thread().clone() })
     }
 }
 
 impl Drop for League {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        end(&self.curl);
         self.thread.unpark();
     }
 }
 
-fn end(curl: &Mutex<Option<Child>>) {
-    if let Some(mut c) = curl.lock().ok().and_then(|mut c| c.take()) {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+fn get(agent: &Agent, base: &str, path: &str) -> Option<Value> {
+    let answer = agent.get(format!("{base}/liveclientdata/{path}")).call().ok().filter(|a| a.status() == 200)?;
+    serde_json::from_reader(answer.into_body().into_reader().take(MOST)).ok()
 }
 
-fn curl() -> Command {
-    let mut c = crate::process::command("curl");
-    c.args(["-q", "-sS", "-k", "-N", "--noproxy", "*", "--proto", "=http,https", "--max-time", "4"]);
-    c.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
-    c
-}
-
-fn get(base: &str, path: &str) -> Option<Value> {
-    let out = curl().arg("-f").arg(format!("{base}/liveclientdata/{path}")).output().ok()?;
-    serde_json::from_slice(&out.stdout).ok()
-}
-
-fn follow(base: &str, running: &Mutex<Option<Child>>, stop: &AtomicBool, tell: &impl Tell) {
-    let mut game = Lol::default();
-    while !stop.load(Ordering::Relaxed) && ask_for_a_while(base, running, stop, tell, &mut game) {}
-    end(running);
-}
-
-fn ask_for_a_while(base: &str, running: &Mutex<Option<Child>>, stop: &AtomicBool, tell: &impl Tell, game: &mut Lol) -> bool {
-    let mut c = curl();
-    c.args(["--rate", "1/s", "-w", "%{http_code}\u{1e}"]).arg(format!("{base}/liveclientdata/eventdata#[1-{ROUND}]"));
-    let Ok(mut child) = c.spawn() else { return false };
-    let Some(out) = child.stdout.take() else { return false };
-    if let Ok(mut r) = running.lock() {
-        *r = Some(child);
-    }
-    let mut out = BufReader::new(out);
-    let (mut heard_any, mut misses) = (false, 0);
-    while !stop.load(Ordering::Relaxed) {
-        let mut part = Vec::new();
-        if out.by_ref().take(MOST).read_until(END, &mut part).unwrap_or(0) == 0 || part.pop() != Some(END) {
-            break;
-        }
-        let ok = part.ends_with(b"200");
-        part.truncate(part.len().saturating_sub(3));
-        let heard = serde_json::from_slice::<Value>(&part).ok().filter(|_| ok);
-        let Some(v) = heard else {
-            misses += 1;
-            if misses > 10 {
-                return false;
+fn follow(base: &str, stop: &AtomicBool, tell: &impl Tell) {
+    let (agent, mut game, mut misses) = (crate::net::for_games(4), Lol::default(), 0);
+    while !stop.load(Ordering::Relaxed) && misses <= MOST_MISSES {
+        let asked = Instant::now();
+        misses += 1;
+        if let Some(v) = get(&agent, base, "eventdata") {
+            misses = 0;
+            if !game.knows_me()
+                && let (Some(me), Some(players)) = (get(&agent, base, "activeplayername"), get(&agent, base, "playerlist"))
+            {
+                game.meet(text(&me), &players);
             }
-            continue;
-        };
-        (heard_any, misses) = (true, 0);
-        if !game.knows_me()
-            && let (Some(me), Some(players)) = (get(base, "activeplayername"), get(base, "playerlist"))
-        {
-            game.meet(text(&me), &players);
+            let first = game.last.is_none();
+            let keys = game.next(&v["Events"]);
+            if first || !keys.is_empty() {
+                tell(News { game: Game::League, keys, at: Instant::now(), on: None });
+            }
         }
-        let first = game.last.is_none();
-        let keys = game.next(&v["Events"]);
-        if first || !keys.is_empty() {
-            tell(News { game: Game::League, keys, at: Instant::now() });
-        }
+        std::thread::park_timeout(EVERY.saturating_sub(asked.elapsed()));
     }
-    end(running);
-    heard_any
 }
 
 fn plain(name: &str) -> String {

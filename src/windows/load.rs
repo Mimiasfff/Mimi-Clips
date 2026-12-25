@@ -1,7 +1,8 @@
+use crate::hold::Hold;
 use std::{
     os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle},
     ptr::null_mut,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -145,7 +146,7 @@ impl Watch {
         let ours = Arc::downgrade(&meter);
         thread::spawn(move || {
             while let Some(meter) = ours.upgrade() {
-                meter.lock().unwrap_or_else(PoisonError::into_inner).look();
+                meter.hold().look();
                 drop(meter);
                 thread::sleep(LOOK);
             }
@@ -154,7 +155,7 @@ impl Watch {
     }
 
     pub fn read(&self) -> Option<Load> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).read()
+        self.0.hold().read()
     }
 }
 

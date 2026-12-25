@@ -1,0 +1,50 @@
+/**
+ * @name Frosted Glass
+ * @author MimiClip
+ * @description See-through panels in front of a soft evening sky
+ * @version 1.0
+ */
+
+:root {
+  --background: #1a1c3d;
+  --panel: rgba(255, 255, 255, 0.07);
+  --field: rgba(255, 255, 255, 0.10);
+  --text: #f1f2ff;
+  --accent: #a3bdff;
+  --accent-2: #f7b6e4;
+  --music: #c9b8ff;
+  --roundness: 1.35;
+  --ribbon: #a3bdff, #c9b8ff, #f7b6e4;
+  --decorations: sparkles;
+  --ears: off;
+}
+
+body {
+  background: linear-gradient(145deg, #1c2f6b 0%, #35296b 50%, #5c2a5e 100%);
+}
+
+.sidebar {
+  background: rgba(11, 12, 36, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.card, .clip, .header {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 26px rgba(6, 6, 30, 0.35);
+}
+
+.clip:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: #a3bdff;
+}
+
+.dialog, .menu, .toast {
+  background: #272a57;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+button.main {
+  background: linear-gradient(100deg, #a3bdff, #f7b6e4);
+  color: #16183a;
+  box-shadow: 0 4px 18px rgba(163, 189, 255, 0.35);
+}

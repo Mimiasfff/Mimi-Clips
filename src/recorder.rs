@@ -1,5 +1,6 @@
 use crate::config::{self, Backend, Config, GsrEncoder, HdrMode, TrackKind};
 use crate::encoders::{self, Encoder, GsrInfo, RateControl};
+use crate::hold::Hold;
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -61,12 +62,14 @@ pub struct Recorder {
     session: Option<Session>,
     session_worker: Option<thread::JoinHandle<()>>,
     cannot_record: Arc<AtomicBool>,
+    pub ears: Arc<crate::loud::Ears>,
 }
 
 impl Recorder {
     pub fn new(ctx: eframe::egui::Context) -> Self {
         let (tx, rx) = channel();
         Recorder {
+            ears: crate::loud::Ears::new(ctx.clone()),
             ctx,
             child: None,
             backend: Backend::Gsr,
@@ -105,9 +108,14 @@ impl Recorder {
         matches!(self.state, RecState::Running { .. })
     }
 
+    #[cfg(any(all(test, windows), debug_assertions))]
+    pub fn pretend(&mut self, runs: bool) {
+        self.state = if runs { RecState::Running { since: Instant::now() } } else { RecState::Idle };
+    }
+
     pub fn start(&mut self, cfg: &Config, encoders: &[Encoder], gsr: &GsrInfo) {
         self.stop_and_wait();
-        self.log.lock().unwrap().clear();
+        self.log.hold().clear();
         self.backend = cfg.backend;
         self.replay_seconds = cfg.replay_seconds;
         self.staging = cfg.clips_dir.join(crate::config::REPLAYS_DIR);
@@ -319,7 +327,7 @@ impl Recorder {
         if let Some(c) = &mut self.child
             && let Ok(Some(status)) = c.try_wait()
         {
-            let tail: Vec<String> = self.log.lock().unwrap().iter().rev().take(6).rev().cloned().collect();
+            let tail: Vec<String> = self.log.hold().iter().rev().take(6).rev().cloned().collect();
             let msg = if tail.is_empty() { format!("Recorder exited ({status})") } else { tail.join("\n") };
             self.child = None;
             if self.session.as_ref().is_some_and(|s| s.segments.is_some()) {
@@ -356,7 +364,7 @@ impl Recorder {
     }
 
     pub fn log_tail(&self) -> Vec<String> {
-        self.log.lock().unwrap().iter().cloned().collect()
+        self.log.hold().iter().cloned().collect()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -428,7 +436,7 @@ impl Recorder {
                 if debug() {
                     eprintln!("[recorder] {line}");
                 }
-                let mut l = log.lock().unwrap();
+                let mut l = log.hold();
                 l.push_back(line);
                 while l.len() > 60 {
                     l.pop_front();

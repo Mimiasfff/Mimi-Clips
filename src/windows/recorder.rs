@@ -16,12 +16,16 @@ mod tape;
 #[cfg(not(test))]
 use crate::audio::capture;
 use crate::diagnostics as diag;
+use crate::hold::Hold;
 use crate::{
     config::{AudioTrack, Config, Effort, HdrMode, MaxRes, TrackKind},
     encoders::{self, Api, Encoder, RateControl},
+    eyes::{Eye, Eyes},
+    loud::{Ears, Tap},
     moments::Cause,
 };
 use eframe::egui::Context;
+pub use ring::Fragment;
 #[cfg(test)]
 use stage::{capture, target};
 use std::{
@@ -101,7 +105,7 @@ impl Log {
         if debug() {
             eprintln!("[recorder] {msg}");
         }
-        let mut l = self.0.lock().unwrap();
+        let mut l = self.0.hold();
         if l.len() >= 60 {
             l.pop_front();
         }
@@ -176,6 +180,10 @@ pub struct Recorder {
     recorded: Arc<AtomicU64>,
     started_white: Option<u32>,
     longest_wait: Duration,
+    pub ears: Arc<Ears>,
+    pub eyes: Arc<Eyes>,
+    #[cfg(any(test, debug_assertions))]
+    pretends: bool,
 }
 
 fn cpu_ticks(child: &OwnedHandle) -> Option<u64> {
@@ -515,6 +523,8 @@ impl Recorder {
             tracks: vec![],
             rx,
             tx,
+            ears: Ears::new(ctx.clone()),
+            eyes: Eyes::new(ctx.clone()),
             ctx,
             log: Log::default(),
             pending: Default::default(),
@@ -523,6 +533,8 @@ impl Recorder {
             recorded: Default::default(),
             started_white: None,
             longest_wait: LONGEST_WAIT,
+            #[cfg(any(test, debug_assertions))]
+            pretends: false,
         }
     }
     pub fn start(&mut self, cfg: &Config, list: &[Encoder]) {
@@ -637,13 +649,15 @@ impl Recorder {
                 ours.fresh.store(true, Ordering::Release);
                 wake.request_repaint();
             });
+            let kinds = tracks.iter().map(|t| t.kind).collect();
+            let heard = Tap { to: relay, ears: self.ears.clone(), tracks: kinds };
             thread::spawn(move || {
                 let notice = |title, body| {
                     let _ = tx.send(RecEvent::Notice { title, body });
                     ctx.request_repaint();
                 };
                 if let Err(e) = capture(
-                    relay,
+                    heard,
                     &tracks,
                     began,
                     |s| {
@@ -678,6 +692,7 @@ impl Recorder {
         let process = child.as_handle().try_clone_to_owned().ok();
         let size = view.picture();
         let ours = signs.clone();
+        let mut eye = Eye::new(self.eyes.clone(), size);
         let corner = (!cfg.compatibility_capture).then_some((view.screen.x, view.screen.y));
         let reader = thread::spawn(move || {
             let start = Instant::now();
@@ -689,7 +704,7 @@ impl Recorder {
             let mut ticks = process.as_ref().and_then(cpu_ticks);
             let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
             let mut received = 0u64;
-            let write = |h| writers.lock().unwrap().push(h);
+            let write = |h| writers.hold().push(h);
             let mut clock = ring::Clock::new(view.origin);
             let mut session: Option<(tape::Tape, u32)> = None;
             let hand_over = |tape: tape::Tape, started: Option<f64>, more: bool| {
@@ -709,6 +724,7 @@ impl Recorder {
                 if read.is_ok() {
                     if let Some(at) = ring.newest_start() {
                         clock.arrived(at, crate::webcam::now());
+                        eye.see(ring.header(), ring.newest(), clock.real(0.0));
                     }
                     ours.ready.store(true, Ordering::Release);
                     if let (Some(nudge), Some(fragment)) = (&nudge, ring.newest()) {
@@ -781,7 +797,7 @@ impl Recorder {
                         sample = last;
                     }
                 }
-                writers.lock().unwrap().retain(|h| !h.is_finished());
+                writers.hold().retain(|h| !h.is_finished());
                 for order in requests.try_iter() {
                     let mut request = match order {
                         Order::Save(request) => request,
@@ -855,13 +871,22 @@ impl Recorder {
         Ok(Session { child, _job: job, reader, orders, path, cfg: cfg.clone(), enc: enc.clone(), route, others: queue, size, signs })
     }
     pub fn is_running(&self) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        if self.pretends {
+            return true;
+        }
         self.session.is_some()
+    }
+    #[cfg(any(test, debug_assertions))]
+    pub fn pretend(&mut self, runs: bool) {
+        self.pretends = runs;
+        self.state = if runs { RecState::Running { since: Instant::now() } } else { RecState::Idle };
     }
     pub fn save_pending(&self) -> bool {
         self.pending.load(Ordering::Relaxed) > 0
     }
     pub fn log_tail(&self) -> Vec<String> {
-        self.log.0.lock().unwrap().iter().cloned().collect()
+        self.log.0.hold().iter().cloned().collect()
     }
     pub fn save(&mut self, request: SaveRequest) -> bool {
         let Some(s) = &self.session else { return false };
@@ -898,7 +923,7 @@ impl Recorder {
     }
     pub fn stop_and_wait(&mut self) {
         self.stop();
-        let writers = std::mem::take(&mut *self.writers.lock().unwrap());
+        let writers = std::mem::take(&mut *self.writers.hold());
         for h in writers {
             let _ = h.join();
         }
@@ -1053,6 +1078,54 @@ mod tests {
             ring.keep(2);
             assert_eq!(ring.stats().0, 2, "a shorter replay takes effect at once");
         }
+    }
+
+    #[test]
+    fn what_is_on_screen_is_noticed_while_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let sign = crate::eyes::tests::taught(dir.path());
+        let shown = crate::eyes::tests::game_with_faces(8, 14, &[(4.4, 7.2), (10.3, 12.8)]);
+        let watched = |codec: encoders::Codec| {
+            let name = match codec {
+                encoders::Codec::H264 => "libx264",
+                encoders::Codec::Hevc => "libx265",
+                encoders::Codec::Av1 => "libsvtav1",
+            };
+            let args = encoders::encoder_args(
+                &Encoder::candidate(name, codec, encoders::Api::Software, None),
+                RateControl::Bitrate { kbps: 3000, two_pass_ok: false },
+                30,
+            );
+            let mut cmd = crate::process::command("ffmpeg");
+            cmd.args(["-v", "error", "-f", "lavfi", "-i", &shown]);
+            output(&mut cmd, "[0:v]format=yuv420p[video]", 1, 0, false, &args, 30);
+            let generated = cmd.output().unwrap();
+            assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+            let mut ring = ring::Ring::new(5, None);
+            let mut feed = generated.stdout.as_slice();
+            let eyes = Eyes::new(Context::default());
+            let mut eye = Eye::new(eyes.clone(), (640, 360));
+            let mut seen = vec![];
+            let mut late: f64 = 0.0;
+            for second in 0..14 {
+                ring.read_fragment(&mut feed).unwrap();
+                let at = ring.newest_start().unwrap();
+                eyes.look_for(if second > 0 { vec![sign.wanted()] } else { vec![] });
+                eye.see(ring.header(), ring.newest(), 1000.0);
+                thread::sleep(Duration::from_secs(1));
+                for s in eyes.seen() {
+                    late = late.max(1000.0 + at - s.at);
+                    seen.push(s.at.round());
+                }
+            }
+            drop(eye);
+            thread::sleep(Duration::from_secs(2));
+            seen.extend(eyes.seen().iter().map(|s| s.at.round()));
+            println!("{name}: {seen:?}, at most {late:.0} s late");
+            assert_eq!(seen, [1005.0, 1006.0, 1007.0, 1011.0, 1012.0], "{name}");
+            assert!(late <= 3.0, "{name} was {late:.1} s late");
+        };
+        thread::scope(|s| encoders::Codec::ALL.iter().for_each(|c| _ = s.spawn(|| watched(*c))));
     }
 
     #[test]

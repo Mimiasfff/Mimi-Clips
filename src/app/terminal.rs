@@ -22,7 +22,7 @@ fn id() -> egui::ViewportId {
 
 impl App {
     pub(super) fn open_terminal(&self, ctx: &egui::Context) {
-        let mut term = self.terminal.lock().unwrap();
+        let mut term = self.terminal.hold();
         if term.open {
             ctx.send_viewport_cmd_to(id(), egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd_to(id(), egui::ViewportCommand::Focus);
@@ -35,7 +35,7 @@ impl App {
     }
 
     pub(super) fn terminal_window(&self, ctx: &egui::Context) {
-        if !self.terminal.lock().unwrap().open {
+        if !self.terminal.hold().open {
             return;
         }
         let terminal = self.terminal.clone();
@@ -44,7 +44,7 @@ impl App {
             .with_inner_size([1000., 600.])
             .with_min_inner_size([640., 360.]);
         ctx.show_viewport_deferred(id(), builder, move |ui, _| {
-            let mut term = terminal.lock().unwrap();
+            let mut term = terminal.hold();
             if ui.input(|i| i.viewport().close_requested()) {
                 term.export_options = None;
                 term.open = false;
@@ -105,7 +105,7 @@ impl Terminal {
             ui.label(RichText::new("Saved locally. Review the file before sharing it.").font(font_semi(13.)).color(BLUE()));
             ui.add_space(12.);
             ui.horizontal(|ui| {
-                save = primary_button(ui, "Save as…", BLUE(), true).clicked();
+                save = primary_button(ui, "Save as…", GREEN(), true).clicked();
                 cancel = ghost_button(ui, "Cancel").clicked();
             });
         });
@@ -162,7 +162,7 @@ impl Terminal {
                 pill(ui, "LIVE", GREEN(), BG2());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, "Export log", BLUE(), self.export.is_none())
+                if primary_button(ui, "Export log", PINK(), self.export.is_none())
                     .on_hover_text("Save all recent entries, including hidden and paused messages")
                     .clicked()
                 {
@@ -197,7 +197,7 @@ impl Terminal {
         });
         ui.add_space(10.);
         let height = (ui.available_height() - 60.).max(90.);
-        egui::Frame::new().fill(BG1()).corner_radius(R_MD).inner_margin(10).stroke(Stroke::new(1., LINE())).show(ui, |ui| {
+        egui::Frame::new().fill(BG1()).corner_radius(theme::corner(R_MD)).inner_margin(10).stroke(Stroke::new(1., LINE())).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(height);
             if self.visible.is_empty() {

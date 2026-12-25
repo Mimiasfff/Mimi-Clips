@@ -1,19 +1,28 @@
-use crate::curl::{self, quote};
+use crate::net::{Ask, Line};
+use crate::social::staff::Role;
 use crate::social::{News, Waiting};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const SERVER: &str = "https://mimiclip.cc";
+
+pub fn home() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(at) = std::env::var("MIMICLIP_BETA_SERVER") {
+        return at;
+    }
+    SERVER.into()
+}
+
+pub(crate) const WHO: &str = "the account server";
 const ROUNDS: u32 = 600_000;
 pub const SHORTEST_PASSWORD: usize = 10;
 const DEVICE: &str = if cfg!(windows) { "Windows" } else { "Linux" };
@@ -72,19 +81,24 @@ fn hmac_start(key: &[u8]) -> (Sha256, Sha256) {
     (Sha256::new_with_prefix(block.map(|b| b ^ 0x36)), Sha256::new_with_prefix(block.map(|b| b ^ 0x5c)))
 }
 
+fn hmac((inner, outer): &(Sha256, Sha256), parts: &[&[u8]]) -> [u8; 32] {
+    let mut i = inner.clone();
+    parts.iter().for_each(|p| i.update(p));
+    let mut o = outer.clone();
+    o.update(i.finalize());
+    o.finalize().into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    let (inner, outer) = hmac_start(password);
-    let mac = |parts: &[&[u8]]| -> [u8; 32] {
-        let mut i = inner.clone();
-        parts.iter().for_each(|p| i.update(p));
-        let mut o = outer.clone();
-        o.update(i.finalize());
-        o.finalize().into()
-    };
-    let mut last = mac(&[salt, &1u32.to_be_bytes()]);
+    let key = hmac_start(password);
+    let mut last = hmac(&key, &[salt, &1u32.to_be_bytes()]);
     let mut out = last;
     for _ in 1..rounds {
-        last = mac(&[&last]);
+        last = hmac(&key, &[&last]);
         out.iter_mut().zip(&last).for_each(|(o, l)| *o ^= l);
     }
     out
@@ -92,7 +106,27 @@ fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
 
 pub fn password_key(name: &str, password: &str) -> String {
     let salt = format!("mimiclip-account-v1:{}", name.trim().to_lowercase());
-    pbkdf2(password.as_bytes(), salt.as_bytes(), ROUNDS).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&pbkdf2(password.as_bytes(), salt.as_bytes(), ROUNDS))
+}
+
+#[cfg(windows)]
+fn pc_id() -> Option<String> {
+    windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Cryptography").and_then(|k| k.get_string("MachineGuid")).ok()
+}
+
+#[cfg(unix)]
+fn pc_id() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"].iter().find_map(|p| std::fs::read_to_string(p).ok())
+}
+
+fn scrambled(id: &str) -> Option<String> {
+    let id = id.trim().to_ascii_lowercase();
+    (id.len() >= 16).then(|| hex(&hmac(&hmac_start(b"mimiclip-pc-v1"), &[id.as_bytes()])))
+}
+
+pub fn pc_number() -> Option<&'static str> {
+    static NUMBER: OnceLock<Option<String>> = OnceLock::new();
+    NUMBER.get_or_init(|| pc_id().and_then(|id| scrambled(&id))).as_deref()
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +137,21 @@ pub struct Saved {
 }
 
 const FILE: &str = "account.bin";
+const SHELF: &str = "accounts.bin";
+
+pub fn read_locked<T: DeserializeOwned>(from: &Path) -> Option<T> {
+    let bytes = std::fs::read(from).ok()?;
+    #[cfg(windows)]
+    let bytes = crate::desktop::unprotect(&bytes)?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn write_locked(to: &Path, what: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec(what).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let bytes = crate::desktop::protect(&bytes).ok_or("Windows couldn't lock the file")?;
+    crate::keep::put(to, &bytes).map_err(|e| e.to_string())
+}
 
 impl Saved {
     pub fn load() -> Option<Saved> {
@@ -118,43 +167,152 @@ impl Saved {
     }
 
     fn load_from(dir: &Path) -> Option<Saved> {
-        let bytes = std::fs::read(dir.join(FILE)).ok()?;
-        #[cfg(windows)]
-        let bytes = crate::desktop::unprotect(&bytes)?;
-        serde_json::from_slice(&bytes).ok()
+        read_locked(&dir.join(FILE))
     }
 
     fn store_in(&self, dir: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let bytes = crate::desktop::protect(&bytes).ok_or("Windows couldn't lock the sign-in")?;
-        let tmp = dir.join(FILE).with_extension("tmp");
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&tmp);
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        open.open(&tmp)
-            .and_then(|mut f| f.write_all(&bytes))
-            .and_then(|()| std::fs::rename(&tmp, dir.join(FILE)))
-            .map_err(|e| e.to_string())
+        write_locked(&dir.join(FILE), self)
     }
 
     pub fn client(&self) -> Client {
         Client { server: self.server.clone(), token: self.token.clone() }
     }
+
+    pub fn is(&self, server: &str, name: &str) -> bool {
+        self.server == server && self.name.eq_ignore_ascii_case(name)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub server: String,
+    pub name: String,
+    key: String,
+}
+
+impl Kept {
+    pub fn new(server: &str, name: &str, key: String) -> Kept {
+        Kept { server: server.into(), name: name.into(), key }
+    }
+
+    pub fn key(&self) -> String {
+        self.key.clone()
+    }
+
+    fn is(&self, server: &str, name: &str) -> bool {
+        self.server == server && self.name.eq_ignore_ascii_case(name)
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shelf {
+    pub others: Vec<Saved>,
+    pub kept: Vec<Kept>,
+}
+
+impl Shelf {
+    pub fn load() -> Shelf {
+        Shelf::load_from(&crate::config::config_dir())
+    }
+
+    pub fn store(&self) -> Result<(), String> {
+        self.store_in(&crate::config::config_dir())
+    }
+
+    fn load_from(dir: &Path) -> Shelf {
+        read_locked(&dir.join(SHELF)).unwrap_or_default()
+    }
+
+    fn store_in(&self, dir: &Path) -> Result<(), String> {
+        let at = dir.join(SHELF);
+        if *self == Shelf::default() {
+            return if at.exists() { std::fs::remove_file(at).map_err(|e| e.to_string()) } else { Ok(()) };
+        }
+        write_locked(&at, self)
+    }
+
+    pub fn password_of(&self, server: &str, name: &str) -> Option<&Kept> {
+        self.kept.iter().find(|k| k.is(server, name))
+    }
+
+    pub fn keep(&mut self, new: Kept) {
+        self.kept.retain(|k| !k.is(&new.server, &new.name));
+        self.kept.push(new);
+    }
+
+    pub fn drop_password(&mut self, server: &str, name: &str) {
+        self.kept.retain(|k| !k.is(server, name));
+    }
+
+    pub fn take(&mut self, server: &str, name: &str) -> Option<Saved> {
+        let at = self.others.iter().position(|o| o.is(server, name))?;
+        Some(self.others.remove(at))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct HelloAsk {
+    pub challenge: String,
+    pub rp: String,
+    pub keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct HelloNew {
+    pub challenge: String,
+    pub rp: String,
+    pub user: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    App,
+    Hello,
+    Mail,
+    #[serde(other)]
+    Newer,
+}
+
+impl Way {
+    pub fn word(self) -> &'static str {
+        match self {
+            Way::App => "app",
+            Way::Hello => "hello",
+            Way::Mail => "mail",
+            Way::Newer => "",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub ways: Vec<Way>,
+    pub mailed: bool,
+    pub hello: Option<HelloAsk>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trouble {
     pub code: String,
     pub message: String,
+    pub step: Option<Box<Step>>,
+}
+
+impl Trouble {
+    pub fn here(message: impl Into<String>) -> Trouble {
+        Trouble { code: "here".into(), message: message.into(), step: None }
+    }
 }
 
 impl From<String> for Trouble {
     fn from(message: String) -> Trouble {
-        Trouble { code: "offline".into(), message }
+        Trouble { code: "offline".into(), message, step: None }
     }
 }
 
@@ -177,6 +335,15 @@ pub struct About {
     pub clip_minutes: u32,
     pub picture_bytes: u64,
     pub reasons: std::collections::BTreeMap<String, String>,
+    pub themes: bool,
+    pub steps: bool,
+    pub accounts_a_pc: Option<usize>,
+    pub feedback: bool,
+    pub talk: bool,
+    pub watch: bool,
+    pub found: bool,
+    pub asks: bool,
+    pub quiet_days: u32,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -184,6 +351,15 @@ pub struct About {
 pub struct Device {
     pub id: String,
     pub device: String,
+    pub seen: i64,
+    pub here: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct HelloKey {
+    pub id: String,
+    pub made: i64,
     pub seen: i64,
     pub here: bool,
 }
@@ -198,14 +374,26 @@ pub struct Me {
     pub stopped: Option<Stopped>,
     pub email: Option<String>,
     pub two_factor: bool,
+    pub ways: Option<Vec<Way>>,
+    pub hello_on: Vec<HelloKey>,
     pub recovery_left: u32,
     pub can_mail: bool,
+    pub pc: Option<bool>,
     pub sessions: Vec<Device>,
+    pub role: Role,
 }
 
 impl Me {
     pub fn on_hold(&self) -> Option<&Stopped> {
         self.stopped.as_ref().filter(|s| s.until > jiff::Timestamp::now().as_second())
+    }
+
+    pub fn has(&self, way: Way) -> bool {
+        self.ways.as_ref().map_or(way == Way::App && self.two_factor, |w| w.contains(&way))
+    }
+
+    pub fn no_way_back(&self) -> bool {
+        self.recovery_left == 0 && self.email.is_none()
     }
 }
 
@@ -237,68 +425,120 @@ pub struct Group {
 
 pub type Json = serde_json::Value;
 
+pub struct Entry {
+    pub saved: Saved,
+    pub recovery: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Second {
+    pub code: String,
+    pub mail: bool,
+    pub make_room: bool,
+}
+
+pub fn recovery(v: &Json) -> Vec<String> {
+    v["recovery"].as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_string).collect()
+}
+
+fn place_of(server: &str) -> &str {
+    let host = server.split_once("://").map_or(server, |(_, rest)| rest).split([':', '/']).next().unwrap_or_default();
+    if host == "127.0.0.1" { "localhost" } else { host }
+}
+
 impl Client {
     pub fn new(server: &str) -> Client {
         Client { server: server.into(), token: String::new() }
     }
 
-    pub(crate) fn secure(&self) -> bool {
-        self.server.starts_with("https://")
+    #[cfg(test)]
+    pub fn signed_in(server: &str) -> Client {
+        Client { server: server.into(), token: "secret".into() }
     }
 
-    pub(crate) fn options(&self, path: &str, live: bool) -> String {
-        let address = format!("{}{path}", self.server);
-        let address = if live { address.replacen("http", "ws", 1) } else { address };
-        let mut c = format!("url = {}\n", quote(&address));
-        if !self.token.is_empty() {
-            c += &format!("header = {}\n", quote(&format!("Authorization: Bearer {}", self.token)));
-        }
-        c
+    #[cfg(test)]
+    pub fn join(&self, name: &str, key: &str) -> Result<Saved, Trouble> {
+        self.sign_up(name, key, "1999-04", "", &Second::default()).map(|e| e.saved)
+    }
+
+    pub(crate) fn at(&self, method: &'static str, path: &str, secs: u64) -> Ask {
+        let ask = Ask::new(method, &format!("{}{path}", self.server), secs);
+        if self.token.is_empty() { ask } else { ask.header("Authorization", format!("Bearer {}", self.token)) }
     }
 
     fn call(&self, path: &str, body: Option<Json>) -> Result<Json, Trouble> {
-        let mut c = self.options(path, false);
-        if let Some(body) = body {
-            c += &format!("header = \"Content-Type: application/json\"\ndata-raw = {}\n", quote(&body.to_string()));
-        }
-        self.ask(&c, 30, &AtomicBool::new(false))
+        self.hear(
+            match body {
+                Some(body) => self.at("POST", path, 30).json(body.to_string()),
+                None => self.at("GET", path, 30),
+            },
+            None,
+        )
     }
 
-    pub(crate) fn reach(&self, config: &str, most_secs: u32, cancel: &AtomicBool) -> Result<(u16, String), Trouble> {
-        Ok(curl::run(curl::command(self.secure(), most_secs), config, cancel, "the account server")?)
-    }
-
-    pub(crate) fn ask(&self, config: &str, most_secs: u32, cancel: &AtomicBool) -> Result<Json, Trouble> {
-        let (code, text) = self.reach(config, most_secs, cancel)?;
+    pub(crate) fn hear(&self, ask: Ask, stop: Option<&AtomicBool>) -> Result<Json, Trouble> {
+        let (code, text) = ask.text(WHO, stop)?;
         let v: Json = serde_json::from_str(&text).unwrap_or_default();
         if code == 200 && v.is_object() { Ok(v) } else { Err(refusal(code, &v)) }
     }
 
-    fn enter(&self, path: &str, mut body: Json) -> Result<Saved, Trouble> {
+    fn enter(&self, path: &str, mut body: Json, second: &Second) -> Result<Entry, Trouble> {
         body["device"] = DEVICE.into();
-        let v = self.call(path, Some(body))?;
+        body["pc"] = pc_number().into();
+        if second.make_room {
+            body["make_room"] = true.into();
+        }
+        let v = self.prove(path, body, second)?;
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let token = text("token");
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) || !valid_name(&text("name")) {
             return Err(odd());
         }
-        Ok(Saved { server: self.server.clone(), name: text("name"), token })
+        Ok(Entry { saved: Saved { server: self.server.clone(), name: text("name"), token }, recovery: recovery(&v) })
     }
 
-    pub fn sign_up(&self, name: &str, key: &str, born: &str, invite: &str) -> Result<Saved, Trouble> {
-        self.enter("/v1/signup", serde_json::json!({ "name": name, "key": key, "born": born, "invite": invite }))
+    pub fn sign_up(&self, name: &str, key: &str, born: &str, invite: &str, second: &Second) -> Result<Entry, Trouble> {
+        self.enter("/v1/signup", serde_json::json!({ "name": name, "key": key, "born": born, "invite": invite }), second)
     }
 
-    pub fn sign_in(&self, name: &str, key: &str, code: &str) -> Result<Saved, Trouble> {
-        self.enter("/v1/signin", serde_json::json!({ "name": name, "key": key, "code": code }))
+    pub fn sign_in(&self, name: &str, key: &str, second: &Second) -> Result<Entry, Trouble> {
+        self.enter("/v1/signin", serde_json::json!({ "name": name, "key": key }), second)
     }
 
-    pub fn finish_reset(&self, name: &str, mail_code: &str, key: &str, code: &str) -> Result<Saved, Trouble> {
-        self.enter("/v1/reset/finish", serde_json::json!({ "name": name, "mail_code": mail_code, "key": key, "code": code }))
+    pub fn finish_reset(&self, name: &str, key: &str, (what, code): (&str, &str), second: &Second) -> Result<Entry, Trouble> {
+        self.enter("/v1/reset/finish", serde_json::json!({ "name": name, "key": key, what: code }), second)
     }
 
     pub fn act(&self, path: &str, body: Json) -> Result<Json, Trouble> {
         self.call(path, Some(body))
+    }
+
+    pub fn prove(&self, path: &str, mut body: Json, second: &Second) -> Result<Json, Trouble> {
+        body["code"] = second.code.as_str().into();
+        if second.mail {
+            body["mail"] = true.into();
+        }
+        let asked = match self.act(path, body.clone()) {
+            Err(t) if t.code == "code_needed" && !second.mail => t,
+            other => return other,
+        };
+        let hello = asked.step.as_ref().and_then(|s| s.hello.as_ref());
+        let Some(ask) = hello.filter(|a| a.rp == place_of(&self.server)) else { return Err(asked) };
+        match crate::hello::sign(ask) {
+            Ok(signed) => {
+                body["hello"] = signed;
+                self.act(path, body)
+            }
+            Err(message) => Err(Trouble { message, ..asked }),
+        }
+    }
+
+    pub fn add_hello(&self, body: Json, second: &Second) -> Result<Json, Trouble> {
+        let ask: HelloNew = serde_json::from_value(self.prove("/v1/2fa/hello", body, second)?).map_err(|_| odd())?;
+        if ask.rp != place_of(&self.server) {
+            return Err(odd());
+        }
+        self.act("/v1/2fa/hello/confirm", crate::hello::create(&ask)?)
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Trouble> {
@@ -328,6 +568,7 @@ pub(crate) fn refusal(code: u16, v: &Json) -> Trouble {
     Trouble {
         code: said("error").unwrap_or_else(|| "server".into()),
         message: said("message").unwrap_or_else(|| format!("The account server answered {code}. Try again in a bit.")),
+        step: v.get("ways").and_then(|_| Step::deserialize(v).ok()).map(Box::new),
     }
 }
 
@@ -372,79 +613,19 @@ fn understand(line: &[u8]) -> Option<Heard> {
     Some(Heard::Clip { from, secs: v["clip"]["secs"].as_u64().filter(|s| (1..=3600).contains(s)).map(|s| s as u32) })
 }
 
-#[derive(Default)]
-struct Line {
-    stop: AtomicBool,
-    child: Mutex<Option<Child>>,
-}
-
 pub struct Live {
     line: Arc<Line>,
     pub rx: Receiver<Heard>,
 }
 
-const LONGEST_LINE: u64 = 1 << 17;
 const FIRST_WORDS: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 25 });
 
 fn listen(client: &Client, path: &str, plain: bool, line: &Arc<Line>, say: &mut impl FnMut(Heard)) -> Option<u16> {
-    let kind = if plain { "http" } else { "ws" };
-    let mut cmd = crate::process::command("curl");
-    cmd.arg("-q");
-    if plain {
-        cmd.args(["-f", "-H", "Accept: text/event-stream"]);
-    }
-    cmd.args(["-sS", "-N", "--connect-timeout", "20", "--keepalive-time", "30"])
-        .args(["--proto", &format!("={kind}{}", if client.secure() { "s" } else { "" })])
-        .args(["-A", concat!("MimiClip/", env!("CARGO_PKG_VERSION")), "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
-    #[cfg(windows)]
-    let _guard = crate::recorder::guard(&child);
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(client.options(path, !plain).as_bytes());
-    }
-    let (out, err, id) = (child.stdout.take()?, child.stderr.take()?, child.id());
-    {
-        let mut held = line.child.lock().ok()?;
-        if line.stop.load(Ordering::SeqCst) {
-            let _ = child.kill();
+    client.at("GET", path, 0).listen(line, plain, FIRST_WORDS, |text| {
+        if let Some(h) = understand(text) {
+            say(h);
         }
-        *held = Some(child);
-    }
-    let silent = Arc::new(AtomicBool::new(true));
-    let (still, slow) = (silent.clone(), line.clone());
-    std::thread::spawn(move || {
-        std::thread::sleep(FIRST_WORDS);
-        if still.load(Ordering::SeqCst)
-            && let Ok(mut held) = slow.child.lock()
-            && let Some(c) = held.as_mut().filter(|c| c.id() == id)
-        {
-            let _ = c.kill();
-        }
-    });
-    let mut out = BufReader::new(out);
-    let mut text = Vec::new();
-    loop {
-        text.clear();
-        match (&mut out).take(LONGEST_LINE).read_until(b'\n', &mut text) {
-            Ok(n) if n > 0 && text.ends_with(b"\n") => {
-                silent.store(false, Ordering::SeqCst);
-                if let Some(h) = understand(&text) {
-                    say(h);
-                }
-            }
-            _ => break,
-        }
-    }
-    let mut child = line.child.lock().ok()?.take()?;
-    let _ = child.kill();
-    let status = child.wait().ok()?;
-    let mut why = String::new();
-    let _ = err.take(4096).read_to_string(&mut why);
-    let code = why.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).rfind(|n| (400..600).contains(n));
-    code.filter(|_| status.code() == Some(22))
+    })
 }
 
 impl Live {
@@ -454,7 +635,7 @@ impl Live {
         let mine = line.clone();
         std::thread::spawn(move || {
             let mut wait = 2;
-            while !mine.stop.load(Ordering::SeqCst) {
+            while !mine.is_over() {
                 let started = Instant::now();
                 let heard = Cell::new(false);
                 let mut say = |h: Heard| {
@@ -463,10 +644,10 @@ impl Live {
                     wake();
                 };
                 let mut refused = listen(&client, &path, false, &mine, &mut say);
-                if !heard.get() && !matches!(refused, Some(401 | 404)) && !mine.stop.load(Ordering::SeqCst) {
+                if !heard.get() && !matches!(refused, Some(401 | 404)) && !mine.is_over() {
                     refused = listen(&client, &path, true, &mine, &mut say);
                 }
-                if mine.stop.load(Ordering::SeqCst) {
+                if mine.is_over() {
                     return;
                 }
                 match refused {
@@ -477,7 +658,7 @@ impl Live {
                 wait = if started.elapsed() > Duration::from_secs(60) { 2 } else { (wait * 2).min(300) };
                 let spread = RandomState::new().build_hasher().finish() % 4000;
                 let until = Instant::now() + Duration::from_secs(wait) + Duration::from_millis(spread);
-                while Instant::now() < until && !mine.stop.load(Ordering::SeqCst) {
+                while Instant::now() < until && !mine.is_over() {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
@@ -488,22 +669,16 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
-        self.line.stop.store(true, Ordering::SeqCst);
-        if let Ok(mut child) = self.line.child.lock()
-            && let Some(c) = child.as_mut()
-        {
-            let _ = c.kill();
-        }
+        self.line.end();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|b| format!("{b:02x}")).collect()
-    }
+    use crate::net::tests::{pretend, reply};
+    use std::io::Write;
+    use std::io::{BufRead, BufReader};
 
     #[test]
     fn passwords_are_stretched_the_standard_way() {
@@ -536,6 +711,76 @@ mod tests {
         std::fs::write(dir.join(FILE), &bytes[..bytes.len() / 2]).unwrap();
         assert!(Saved::load_from(&dir).is_none(), "a damaged file means signed out");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_second_account_and_a_saved_password_stay_private_too() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-shelf-{}", std::process::id()));
+        let at = "https://x.y";
+        let saved = |name: &str| Saved { server: at.into(), name: name.into(), token: "secret".into() };
+        let mut shelf = Shelf { others: vec![saved("Ben")], kept: vec![] };
+        shelf.keep(Kept::new(at, "Mimi", "old secret".into()));
+        shelf.keep(Kept::new(at, "mimi", "new secret".into()));
+        assert_eq!((shelf.kept.len(), shelf.password_of(at, "MIMI").unwrap().key().as_str()), (1, "new secret"));
+        assert!(shelf.password_of("https://else.where", "mimi").is_none(), "only for the server it belongs to");
+        shelf.store_in(&dir).unwrap();
+        assert!(Shelf::load_from(&dir) == shelf);
+        let bytes = std::fs::read(dir.join(SHELF)).unwrap();
+        #[cfg(windows)]
+        assert!(!bytes.windows(6).any(|w| w == b"secret"), "locked to this Windows account");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join(SHELF)).unwrap().permissions()) & 0o777, 0o600);
+        std::fs::write(dir.join(SHELF), &bytes[..bytes.len() / 2]).unwrap();
+        assert!(Shelf::load_from(&dir) == Shelf::default());
+        assert!(shelf.take(at, "ben").is_some() && shelf.take(at, "ben").is_none());
+        shelf.drop_password(at, "Mimi");
+        shelf.store_in(&dir).unwrap();
+        assert!(!dir.join(SHELF).exists(), "nothing to keep, no file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn this_pc_has_a_number_that_says_nothing_about_it() {
+        let number = pc_number().unwrap();
+        assert!(number.len() == 64 && number.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!pc_id().unwrap().contains(&number[..8]));
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(scrambled(id), scrambled(&format!(" {}\n", id.to_uppercase())));
+        assert_ne!(scrambled(id), scrambled("1f8fad5b-d9cb-469f-a165-70867728950e"));
+        assert_eq!(scrambled("0000"), None);
+    }
+
+    #[test]
+    fn the_second_step_says_what_can_be_used() {
+        let v = serde_json::json!({
+            "error": "code_needed", "message": "Confirm it's you", "mailed": true, "ways": ["app", "hello", "carrier_pigeon"],
+            "hello": { "challenge": "abc", "rp": "mimiclip.cc", "keys": ["k"] },
+        });
+        let step = refusal(403, &v).step.unwrap();
+        assert_eq!(step.ways, [Way::App, Way::Hello, Way::Newer]);
+        assert!(step.mailed && step.hello.unwrap().keys == ["k"]);
+        let old = refusal(403, &serde_json::json!({ "error": "code_needed", "message": "Enter the code" }));
+        assert_eq!((old.code.as_str(), old.step), ("code_needed", None));
+        assert_eq!(place_of("https://mimiclip.cc"), "mimiclip.cc");
+        assert_eq!((place_of("http://127.0.0.1:8799"), place_of("https://a.b:8443")), ("localhost", "a.b"));
+        let me: Me = serde_json::from_value(serde_json::json!({ "two_factor": true })).unwrap();
+        assert!(me.has(Way::App) && !me.has(Way::Hello) && me.no_way_back());
+        let me: Me = serde_json::from_value(serde_json::json!({ "two_factor": true, "ways": ["mail"], "recovery_left": 3 })).unwrap();
+        assert!(!me.has(Way::App) && me.has(Way::Mail) && !me.no_way_back());
+    }
+
+    #[test]
+    fn a_hello_question_for_another_site_is_never_answered() {
+        let (at, asked) = pretend(|_, s| {
+            reply(
+                s,
+                "403 Forbidden",
+                r#"{"error":"code_needed","message":"Confirm it's you","ways":["hello"],"hello":{"challenge":"abc","rp":"mimiclip.cc","keys":["AAAA"]}}"#,
+            );
+        });
+        let t = Client::new(&at).sign_in("mimi", &"ab".repeat(32), &Second::default()).err().unwrap();
+        assert_eq!((t.code.as_str(), t.message.as_str()), ("code_needed", "Confirm it's you"));
+        assert_eq!(asked.try_iter().count(), 1, "it stops there");
     }
 
     #[test]
@@ -588,12 +833,26 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_never_shows_up_in_a_command_line() {
-        let c = Client { server: "https://x.y".into(), token: "secret".into() };
-        assert_eq!(c.options("/v1/me", false), "url = \"https://x.y/v1/me\"\nheader = \"Authorization: Bearer secret\"\n");
-        assert!(c.options("/v1/groups/1/live", true).starts_with("url = \"wss://x.y/"));
-        let home = Client { server: "http://127.0.0.1:5".into(), token: String::new() };
-        assert_eq!(home.options("/a", true), "url = \"ws://127.0.0.1:5/a\"\n");
+    fn a_sign_in_only_goes_to_your_own_server() {
+        let (other, elsewhere) = pretend(|_, s| reply(s, "200 OK", "{}"));
+        let (at, asked) = pretend(move |head, s| match head.split(' ').nth(1).unwrap() {
+            "/moved" => _ = write!(s, "HTTP/1.1 307 Moved\r\nLocation: {other}/\r\nContent-Length: 0\r\n\r\n"),
+            "/closed" => reply(s, "403 Forbidden", r#"{"error":"closed","message":"Sign-ups are closed."}"#),
+            _ => reply(s, "200 OK", r#"{"done":true}"#),
+        });
+        let mine = Client::signed_in(&at);
+        let head = || asked.recv_timeout(Duration::from_secs(5)).unwrap().1.to_ascii_lowercase();
+        mine.act("/v1/x", serde_json::json!({ "a": 1 })).unwrap();
+        let told = head();
+        assert!(told.starts_with("post /v1/x ") && told.contains("authorization: bearer secret\r\n"), "{told}");
+        assert!(told.contains("content-type: application/json\r\n") && !told.contains("origin:"), "{told}");
+        Client::new(&at).get::<Json>("/v1/about").unwrap();
+        assert!(!head().contains("authorization"), "nothing to say when you're signed out");
+        assert!(mine.act("/moved", serde_json::json!({})).unwrap_err().message.contains("307"));
+        assert!(elsewhere.try_recv().is_err(), "it's never carried along to another server");
+        let closed = mine.get::<Json>("/closed").unwrap_err();
+        assert_eq!((closed.code.as_str(), closed.message.as_str()), ("closed", "Sign-ups are closed."));
+        assert_eq!(Client::signed_in("http://127.0.0.1:9").get::<Json>("/").unwrap_err().code, "offline");
     }
 
     fn wait_for(live: &Live, want: impl Fn(&Heard) -> bool) -> Heard {
@@ -621,10 +880,11 @@ mod tests {
                     let mut asked = String::new();
                     let mut lines = BufReader::new(socket.try_clone().unwrap());
                     while lines.read_line(&mut asked).is_ok_and(|n| n > 2) {}
-                    let answer = if asked.to_ascii_lowercase().contains("upgrade: websocket") {
+                    asked.make_ascii_lowercase();
+                    let answer = if asked.contains("upgrade: websocket") {
                         if swallowed { String::new() } else { "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".into() }
                     } else {
-                        assert!(asked.contains("Accept: text/event-stream"), "{asked}");
+                        assert!(asked.contains("accept: text/event-stream\r\n"), "{asked}");
                         format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{news}")
                     };
                     socket.write_all(answer.as_bytes()).unwrap();
@@ -646,6 +906,8 @@ mod tests {
         let about: About = Client::new(&server("").unwrap()).get("/v1/about").unwrap();
         assert!(["open", "invite", "closed"].contains(&about.signups.as_str()), "{about:?}");
         assert!(about.youngest >= 13 && about.clip_bytes > 0 && !about.reasons.is_empty(), "{about:?}");
+        let live = Live::start(Client::new(&server("").unwrap()), "/v1/live".into(), || {});
+        assert_eq!(wait_for(&live, |_| true), Heard::Refused(401), "nobody listens in without signing in");
     }
 
     #[test]
@@ -653,12 +915,22 @@ mod tests {
     fn accounts_and_clip_together_work_against_the_real_server() {
         let at = valid_server(&std::env::var("MIMICLIP_TEST_SERVER").unwrap()).unwrap();
         let open = Client::new(&at);
-        let key = "ab".repeat(32);
-        let join = |name: &str| open.sign_up(name, &key, "1999-04", "");
-        let (anna, ben) = (join("anna").unwrap(), join("ben").unwrap());
-        assert_eq!(join("Anna").err().unwrap().code, "taken");
-        assert_eq!(open.sign_up("kid", &key, "2020-01", "").err().unwrap().code, "young");
-        assert_eq!(open.sign_in("anna", &"cd".repeat(32), "").err().unwrap().code, "password");
+        let (key, none) = ("ab".repeat(32), Second::default());
+        let (anna, ben) = (open.join("anna", &key).unwrap(), open.join("ben", &key).unwrap());
+        assert_eq!(open.join("Anna", &key).err().unwrap().code, "taken");
+        assert_eq!(open.sign_up("kid", &key, "2020-01", "", &none).err().unwrap().code, "young");
+        assert_eq!(open.sign_in("anna", &"cd".repeat(32), &none).err().unwrap().code, "password");
+        let zoe = open.sign_up("zoe", &key, "1999-04", "", &none).unwrap();
+        if open.get::<About>("/v1/about").unwrap().steps {
+            let fresh = "cd".repeat(32);
+            assert_eq!(zoe.recovery.len(), 10);
+            assert!(open.finish_reset("zoe", &fresh, ("rescue", "AAAA-BBBB-CCCC-DDDD"), &none).is_err_and(|t| t.code == "rescue"));
+            let back = open.finish_reset("zoe", &fresh, ("rescue", &zoe.recovery[0]), &none).unwrap().saved.client();
+            let me = back.me().unwrap();
+            assert_eq!((me.recovery_left, me.pc, me.ways, me.hello_on.len()), (9, Some(true), Some(vec![]), 0));
+            assert_eq!(recovery(&back.prove("/v1/2fa/recovery", serde_json::json!({ "key": fresh }), &none).unwrap()).len(), 10);
+            assert_eq!(open.sign_in("zoe", &key, &none).err().unwrap().code, "password");
+        }
         assert_eq!(open.me().unwrap_err().code, "session");
         let (a, b) = (anna.client(), ben.client());
         assert_eq!((a.me().unwrap().name.as_str(), a.me().unwrap().sessions[0].device.as_str()), ("anna", DEVICE));
@@ -694,7 +966,7 @@ mod tests {
         let line = mine.line.clone();
         drop(mine);
         std::thread::sleep(Duration::from_millis(800));
-        assert!(line.child.lock().unwrap().is_none(), "the helper is gone when it's switched off");
+        assert_eq!(Arc::strong_count(&line), 1, "nothing is left when it's switched off");
         a.act("/v1/delete", serde_json::json!({ "key": key })).unwrap();
         assert_eq!(a.me().unwrap_err().code, "session");
     }

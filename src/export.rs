@@ -1,6 +1,8 @@
+use crate::captions::{self, Captions, Strip};
 use crate::config::{Ducking, GifDither, GifSettings, NoiseLevel, PressLook, TrackKind};
 use crate::effects::{self, Effects, Segments};
 use crate::encoders::{self, Codec, Encoder, RateControl};
+use crate::hold::Hold;
 use crate::image_overlay::{self, ImageOverlay};
 use crate::library::Clip;
 use crate::media::{Probe, Speed};
@@ -13,16 +15,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Preset {
     Original,
     High,
     Medium,
     Low,
     Target(f64),
+    About { mb: f64, most: f64 },
 }
 
 impl Preset {
+    fn goal(self) -> Option<(f64, f64)> {
+        match self {
+            Preset::Target(mb) => Some((mb, mb)),
+            Preset::About { mb, most } => Some((mb.min(most), most)),
+            _ => None,
+        }
+    }
+
     fn bpp(&self) -> f64 {
         match self {
             Preset::Medium => 0.055,
@@ -85,7 +96,7 @@ impl Fps {
 
 type Placement = (f32, f32, f32, f32);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CamLayer {
     pub file: PathBuf,
     pub layer: crate::config::WebcamLayer,
@@ -103,7 +114,7 @@ impl CamLayer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Denoise {
     pub level: NoiseLevel,
     pub tracks: Vec<usize>,
@@ -131,7 +142,7 @@ pub fn noise_filter(level: NoiseLevel) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Duck {
     pub voices: Vec<usize>,
     pub lowered: Vec<usize>,
@@ -196,13 +207,14 @@ pub fn audio_graph(tracks: &[(usize, f32)], denoise: Option<&Denoise>, duck: Opt
     graph
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PressLayer {
     pub log: Arc<PressLog>,
     pub look: PressLook,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Look {
     pub crop: Option<f32>,
     pub webcam: Option<CamLayer>,
@@ -211,11 +223,17 @@ pub struct Look {
     pub duck: Option<Duck>,
     pub overlays: Vec<ImageOverlay>,
     pub effects: Effects,
+    pub captions: Option<Captions>,
 }
 
 impl Look {
+    fn captions(&self) -> Option<&Captions> {
+        self.captions.as_ref().filter(|c| c.is_seen())
+    }
+
     fn is_plain(&self) -> bool {
         self.crop.is_none()
+            && self.captions().is_none()
             && self.webcam.is_none()
             && self.presses.is_none()
             && self.denoise.is_none()
@@ -225,7 +243,7 @@ impl Look {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExportSettings {
     pub look: Look,
     pub preset: Preset,
@@ -243,13 +261,17 @@ pub struct ExportSettings {
 
 impl ExportSettings {
     pub fn keeps_hdr(&self, probe: &Probe) -> bool {
-        let plain =
-            self.look.webcam.is_none() && self.look.presses.is_none() && self.look.overlays.is_empty() && self.look.effects.is_empty();
+        let look = &self.look;
+        let plain = look.webcam.is_none()
+            && look.presses.is_none()
+            && look.overlays.is_empty()
+            && look.effects.is_empty()
+            && look.captions().is_none();
         self.keep_hdr && probe.hdr.is_some() && self.codec != Codec::H264 && self.gif.is_none() && plain
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Edit {
     pub segments: Vec<(f64, f64, Speed)>,
     pub volumes: Vec<f32>,
@@ -288,6 +310,7 @@ pub struct Plan {
     pub est_bytes: u64,
     pub limit_bytes: Option<u64>,
     pub gentle: bool,
+    pub names: Vec<String>,
 }
 
 impl Plan {
@@ -299,7 +322,7 @@ impl Plan {
     }
 }
 
-fn even(x: f64) -> u32 {
+pub fn even(x: f64) -> u32 {
     ((x.round() as u32) & !1).max(2)
 }
 
@@ -311,6 +334,12 @@ fn dims(probe: &Probe, h: Option<u32>) -> (u32, u32) {
         }
         _ => (probe.width & !1, probe.height & !1),
     }
+}
+
+pub fn fitting(probe: &Probe, kbps: f64, fps: f64, codec_eff: f64) -> (u32, u32) {
+    let sizes = [1440, 1080, 720, 540, 480, 360].map(|h| dims(probe, Some(h)));
+    let enough = |(w, h): &(u32, u32)| kbps * 1000.0 / (f64::from(*w) * f64::from(*h) * fps) / codec_eff >= 0.045;
+    sizes.into_iter().find(enough).unwrap_or(sizes[5])
 }
 
 fn gif_plan(s: &ExportSettings, gif: &GifSettings, probe: &Probe, base: Plan) -> Plan {
@@ -362,6 +391,7 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &Segmen
         est_bytes: 0,
         limit_bytes: None,
         gentle: s.gentle,
+        names: probe.audio_titles.clone(),
     };
 
     if let Some(gif) = &s.gif {
@@ -390,18 +420,13 @@ pub fn plan(s: &ExportSettings, probe: &Probe, file_size: u64, segments: &Segmen
     let audio_kbps = if has_audio { s.audio_kbps } else { 0 };
     let src_kbps = (probe.bitrate as f64 / 1000.0).max(1000.0);
 
-    if let Preset::Target(mb) = s.preset {
-        let limit = (mb * 1000.0 * 1000.0) as u64;
-        let budget_kbps = limit as f64 * 8.0 * 0.95 / duration / 1000.0;
+    if let Some((mb, most)) = s.preset.goal() {
+        let limit = (most * 1e6) as u64;
+        let budget_kbps = mb * 1e6 * 8.0 * 0.95 / duration / 1000.0;
         let a = if has_audio && budget_kbps < 1200.0 { 64.0 } else { audio_kbps as f64 };
         let v = (budget_kbps - a).max(150.0);
         if s.res == Res::Source && s.look.crop.is_none() {
-            for cand in [1440, 1080, 720, 540, 480, 360] {
-                (w, h) = dims(probe, Some(cand));
-                if v * 1000.0 / (w as f64 * h as f64 * fps) / codec_eff >= 0.045 {
-                    break;
-                }
-            }
+            (w, h) = fitting(probe, v, fps, codec_eff);
         }
         if s.fps == Fps::Source && fps > 30.0 && v * 1000.0 / (w as f64 * h as f64 * fps) / codec_eff < 0.03 {
             fps = 30.0;
@@ -447,6 +472,14 @@ impl Job {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+
+    pub fn progress(&self) -> f32 {
+        self.status.hold().progress
+    }
+
+    pub fn done(&self) -> Option<Result<(PathBuf, u64), String>> {
+        self.status.hold().done.clone()
+    }
 }
 
 pub struct JobInput {
@@ -459,7 +492,7 @@ pub struct JobInput {
     pub fallback: Option<Encoder>,
 }
 
-fn partial_path(out: &Path) -> PathBuf {
+pub fn partial_path(out: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let ext = out.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
@@ -493,12 +526,47 @@ fn finish_export(part: &Path, destination: &Path) -> Result<(), String> {
 }
 
 pub fn is_partial(p: &Path) -> bool {
-    p.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with(".mimiclip-") && (n.ends_with(".partial.mp4") || n.ends_with(".partial.gif")))
+    let name = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(".mimiclip-"));
+    name.and_then(|n| n.split_once(".partial.")).is_some_and(|(_, ext)| matches!(ext, "mp4" | "gif" | "mkv" | "mov"))
 }
 
-pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
+pub struct Work {
+    status: Arc<Mutex<JobStatus>>,
+    cancel: Arc<AtomicBool>,
+    ctx: eframe::egui::Context,
+}
+
+pub fn run(ctx: eframe::egui::Context, make: impl FnOnce(&Work) -> Result<(PathBuf, u64), String> + Send + 'static) -> Job {
+    let status = Arc::new(Mutex::new(JobStatus { stage: "Starting…".into(), ..Default::default() }));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let work = Work { status: status.clone(), cancel: cancel.clone(), ctx };
+    thread::spawn(move || {
+        let start = Instant::now();
+        let res = make(&work);
+        match &res {
+            Ok((_, bytes)) => crate::diagnostics::info("Export", format!("Saved {} bytes in {} ms", bytes, start.elapsed().as_millis())),
+            Err(_) if work.cancelled() => crate::diagnostics::info("Export", "Cancelled"),
+            Err(e) => crate::diagnostics::error("Export", crate::diagnostics::failure(e)),
+        }
+        let mut s = work.status.hold();
+        s.done = Some(res);
+        s.progress = 1.0;
+        work.ctx.request_repaint();
+    });
+    Job { status, cancel }
+}
+
+pub fn launch(out: PathBuf, ctx: eframe::egui::Context, make: impl FnOnce(&Work, &Path) -> Result<u64, String> + Send + 'static) -> Job {
+    run(ctx, move |work| {
+        let part = Scratch(partial_path(&out));
+        out.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string())?;
+        let size = make(work, &part.0)?;
+        finish_export(&part.0, &out)?;
+        Ok((out, size))
+    })
+}
+
+pub fn start(input: JobInput, ctx: eframe::egui::Context) -> Job {
     crate::diagnostics::info(
         "Export",
         format!(
@@ -512,35 +580,19 @@ pub fn start(mut input: JobInput, ctx: eframe::egui::Context) -> Job {
             input.plan.gif.is_some()
         ),
     );
-    let status = Arc::new(Mutex::new(JobStatus { stage: "Starting…".into(), ..Default::default() }));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let final_out = std::mem::take(&mut input.out);
-    input.out = partial_path(&final_out);
-    let run =
-        Run { input, buttons: OnceLock::new(), simple_audio: AtomicBool::new(false), status: status.clone(), cancel: cancel.clone(), ctx };
-    thread::spawn(move || {
-        let start = Instant::now();
-        let res = run.export().and_then(|size| {
-            finish_export(&run.input.out, &final_out)?;
-            Ok((final_out, size))
-        });
-        match &res {
-            Ok((_, bytes)) => crate::diagnostics::info("Export", format!("Saved {} bytes in {} ms", bytes, start.elapsed().as_millis())),
-            Err(_) if run.cancelled() => crate::diagnostics::info("Export", "Cancelled"),
-            Err(e) => crate::diagnostics::error("Export", crate::diagnostics::failure(e)),
-        }
-        if res.is_err() {
-            let _ = std::fs::remove_file(&run.input.out);
-        }
-        let mut s = run.status.lock().unwrap();
-        s.done = Some(res);
-        s.progress = 1.0;
-        run.ctx.request_repaint();
-    });
-    Job { status, cancel }
+    launch(input.out.clone(), ctx, move |on, part| {
+        let input = JobInput { out: part.to_path_buf(), ..input };
+        Run { input, on, buttons: OnceLock::new(), captions: OnceLock::new(), simple_audio: AtomicBool::new(false) }.export()
+    })
 }
 
-fn output_size(path: &Path) -> Result<u64, String> {
+pub fn keep_names(cmd: &mut Command, tracks: &[String]) {
+    for (i, name) in tracks.iter().enumerate().filter(|(_, name)| !name.is_empty()) {
+        cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("title={name}"));
+    }
+}
+
+pub fn output_size(path: &Path) -> Result<u64, String> {
     let bytes = std::fs::metadata(path).map_err(|e| format!("Cannot read encoded file: {e}"))?.len();
     if bytes == 0 {
         return Err("The encoder returned an empty file.".into());
@@ -548,7 +600,7 @@ fn output_size(path: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
-fn scratch_file(kind: &str) -> PathBuf {
+pub fn scratch_file(kind: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let _ = std::fs::create_dir_all(crate::config::cache_dir());
     crate::config::cache_dir().join(format!("{kind}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
@@ -559,7 +611,14 @@ struct LayerInput {
     place: Placement,
 }
 
-fn video_chain(input: &str, plan: &Plan, segments: &Segments, filter_tail: &str, layers: &[LayerInput]) -> String {
+fn video_chain(
+    input: &str,
+    plan: &Plan,
+    segments: &Segments,
+    filter_tail: &str,
+    layers: &[LayerInput],
+    captions: Option<&LayerInput>,
+) -> String {
     let look = &plan.look;
     let (mut chain, from) = effects::hide_filters(input.to_string(), &look.effects.hides, segments, plan.source, plan.source_fps);
     chain.push_str(&from);
@@ -596,6 +655,14 @@ fn video_chain(input: &str, plan: &Plan, segments: &Segments, filter_tail: &str,
             i + 1
         ));
     }
+    if let Some(LayerInput { label, place: (_, y, w, h) }) = captions {
+        chain.push_str(&format!(
+            "[bc];{label}scale={}:{}:flags=lanczos,setsar=1[lc];[bc][lc]overlay=x=0:y={}:eof_action=pass",
+            even(f64::from(*w)),
+            even(f64::from(*h)),
+            y.round() as i32
+        ));
+    }
     if !filter_tail.is_empty() {
         chain.push(',');
         chain.push_str(filter_tail);
@@ -618,7 +685,7 @@ struct Layer {
     whole_clip: bool,
 }
 
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -626,36 +693,54 @@ impl Drop for Scratch {
     }
 }
 
-struct Run {
+struct Run<'a> {
     input: JobInput,
+    on: &'a Work,
     buttons: OnceLock<Scratch>,
+    captions: OnceLock<Strip>,
     simple_audio: AtomicBool,
-    status: Arc<Mutex<JobStatus>>,
-    cancel: Arc<AtomicBool>,
-    ctx: eframe::egui::Context,
 }
 
-impl Run {
-    fn cancelled(&self) -> bool {
+impl Work {
+    pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn set(&self, stage: impl Into<String>, progress: f32) {
-        let mut s = self.status.lock().unwrap();
+    pub fn set(&self, stage: impl Into<String>, progress: f32) {
+        let mut s = self.status.hold();
         s.stage = stage.into();
         s.progress = progress;
         self.ctx.request_repaint();
     }
 
-    fn note(&self, note: String) {
-        self.status.lock().unwrap().note = Some(note);
+    pub fn note(&self, note: String) {
+        self.status.hold().note = Some(note);
     }
 
+    pub fn with_encoder(
+        &self,
+        first: &Encoder,
+        fallback: Option<&Encoder>,
+        make: impl Fn(&Encoder) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = match make(first) {
+            Err(e) if e == STALLED && !self.cancelled() => make(first),
+            r => r,
+        };
+        match (result, fallback.filter(|f| f.key() != first.key())) {
+            (Err(_), Some(other)) if !self.cancelled() => {
+                self.note(format!("{} failed, using {} instead.", first.label(), other.label()));
+                crate::diagnostics::warn("Export", format!("{} failed, retrying with {}", first.label(), other.label()));
+                make(other)
+            }
+            (r, _) => r,
+        }
+    }
+}
+
+impl Run<'_> {
     fn export(&self) -> Result<u64, String> {
         let input = &self.input;
-        if let Some(dir) = input.out.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
         if input.plan.copy {
             return self.cut();
         }
@@ -665,11 +750,18 @@ impl Run {
         if let Some(presses) = &input.plan.look.presses {
             let _ = self.buttons.set(self.draw_buttons(presses)?);
         }
+        if let Some(captions) = input.plan.look.captions() {
+            self.on.set("Drawing the captions…", 0.0);
+            let size = (input.plan.width, input.plan.height);
+            if let Some(strip) = captions::strip(captions, &input.segments, size, scratch_file("captions"), || self.on.cancelled())? {
+                let _ = self.captions.set(strip);
+            }
+        }
         if let Some(gif) = &input.plan.gif { self.gif(gif) } else { self.video() }
     }
 
     fn draw_buttons(&self, presses: &PressLayer) -> Result<Scratch, String> {
-        self.set("Drawing the buttons…", 0.0);
+        self.on.set("Drawing the buttons…", 0.0);
         let (plan, segments) = (&self.input.plan, &self.input.segments);
         let (_, _, w, h) = presses.log.board().place(&presses.look, plan.width as f32, plan.height as f32);
         let (w, h) = (even(f64::from(w)), even(f64::from(h)));
@@ -686,7 +778,7 @@ impl Run {
         let frames = ((to - from) * fps).ceil() as u64 + 1;
         let mut sent = Ok(());
         for i in 0..frames {
-            if self.cancelled() {
+            if self.on.cancelled() {
                 break;
             }
             sent = pipe.write_all(reel.frame(from + i as f64 / fps));
@@ -696,7 +788,7 @@ impl Run {
         }
         drop(pipe);
         let ended = child.wait().map_err(failed)?;
-        if self.cancelled() {
+        if self.on.cancelled() {
             return Err("Export cancelled.".into());
         }
         sent.map_err(failed)?;
@@ -717,14 +809,15 @@ impl Run {
 
     fn cut(&self) -> Result<u64, String> {
         let input = &self.input;
-        self.set("Cutting (lossless)…", 0.1);
+        self.on.set("Cutting (lossless)…", 0.1);
         let (a, b, _) = input.segments[0];
         let mut cmd = crate::process::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", &format!("{a:.3}")]);
         cmd.arg("-i").arg(&input.src);
         cmd.args(["-t", &format!("{:.3}", b - a), "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"]);
+        keep_names(&mut cmd, &input.plan.names);
         cmd.arg(&input.out);
-        self.ffmpeg(cmd, input.plan.duration, 0.1, 1.0)?;
+        self.on.ffmpeg(cmd, input.plan.duration, 0.1, 1.0)?;
         output_size(&input.out)
     }
 
@@ -735,7 +828,7 @@ impl Run {
         for attempt in 0..4 {
             crate::diagnostics::detail("Export", format!("Attempt {} | {} | {} kbps", attempt + 1, enc.label(), plan.video_kbps));
             let res = self.encode(&plan, &enc, attempt);
-            if self.cancelled() {
+            if self.on.cancelled() {
                 return Err("Export cancelled.".into());
             }
             match res {
@@ -752,15 +845,15 @@ impl Run {
                     retries += 1;
                     let ratio = limit as f64 / size as f64 * 0.95;
                     plan.video_kbps = ((plan.video_kbps as f64 * ratio) as u32).max(100);
-                    self.note(format!("{} was over the limit, re-encoding smaller…", crate::media::human_size(size)));
+                    self.on.note(format!("{} was over the limit, re-encoding smaller…", crate::media::human_size(size)));
                 }
                 Err(e) if e == STALLED && !self.simple_audio.swap(true, Ordering::Relaxed) => {
                     crate::diagnostics::warn("Export", "The encoder stalled, retrying with the simpler audio coder");
-                    self.note("The encoder got stuck, trying again…".into());
+                    self.on.note("The encoder got stuck, trying again…".into());
                 }
                 Err(e) => {
                     let Some(fb) = self.input.fallback.as_ref().filter(|f| f.key() != enc.key()) else { return Err(e) };
-                    self.note(format!("{} failed, using {} instead.", enc.label(), fb.label()));
+                    self.on.note(format!("{} failed, using {} instead.", enc.label(), fb.label()));
                     crate::diagnostics::warn("Export", format!("{} failed, retrying with {}", enc.label(), fb.label()));
                     enc = fb.clone();
                 }
@@ -770,11 +863,11 @@ impl Run {
     }
 
     fn gif(&self, gif: &GifSettings) -> Result<u64, String> {
-        let palette = scratch_file("gif-palette").with_extension("png");
+        let palette = Scratch(scratch_file("gif-palette").with_extension("png"));
         let mut plan = self.input.plan.clone();
         let mut result = Err("The GIF couldn't be made.".to_string());
         for attempt in 0..5 {
-            result = self.gif_pass(gif, &plan, &palette, attempt);
+            result = self.gif_pass(gif, &plan, &palette.0, attempt);
             let (Ok(size), Some(limit)) = (&result, plan.limit_bytes) else { break };
             if *size <= limit {
                 break;
@@ -788,28 +881,28 @@ impl Run {
                 ));
                 break;
             }
-            self.note(format!("{} was over the limit, making it {width} pixels wide…", crate::media::human_size(*size)));
+            self.on.note(format!("{} was over the limit, making it {width} pixels wide…", crate::media::human_size(*size)));
             plan.height = even(f64::from(plan.height) * f64::from(width) / f64::from(plan.width));
             plan.width = width;
         }
-        let _ = std::fs::remove_file(palette);
         result
     }
 
     fn gif_pass(&self, gif: &GifSettings, plan: &Plan, palette: &Path, attempt: u32) -> Result<u64, String> {
         let stage = if attempt == 0 { "Picking colours…" } else { "Trying a smaller size…" };
-        self.set(stage, 0.0);
+        self.on.set(stage, 0.0);
         let colors = gif.colors.clamp(8, 256);
-        let first = self.graph(plan, &format!("palettegen=max_colors={colors}:stats_mode=diff"), false);
+        let drawn_on = self.captions.get().is_some() || !plan.look.overlays.is_empty() || !self.layers(plan).is_empty();
+        let counted = if drawn_on { "full" } else { "diff" };
+        let first = self.graph(plan, &format!("palettegen=max_colors={colors}:stats_mode={counted}"), false);
         let mut cmd = crate::process::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         self.add_inputs(&mut cmd, plan);
         cmd.args(["-filter_complex", &first.filters, "-map", "[vout]", "-frames:v", "1", "-update", "1"]).arg(palette);
-        self.ffmpeg(cmd, plan.duration, 0.0, 0.4)?;
+        self.on.ffmpeg(cmd, plan.duration, 0.0, 0.4)?;
 
-        self.set("Making the GIF…", 0.4);
-        let parts = if self.far_apart() { self.input.segments.len() } else { 0 };
-        let inputs = 1 + plan.look.overlays.len() + self.layers(plan).len() + parts;
+        self.on.set("Making the GIF…", 0.4);
+        let inputs = self.captions_input(plan) + usize::from(self.captions.get().is_some());
         let dither = match gif.dither {
             GifDither::None => "none",
             GifDither::Pattern => "bayer:bayer_scale=3",
@@ -821,7 +914,7 @@ impl Run {
         self.add_inputs(&mut cmd, plan);
         cmd.arg("-i").arg(palette);
         cmd.args(["-filter_complex", &second.filters, "-map", "[vout]", "-loop", if gif.repeat { "0" } else { "-1" }]).arg(&self.input.out);
-        self.ffmpeg(cmd, plan.duration, 0.4, 1.0)?;
+        self.on.ffmpeg(cmd, plan.duration, 0.4, 1.0)?;
         output_size(&self.input.out)
     }
 
@@ -830,6 +923,11 @@ impl Run {
         let span = segments[segments.len() - 1].1 - segments[0].0;
         let kept: f64 = segments.iter().map(|(a, b, _)| b - a).sum();
         (2..=MOST_INPUTS).contains(&segments.len()) && span - kept > kept.max(5.0)
+    }
+
+    fn captions_input(&self, plan: &Plan) -> usize {
+        let parts = if self.far_apart() { self.input.segments.len() } else { 0 };
+        1 + plan.look.overlays.len() + self.layers(plan).len() + parts
     }
 
     fn single(&self) -> bool {
@@ -843,6 +941,10 @@ impl Run {
         let audio = !audible.is_empty();
         let first_layer = 1 + plan.look.overlays.len();
         let layers = self.layers(plan);
+        let captions = self.captions.get().map(|strip| {
+            let (w, h) = (plan.width as f32, plan.height as f32);
+            LayerInput { label: format!("[{}:v]", self.captions_input(plan)), place: (0.0, strip.top * h, w, strip.height * h) }
+        });
         let mut fc = String::new();
         if audio {
             fc.push_str(&audio_graph(&audible, plan.look.denoise.as_ref(), plan.look.duck.as_ref(), "[amix];"));
@@ -853,7 +955,7 @@ impl Run {
                 .enumerate()
                 .map(|(i, l)| LayerInput { label: format!("[{}:v]", first_layer + i), place: l.place })
                 .collect();
-            fc.push_str(&video_chain("[0:v:0]", plan, segments, tail, &layers));
+            fc.push_str(&video_chain("[0:v:0]", plan, segments, tail, &layers, captions.as_ref()));
             fc.push_str("[vout]");
             if audio {
                 fc.push_str(";[amix]anull[aout]");
@@ -867,14 +969,14 @@ impl Run {
             let split: String = (0..n).map(|i| format!("[{tag}s{i}]")).collect();
             let mut out = format!("{input}split={n}{split};");
             for (i, (a, b, speed)) in local.iter().enumerate() {
-                out.push_str(&format!("[{tag}s{i}]trim=start={a:.3}:end={b:.3},setpts=(PTS-STARTPTS)/{}[{tag}{i}];", speed.rate()));
+                out.push_str(&format!("[{tag}s{i}]trim=start={a:.3}:end={b:.3},{}[{tag}{i}];", speed.pictures(plan.fps)));
             }
             out
         };
         if self.far_apart() {
             let base = first_layer + layers.len();
             for (i, (a, b, speed)) in local.iter().enumerate() {
-                fc.push_str(&format!("[{}:v:0]trim=end={:.3},setpts=(PTS-STARTPTS)/{}[v{i}];", base + i, b - a, speed.rate()));
+                fc.push_str(&format!("[{}:v:0]trim=end={:.3},{}[v{i}];", base + i, b - a, speed.pictures(plan.fps)));
             }
         } else {
             fc.push_str(&cut("[0:v:0]", "v"));
@@ -900,7 +1002,7 @@ impl Run {
         }
         let parts: String = (0..n).map(|i| if audio { format!("[v{i}][a{i}]") } else { format!("[v{i}]") }).collect();
         fc.push_str(&format!("{parts}concat=n={n}:v=1:a={}[vc]{};", u8::from(audio), if audio { "[aout]" } else { "" }));
-        fc.push_str(&video_chain("[vc]", plan, segments, tail, &inputs));
+        fc.push_str(&video_chain("[vc]", plan, segments, tail, &inputs, captions.as_ref()));
         fc.push_str("[vout]");
         Graph { filters: fc, audio }
     }
@@ -934,6 +1036,9 @@ impl Run {
             }
             cmd.arg("-i").arg(&self.input.src);
         }
+        if let Some(strip) = self.captions.get() {
+            cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(&strip.list);
+        }
     }
 
     fn encode(&self, plan: &Plan, enc: &Encoder, attempt: u32) -> Result<(), String> {
@@ -959,7 +1064,7 @@ impl Run {
                 (None, 0) => format!("Encoding with {}…", enc.label()),
                 (None, _) => format!("Re-encoding with {}…", enc.label()),
             };
-            self.status.lock().unwrap().stage = label;
+            self.on.status.hold().stage = label;
             let mut cmd = enc.command();
             cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
             cmd.args(&args.global);
@@ -980,7 +1085,7 @@ impl Run {
             } else {
                 cmd.args(["-metadata", "description=", "-movflags", "+faststart"]).arg(&self.input.out);
             }
-            result = self.ffmpeg(cmd, plan.duration, pi as f32 / count, (pi + 1) as f32 / count);
+            result = self.on.ffmpeg(cmd, plan.duration, pi as f32 / count, (pi + 1) as f32 / count);
             if result.is_err() {
                 break;
             }
@@ -992,8 +1097,10 @@ impl Run {
         }
         result
     }
+}
 
-    fn ffmpeg(&self, mut cmd: Command, duration: f64, lo: f32, hi: f32) -> Result<(), String> {
+impl Work {
+    pub fn ffmpeg(&self, mut cmd: Command, duration: f64, lo: f32, hi: f32) -> Result<(), String> {
         cmd.args(["-progress", "pipe:1", "-nostats"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("Could not run ffmpeg: {e}"))?;
@@ -1012,7 +1119,7 @@ impl Run {
                     (reached, moved) = (us, Instant::now());
                 }
                 let f = (us / 1e6 / duration).clamp(0.0, 1.0) as f32;
-                self.status.lock().unwrap().progress = lo + (hi - lo) * f;
+                self.status.hold().progress = lo + (hi - lo) * f;
                 self.ctx.request_repaint();
             }
         }

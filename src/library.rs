@@ -8,6 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+pub mod tidy;
+
 pub const EXPORTS_DIR: &str = "Exports";
 pub const SHOTS_DIR: &str = "Screenshots";
 
@@ -23,6 +25,15 @@ pub fn is_image(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "webp"))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub n: i64,
+    pub who: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipMeta {
@@ -34,6 +45,12 @@ pub struct ClipMeta {
     pub tracks: Vec<TrackKind>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub session: bool,
     pub probe: Option<Probe>,
@@ -46,10 +63,27 @@ pub struct ClipMeta {
     pub webcam: Option<crate::config::WebcamLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presses: Option<crate::config::PressLook>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub captions: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shrunk: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shows: Option<(f64, f64)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spared: bool,
+}
+
+pub struct Gone {
+    pub path: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub meta: ClipMeta,
 }
 
 const FORGET_MISSING_AFTER: i64 = 90 * 86400;
 pub const SAVE_EVERY: Duration = Duration::from_secs(2);
+const TRY_AGAIN: Duration = Duration::from_secs(20);
 const MOST_NESTED: usize = 2;
 
 #[derive(Clone, Debug)]
@@ -64,7 +98,17 @@ pub struct Clip {
 }
 
 pub fn display_time(timestamp: jiff::Timestamp) -> String {
-    timestamp.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %-d, %H:%M").to_string()
+    let (now, then) = (jiff::ZonedDateTime::now(), timestamp.to_zoned_datetime(jiff::tz::TimeZone::system()));
+    then.strftime(if then.year() == now.year() { "%b %-d, %H:%M" } else { "%b %-d, %Y" }).to_string()
+}
+
+impl ClipMeta {
+    pub fn title_of(&self, path: &Path) -> String {
+        if !self.title.is_empty() {
+            return self.title.clone();
+        }
+        path.file_stem().map_or_default(|s| s.to_string_lossy().into_owned())
+    }
 }
 
 impl Clip {
@@ -73,10 +117,7 @@ impl Clip {
     }
 
     pub fn title(&self) -> String {
-        if !self.meta.title.is_empty() {
-            return self.meta.title.clone();
-        }
-        self.path.file_stem().map_or_default(|s| s.to_string_lossy().into_owned())
+        self.meta.title_of(&self.path)
     }
     pub fn game(&self) -> &str {
         if self.meta.game.is_empty() { "Unsorted" } else { &self.meta.game }
@@ -84,12 +125,30 @@ impl Clip {
     pub fn duration(&self) -> f64 {
         self.meta.probe.as_ref().map_or(0.0, |p| p.duration)
     }
+    pub fn is_film(&self) -> bool {
+        !self.is_shot && !self.is_export && !is_gif(&self.path)
+    }
+    pub fn span(&self) -> Option<(f64, f64)> {
+        if self.meta.mixed || self.meta.shows.is_some() {
+            return self.meta.shows.filter(|_| !self.meta.mixed);
+        }
+        let end = self.modified.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs_f64();
+        let secs = self.duration();
+        (secs > 0.0).then_some((end - secs, end))
+    }
     pub fn thumb_path(&self) -> PathBuf {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.path.hash(&mut h);
         self.size.hash(&mut h);
         crate::config::cache_dir().join("thumbs").join(format!("{:016x}.jpg", h.finish()))
     }
+    pub fn drawn_on(&self) -> Option<&'static str> {
+        if self.meta.webcam.as_ref().is_some_and(|l| l.show) || self.meta.presses.as_ref().is_some_and(|l| l.show) {
+            return Some("Your webcam or buttons are shown on this clip, so a copy with them on it goes instead.");
+        }
+        self.meta.captions.then_some("This clip has captions, so a copy with them on it goes instead.")
+    }
+
     pub fn tracks_of(&self, kind: TrackKind) -> Vec<usize> {
         let n = self.meta.probe.as_ref().map_or(self.meta.tracks.len(), |p| p.audio_streams);
         (0..n).filter(|&i| self.track_kind(i) == Some(kind)).collect()
@@ -157,7 +216,7 @@ fn key_of(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-pub const SIDECARS: [fn(&Path) -> PathBuf; 2] = [crate::webcam::sidecar, crate::presses::sidecar];
+pub const SIDECARS: [fn(&Path) -> PathBuf; 3] = [crate::webcam::sidecar, crate::presses::sidecar, crate::captions::sidecar];
 
 fn read_db(file: &Path) -> HashMap<String, ClipMeta> {
     let Ok(text) = std::fs::read_to_string(file) else { return HashMap::new() };
@@ -338,12 +397,16 @@ impl Library {
             self.show_file(&path);
         }
         self.save_db();
+        self.look_again();
+    }
+
+    pub fn look_again(&self) {
         let _ = self.tx.send(Job::List(self.root.clone()));
     }
 
     pub fn rename(&mut self, path: &Path, new_title: &str) -> Option<PathBuf> {
         let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
-        let new = unique_path(path.parent()?, &crate::game::sanitize(new_title), &ext);
+        let new = renamed(path, &crate::game::sanitize(new_title), &ext)?;
         std::fs::rename(path, &new).ok()?;
         for of in SIDECARS {
             let _ = std::fs::rename(of(path), of(&new));
@@ -356,25 +419,24 @@ impl Library {
         Some(new)
     }
 
-    pub fn trash(&mut self, paths: &[PathBuf]) -> Vec<String> {
-        let mut gone = HashSet::new();
+    pub fn trash(&mut self, paths: &[PathBuf]) -> (Vec<Gone>, Vec<String>) {
+        let mut gone = Vec::new();
         let mut failed = Vec::new();
         for path in paths {
-            if let Err(e) = trash::delete(path) {
-                failed.push(e.to_string());
+            if let Err(e) = to_trash(path) {
+                failed.push(e);
                 continue;
             }
-            for file in SIDECARS.map(|of| of(path)).iter().filter(|f| f.is_file()) {
-                let _ = trash::delete(file);
-            }
-            self.db.remove(&key_of(path));
-            gone.insert(path);
+            let beside = SIDECARS.map(|of| of(path)).into_iter().filter(|f| f.is_file() && to_trash(f).is_ok());
+            let files = std::iter::once(path.clone()).chain(beside).collect();
+            gone.push(Gone { path: path.clone(), files, meta: self.db.remove(&key_of(path)).unwrap_or_default() });
         }
         if !gone.is_empty() {
             self.save_db();
-            self.clips.retain(|c| !gone.contains(&c.path));
+            let paths: HashSet<&PathBuf> = gone.iter().map(|g| &g.path).collect();
+            self.clips.retain(|c| !paths.contains(&c.path));
         }
-        failed
+        (gone, failed)
     }
 
     pub fn games(&self, shots: bool) -> Vec<(String, usize)> {
@@ -439,13 +501,15 @@ impl Library {
     }
 
     fn save_db(&mut self) {
+        self.save_to(&db_path());
+    }
+
+    fn save_to(&mut self, file: &Path) {
+        let written = serde_json::to_vec(&self.db).map_err(std::io::Error::from).and_then(|s| crate::keep::put(file, &s));
         (self.saved, self.unsaved) = (Some(Instant::now()), false);
-        let _ = std::fs::create_dir_all(data_dir());
-        if let Ok(s) = serde_json::to_string(&self.db) {
-            let tmp = db_path().with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, db_path());
-            }
+        if let Err(e) = written {
+            crate::diagnostics::error("Library", format!("Titles and favourites couldn't be saved yet ({:?})", e.kind()));
+            (self.saved, self.unsaved) = (Some(Instant::now() + TRY_AGAIN), true);
         }
     }
 }
@@ -490,27 +554,36 @@ fn kind(root: &Path, p: &Path) -> Option<(bool, bool)> {
 }
 
 fn clip_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = vec![];
-    collect(root, 0, &mut files);
-    files.retain(|p| kind(root, p).is_some());
+    let mut files = all_files(root);
+    files.retain(|p| !is_hidden(p) && (is_video(p) || is_image(p) || is_gif(p)) && kind(root, p).is_some());
     files
 }
 
-fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        if e.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let p = e.path();
-        if e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
-            if depth < MOST_NESTED {
+pub fn leftovers(root: &Path) -> Vec<PathBuf> {
+    let mut files = all_files(root);
+    files.retain(|p| crate::export::is_partial(p));
+    files
+}
+
+fn is_hidden(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+}
+
+fn all_files(root: &Path) -> Vec<PathBuf> {
+    fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
+                out.push(p);
+            } else if depth < MOST_NESTED && !is_hidden(&p) {
                 collect(&p, depth + 1, out);
             }
-        } else if is_video(&p) || is_image(&p) || is_gif(&p) {
-            out.push(p);
         }
     }
+    let mut files = vec![];
+    collect(root, 0, &mut files);
+    files
 }
 
 fn image_thumbnail(path: &Path, out: &Path) -> bool {
@@ -536,6 +609,61 @@ pub fn claim_unique_path(dir: &Path, stem: &str, ext: &str) -> std::io::Result<P
     }
 }
 
+#[cfg(any(test, debug_assertions))]
+pub const TEST_TRASH: &str = ".test-trash";
+
+#[cfg(any(test, debug_assertions))]
+fn pretend_trash(path: &Path) -> Option<PathBuf> {
+    let pretends = cfg!(test) || std::env::var_os("MIMICLIP_PROFILE").is_some();
+    pretends.then(|| path.with_file_name(TEST_TRASH).join(path.file_name().unwrap_or_default()))
+}
+
+pub fn to_trash(path: &Path) -> Result<(), String> {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(to) = pretend_trash(path) {
+        let dir = to.parent().unwrap_or(&to);
+        return std::fs::create_dir_all(dir).and_then(|()| std::fs::rename(path, &to)).map_err(|e| e.to_string());
+    }
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+pub fn from_trash(files: &[PathBuf]) -> Result<(), String> {
+    let files: Vec<&PathBuf> = files.iter().filter(|f| !f.exists()).collect();
+    for dir in files.iter().filter_map(|f| f.parent()).collect::<HashSet<_>>() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    #[cfg(any(test, debug_assertions))]
+    if files.iter().any(|f| pretend_trash(f).is_some()) {
+        files.iter().filter_map(|f| Some((pretend_trash(f)?, f))).for_each(|(from, to)| _ = std::fs::rename(from, to));
+        return Ok(());
+    }
+    restore(&files).map_err(|e| e.to_string())
+}
+
+fn restore(files: &[&PathBuf]) -> Result<(), trash::Error> {
+    let real = |p: &Path| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?));
+    let name = |p: &Path| {
+        let text = p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        if cfg!(windows) { text.to_lowercase() } else { text }
+    };
+    let mut wanted: HashMap<String, Option<trash::TrashItem>> =
+        files.iter().map(|f| (name(&real(f).unwrap_or_else(|| (*f).clone())), None)).collect();
+    for item in trash::os_limited::list()? {
+        if let Some(newest) = wanted.get_mut(&name(&item.original_path()))
+            && newest.as_ref().is_none_or(|n| n.time_deleted <= item.time_deleted)
+        {
+            *newest = Some(item);
+        }
+    }
+    trash::os_limited::restore_all(wanted.into_values().flatten())
+}
+
+fn renamed(path: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
+    let to = path.with_file_name(format!("{stem}.{ext}"));
+    let same = if cfg!(windows) { key_of(&to).to_lowercase() == key_of(path).to_lowercase() } else { to == path };
+    if same { Some(to) } else { Some(unique_path(path.parent()?, stem, ext)) }
+}
+
 pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let mut p = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
@@ -546,80 +674,20 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     p
 }
 
-const CLEANUP_GRACE: Duration = Duration::from_secs(3600);
-
-pub fn cleanup_candidates(
-    clips: &[Clip],
-    max_bytes: u64,
-    max_age: Option<Duration>,
-    keep_imported: bool,
-    keep_sessions: bool,
-    now: SystemTime,
-) -> Vec<PathBuf> {
-    let kept = |c: &Clip| {
-        c.meta.favorite || c.is_export || c.is_shot || (keep_imported && c.meta.imported.is_some()) || (keep_sessions && c.meta.session)
-    };
-    let mut eligible: Vec<&Clip> = clips.iter().filter(|c| !kept(c)).collect();
-    eligible.sort_by_key(|c| c.modified);
-    let mut total: u64 = eligible.iter().map(|c| c.size).sum();
-    eligible.retain(|c| now.duration_since(c.modified).is_ok_and(|age| age > CLEANUP_GRACE));
-    let mut out = Vec::new();
-    for c in eligible {
-        let too_old = max_age.is_some_and(|a| now.duration_since(c.modified).is_ok_and(|d| d > a));
-        let too_big = max_bytes > 0 && total > max_bytes;
-        if too_old || too_big {
-            total = total.saturating_sub(c.size);
-            out.push(c.path.clone());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
-mod cleanup_tests {
+mod forgetting_tests {
     use super::*;
 
-    fn clip(name: &str, size: u64, days_old: u64, fav: bool, export: bool) -> Clip {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        Clip {
-            path: PathBuf::from(name),
-            size,
-            modified: now - Duration::from_secs(days_old * 86400),
-            is_export: export,
-            is_shot: false,
-            dims: None,
-            meta: ClipMeta { favorite: fav, ..Default::default() },
-        }
-    }
-
     #[test]
-    fn keeps_favourites_and_exports_and_goes_oldest_first() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        let clips = vec![
-            clip("new", 10, 1, false, false),
-            clip("old-fav", 10, 50, true, false),
-            clip("old-export", 10, 60, false, true),
-            clip("oldest", 10, 40, false, false),
-            clip("middle", 10, 20, false, false),
-        ];
-        assert_eq!(cleanup_candidates(&clips, 15, None, true, true, now), vec![PathBuf::from("oldest"), PathBuf::from("middle")]);
-        assert!(cleanup_candidates(&clips, 30, None, true, true, now).is_empty());
-        assert_eq!(cleanup_candidates(&clips, 0, Some(Duration::from_secs(30 * 86400)), true, true, now), vec![PathBuf::from("oldest")]);
-        assert!(cleanup_candidates(&clips, 0, None, true, true, now).is_empty());
-        let mut session = clip("session", 500, 30, false, false);
-        session.meta.session = true;
-        let clips = [clips, vec![session]].concat();
-        assert!(cleanup_candidates(&clips, 30, None, true, true, now).is_empty(), "a long recording doesn't push clips out");
-        assert_eq!(cleanup_candidates(&clips, 30, None, true, false, now), vec![PathBuf::from("oldest"), PathBuf::from("session")]);
-    }
-
-    #[test]
-    fn never_trashes_a_clip_that_was_just_saved() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        let mut fresh = clip("just-saved", 100, 0, false, false);
-        fresh.modified = now - Duration::from_secs(5);
-        let clips = vec![fresh, clip("fav", 1000, 9, true, false)];
-        assert!(cleanup_candidates(&clips, 50, None, true, true, now).is_empty());
+    fn a_clip_can_keep_its_name() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ace, other) = (dir.join("Ace.mp4"), dir.join("Other.mp4"));
+        [&ace, &other].iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        assert_eq!(renamed(&ace, "Ace", "mp4"), Some(ace.clone()));
+        assert_eq!(renamed(&ace, "ACE", "mp4"), Some(dir.join("ACE.mp4")));
+        assert_eq!(renamed(&ace, "Other", "mp4"), Some(dir.join("Other (2).mp4")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -637,30 +705,6 @@ mod cleanup_tests {
         forget_missing(&mut db, 3_000, on_drive);
         forget_missing(&mut db, 3_000 + FORGET_MISSING_AFTER, on_drive);
         assert_eq!(db.keys().collect::<Vec<_>>(), vec!["/here/b.mp4"]);
-    }
-}
-
-#[cfg(test)]
-mod import_cleanup_tests {
-    use super::*;
-
-    #[test]
-    fn imported_clips_are_kept_unless_the_user_says_otherwise() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86400);
-        let old = |name: &str, imported: Option<&str>| Clip {
-            path: PathBuf::from(name),
-            size: 10,
-            modified: now - Duration::from_secs(60 * 86400),
-            is_export: false,
-            is_shot: false,
-            dims: None,
-            meta: ClipMeta { imported: imported.map(Into::into), ..Default::default() },
-        };
-        let clips = vec![old("mine", None), old("from-medal", Some("Medal"))];
-        let month = Some(Duration::from_secs(30 * 86400));
-        assert_eq!(cleanup_candidates(&clips, 0, month, true, true, now), vec![PathBuf::from("mine")]);
-        assert_eq!(cleanup_candidates(&clips, 0, month, false, true, now).len(), 2);
-        assert!(cleanup_candidates(&clips, 15, None, true, true, now).is_empty());
     }
 }
 
@@ -683,13 +727,32 @@ mod reading_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn empty(root: &Path) -> (Library, Receiver<Job>) {
+        let ((tx, jobs), (_, rx)) = (channel(), channel());
+        (Library { root: root.to_path_buf(), clips: vec![], db: HashMap::new(), saved: None, unsaved: false, tx, rx }, jobs)
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_tried_again() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-again-{}", std::process::id()));
+        let file = dir.join("library.json");
+        std::fs::create_dir_all(&file).unwrap();
+        let mut lib = empty(&dir).0;
+        lib.db.insert("a.mp4".into(), ClipMeta { favorite: true, ..Default::default() });
+        lib.save_to(&file);
+        assert!(lib.unsaved && lib.saved.unwrap() > Instant::now(), "a folder is in the way, so it waits a little");
+        std::fs::remove_dir(&file).unwrap();
+        lib.save_to(&file);
+        assert!(!lib.unsaved && lib.saved.unwrap() <= Instant::now());
+        assert!(read_db(&file)["a.mp4"].favorite);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_new_file_lands_where_a_full_scan_would_put_it() {
         let root = std::env::temp_dir().join(format!("mimiclip-listing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (tx, jobs) = channel();
-        let (_, rx) = channel();
-        let mut lib = Library { root: root.clone(), clips: vec![], db: HashMap::new(), saved: None, unsaved: false, tx, rx };
+        let (mut lib, jobs) = empty(&root);
         let make = |name: &str, age: u64| {
             let p = root.join(name);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -730,6 +793,37 @@ mod reading_tests {
         lib.match_folder(&[]);
         assert_eq!(lib.clips.len(), 5, "a clip saved after the folder was read stays");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "puts three made-up files in the trash and takes them out again"]
+    fn files_come_back_out_of_the_real_trash() {
+        let dir = std::env::temp_dir().join(format!("mimiclip-bin-{}", std::process::id()));
+        let game = dir.join("Clips").join("VALORANT");
+        std::fs::create_dir_all(&game).unwrap();
+        let (ace, side, other) = (game.join("Ace.mp4"), game.join("Ace.webcam"), game.join("Other.mp4"));
+        let write = |p: &Path, text: &str| std::fs::write(p, text).unwrap();
+        write(&ace, "an older clip with the same name");
+        trash::delete(&ace).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        write(&ace, "the clip");
+        write(&side, "its camera");
+        write(&other, "not asked for");
+        [&ace, &side, &other].into_iter().for_each(|p| trash::delete(p).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let began = Instant::now();
+        restore(&[&ace, &side]).unwrap();
+        println!("took {} ms", began.elapsed().as_millis());
+        assert_eq!(std::fs::read_to_string(&ace).unwrap(), "the clip", "the newest one with that name");
+        assert_eq!(std::fs::read_to_string(&side).unwrap(), "its camera");
+        assert!(!other.exists());
+        restore(&[&other]).unwrap();
+        std::fs::remove_file(&ace).unwrap();
+        restore(&[&ace]).unwrap();
+        assert!(other.exists() && ace.exists(), "nothing made up stays in the trash");
+        restore(&[&ace.with_file_name("Never there.mp4")]).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

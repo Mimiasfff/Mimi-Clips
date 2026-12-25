@@ -1,4 +1,4 @@
-use super::{Game, News, Tell, number, text};
+use super::{Game, Match, News, Tell, number, text};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 const MOST: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_millis(800);
 const QUIET: Duration = Duration::from_secs(10);
+const FIRST_ROUNDS: usize = 8;
 
 pub struct Listener {
     stop: Arc<AtomicBool>,
@@ -25,7 +26,7 @@ impl Listener {
         let stopped = stop.clone();
         let thread = std::thread::Builder::new().name("game-events".into()).spawn(move || {
             let (mut cs, mut dota) = (Cs::default(), Dota::default());
-            let mut told: Option<Instant> = None;
+            let mut told: Option<(Instant, Option<Match>)> = None;
             for stream in listener.incoming() {
                 if stopped.load(Ordering::Relaxed) {
                     break;
@@ -35,14 +36,14 @@ impl Listener {
                     continue;
                 };
                 let Some(v) = answer(stream, &token) else { continue };
-                let (game, keys) = match number(&v["provider"]["appid"]) {
-                    730 => (Game::Cs2, cs.next(&v, warmup)),
-                    570 => (Game::Dota2, dota.next(&v)),
+                let (game, keys, on) = match number(&v["provider"]["appid"]) {
+                    730 => (Game::Cs2, cs.next(&v, warmup), cs.on()),
+                    570 => (Game::Dota2, dota.next(&v), dota.on()),
                     _ => continue,
                 };
-                if !keys.is_empty() || told.is_none_or(|t| t.elapsed() > QUIET) {
-                    told = Some(Instant::now());
-                    tell(News { game, keys, at: Instant::now() });
+                if !keys.is_empty() || told.as_ref().is_none_or(|(at, was)| at.elapsed() > QUIET || *was != on) {
+                    told = Some((Instant::now(), on.clone()));
+                    tell(News { game, keys, at: Instant::now(), on });
                 }
             }
         })?;
@@ -133,20 +134,36 @@ pub(super) struct Cs {
     round: String,
     team: String,
     last: Option<Mine>,
+    which: u32,
+    id: Option<String>,
+}
+
+fn first_rounds(map: &Value) -> Option<String> {
+    let mut all: Vec<(u32, &str)> =
+        map["round_wins"].as_object()?.iter().filter_map(|(n, how)| Some((n.parse().ok()?, how.as_str()?))).collect();
+    all.sort_unstable();
+    let won: Vec<&str> = all.iter().take(FIRST_ROUNDS).map(|(_, how)| *how).collect();
+    (won.len() == FIRST_ROUNDS).then(|| [text(&map["mode"]), text(&map["name"]), &won.join(",")].join("|"))
 }
 
 impl Cs {
+    pub(super) fn on(&self) -> Option<Match> {
+        self.last.as_ref().map(|_| Match { which: self.which, id: self.id.clone() })
+    }
+
     pub(super) fn next(&mut self, v: &Value, warmup: bool) -> Vec<&'static str> {
         let mut out = Vec::new();
         let map = &v["map"];
+        let which = self.which.wrapping_add(1);
         if !map.is_object() {
-            *self = Cs::default();
+            *self = Cs { which, ..Default::default() };
             return out;
         }
-        if self.map != text(&map["name"]) {
-            *self = Cs { map: text(&map["name"]).into(), ..Default::default() };
-        }
         let (phase, round) = (text(&map["phase"]), text(&v["round"]["phase"]));
+        if self.map != text(&map["name"]) || (self.phase == "gameover" && phase != "gameover") {
+            *self = Cs { map: text(&map["name"]).into(), which, ..Default::default() };
+        }
+        self.id = self.id.take().or_else(|| first_rounds(map));
         let counts = warmup || phase != "warmup";
         let p = &v["player"];
         let (stats, state) = (&p["match_stats"], &p["state"]);
@@ -228,18 +245,25 @@ pub(super) struct Dota {
     chain: (i64, i64),
     winner: String,
     seen: HashSet<(String, i64)>,
+    which: u32,
 }
 
 impl Dota {
+    pub(super) fn on(&self) -> Option<Match> {
+        let id = Some(self.game.clone()).filter(|id| !["", "0"].contains(&id.as_str()));
+        self.last.as_ref().map(|_| Match { which: self.which, id })
+    }
+
     pub(super) fn next(&mut self, v: &Value) -> Vec<&'static str> {
         let mut out = Vec::new();
         let (map, p) = (&v["map"], &v["player"]);
+        let which = self.which.wrapping_add(1);
         if !map.is_object() || !p["kills"].is_number() {
-            *self = Dota::default();
+            *self = Dota { which, ..Default::default() };
             return out;
         }
         if self.game != text(&map["matchid"]) {
-            *self = Dota { game: text(&map["matchid"]).into(), ..Default::default() };
+            *self = Dota { game: text(&map["matchid"]).into(), which, ..Default::default() };
         }
         let (time, team) = (number(&map["game_time"]), text(&p["team_name"]));
         let now = Tally {

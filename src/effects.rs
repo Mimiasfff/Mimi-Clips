@@ -253,13 +253,13 @@ fn cover(frame: &mut RgbaFrame, hide: &Hide) {
     if x + w > frame.w || y + h > frame.h {
         return;
     }
-    let height = frame.h as f32;
+    let (wide, height) = (frame.w, frame.h as f32);
     match hide.style {
         HideStyle::Solid => {
             let [r, g, b] = hide.color;
             for row in y..y + h {
                 let from = (row * frame.w + x) * 4;
-                for px in frame.data[from..from + w * 4].as_chunks_mut::<4>().0 {
+                for px in frame.data_mut()[from..from + w * 4].as_chunks_mut::<4>().0 {
                     *px = [r, g, b, 255];
                 }
             }
@@ -281,10 +281,10 @@ fn cover(frame: &mut RgbaFrame, hide: &Hide) {
             let mut line = vec![[0u32; 3]; w.max(h)];
             for _ in 0..3 {
                 for row in y..y + h {
-                    soften(&mut frame.data, (row * frame.w + x) * 4, 4, w, radius, &mut line);
+                    soften(frame.data_mut(), (row * wide + x) * 4, 4, w, radius, &mut line);
                 }
                 for col in x..x + w {
-                    soften(&mut frame.data, (y * frame.w + col) * 4, frame.w * 4, h, radius, &mut line);
+                    soften(frame.data_mut(), (y * wide + col) * 4, wide * 4, h, radius, &mut line);
                 }
             }
         }
@@ -292,13 +292,14 @@ fn cover(frame: &mut RgbaFrame, hide: &Hide) {
 }
 
 fn average(frame: &mut RgbaFrame, x0: usize, x1: usize, y0: usize, y1: usize) {
-    let count = ((x1 - x0) * (y1 - y0)) as u32;
+    let (count, wide) = (((x1 - x0) * (y1 - y0)) as u32, frame.w);
     if count == 0 {
         return;
     }
+    let part = |row: usize| (row * wide + x0) * 4..(row * wide + x1) * 4;
     let mut sum = [0u32; 3];
     for row in y0..y1 {
-        for px in frame.data[(row * frame.w + x0) * 4..(row * frame.w + x1) * 4].as_chunks::<4>().0 {
+        for px in frame.data()[part(row)].as_chunks::<4>().0 {
             for c in 0..3 {
                 sum[c] += u32::from(px[c]);
             }
@@ -306,7 +307,7 @@ fn average(frame: &mut RgbaFrame, x0: usize, x1: usize, y0: usize, y1: usize) {
     }
     let mean = sum.map(|s| (s / count) as u8);
     for row in y0..y1 {
-        for px in frame.data[(row * frame.w + x0) * 4..(row * frame.w + x1) * 4].as_chunks_mut::<4>().0 {
+        for px in frame.data_mut()[part(row)].as_chunks_mut::<4>().0 {
             px[..3].copy_from_slice(&mean);
         }
     }
@@ -392,12 +393,12 @@ mod tests {
         let (w, h) = (64usize, 64usize);
         let data: Vec<u8> = (0..w * h).flat_map(|i| if (i % w + i / w) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
         for style in HideStyle::ALL {
-            let mut f = RgbaFrame { w, h, data: data.clone() };
+            let mut f = RgbaFrame::read(w, h, &mut &data[..]).unwrap();
             let area = Area { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
             let fx =
                 Effects { hides: vec![Hide { area, style, strength: 1.0, color: [9, 9, 9], ..Default::default() }], ..Default::default() };
             fx.hide_in(&mut f, 0.0, 60.0);
-            let px = |x: usize, y: usize| f.data[(y * w + x) * 4];
+            let px = |x: usize, y: usize| f.data()[(y * w + x) * 4];
             assert_eq!((px(2, 2), px(3, 2)), (255, 0), "{style:?} leaves the rest alone");
             let (a, b) = (px(32, 32), px(33, 32));
             assert!(a.abs_diff(b) < 12, "{style:?} still shows detail: {a} {b}");

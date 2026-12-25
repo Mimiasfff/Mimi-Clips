@@ -1,5 +1,6 @@
 pub mod files;
 mod league;
+pub mod matches;
 mod rocket;
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,7 @@ pub enum Cause {
     #[default]
     Me,
     Friend(String),
-    Moment(&'static str),
+    Moment(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -158,11 +159,18 @@ pub fn pick(rules: &GameMoments, game: Game, keys: &[&str]) -> Option<(Act, usiz
     heard.map(|(rank, k)| (act(rules, k), rank, k)).filter(|(a, ..)| *a != Act::Off).max_by_key(|(a, rank, _)| (*a, *rank))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    pub which: u32,
+    pub id: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct News {
     pub game: Game,
     pub keys: Vec<&'static str>,
     pub at: Instant,
+    pub on: Option<Match>,
 }
 
 pub trait Tell: Fn(News) + Send + 'static {}

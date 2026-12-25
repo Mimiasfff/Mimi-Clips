@@ -31,6 +31,12 @@ impl CamState {
     }
 }
 
+pub(super) fn cam_layer(clip: &Clip) -> Option<export::CamLayer> {
+    let layer = clip.meta.webcam.clone().filter(|l| l.show)?;
+    let file = webcam::sidecar(&clip.path);
+    file.is_file().then_some(export::CamLayer { file, layer })
+}
+
 impl App {
     pub(super) fn sync_cam(&mut self) {
         let w = &self.cfg.webcam;
@@ -67,7 +73,7 @@ impl App {
         }
         let hold = self.cam.cutting.iter().filter_map(|(_, from)| *from).chain(self.session.part_from).reduce(f64::min);
         self.cam.rec.keep(self.replay_secs(), hold);
-        let done = self.cam.done.lock().map_or_default(|mut d| std::mem::take(&mut *d));
+        let done = std::mem::take(&mut *self.cam.done.hold());
         for (clip, r) in done {
             self.cam.cutting.retain(|(c, _)| *c != clip);
             match r {
@@ -111,17 +117,9 @@ impl App {
                 let aspect = crate::media::probe(&out).filter(|p| p.height > 0).map_or(16.0 / 9.0, |p| p.width as f32 / p.height as f32);
                 Ok(WebcamLayer { aspect, ..layer })
             })();
-            if let Ok(mut d) = done.lock() {
-                d.push((clip, r));
-            }
+            done.hold().push((clip, r));
             ctx.request_repaint();
         });
-    }
-
-    pub(super) fn cam_layer(&self, clip: &Clip) -> Option<export::CamLayer> {
-        let layer = clip.meta.webcam.clone().filter(|l| l.show)?;
-        let file = webcam::sidecar(&clip.path);
-        file.is_file().then_some(export::CamLayer { file, layer })
     }
 
     fn list_cameras(&mut self) {
@@ -132,15 +130,13 @@ impl App {
         let (slot, ctx) = (self.cam.cameras.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let found = webcam::cameras();
-            if let Ok(mut s) = slot.lock() {
-                *s = Some(found);
-            }
+            *slot.hold() = Some(found);
             ctx.request_repaint();
         });
     }
 
     pub(super) fn webcam_card(&mut self, ui: &mut egui::Ui) {
-        let cameras = self.cam.cameras.lock().ok().and_then(|c| c.clone());
+        let cameras = self.cam.cameras.hold().clone();
         if cameras.is_some() {
             self.cam.listing = false;
         } else if self.cfg.webcam.enabled {
@@ -152,14 +148,16 @@ impl App {
             settings::when(ui, self.cfg.webcam.enabled, |ui| {
                 let w = &mut self.cfg.webcam;
                 let mut refresh = false;
-                egui::Grid::new("webcam").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+                theme::rows(ui, "webcam", |ui| {
                     ui.label("Camera");
                     ui.horizontal(|ui| {
                         let shown = cameras
                             .as_ref()
                             .and_then(|c| c.iter().find(|c| c.id == w.device).map(|c| c.name.clone()))
                             .unwrap_or_else(|| if w.device.is_empty() { "Pick one".into() } else { w.device.clone() });
-                        egui::ComboBox::from_id_salt("webcam-device").width(260.0).selected_text(shown).show_ui(ui, |ui| match &cameras {
+                        let width = (ui.available_width() - 95.0).clamp(140.0, 260.0);
+                        let picker = egui::ComboBox::from_id_salt("webcam-device").width(width).truncate();
+                        picker.selected_text(shown).show_ui(ui, |ui| match &cameras {
                             None => {
                                 ui.label("Looking for cameras…");
                             }
@@ -211,8 +209,8 @@ impl App {
                     (None, false) => ("Starts with the replay buffer".to_string(), DIM()),
                 };
                 ui.label(RichText::new(text).color(color));
-                if refresh && let Ok(mut c) = self.cam.cameras.lock() {
-                    *c = None;
+                if refresh {
+                    *self.cam.cameras.hold() = None;
                     self.cam.listing = false;
                 }
             });

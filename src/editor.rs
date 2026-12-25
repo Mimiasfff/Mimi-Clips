@@ -2,13 +2,16 @@ use crate::config::{Config, Corner, WebcamLayer};
 use crate::dnd::DragOut;
 use crate::encoders::{self, Codec, Encoder};
 use crate::export::{self, ExportSettings, Fps, Job, Plan, Preset, Res};
+use crate::full::{self, Full};
+use crate::hold::Hold;
 use crate::icons::{self, Icon};
 use crate::image_overlay::{self, ImageOverlay};
 use crate::library::Clip;
-use crate::media::{self, FrameWorker, PlayRequest, Player, Probe, RgbaFrame, human_size};
+use crate::media::{self, Deck, Glimpses, PlayRequest, Player, Probe, RgbaFrame, SAME, human_size};
 use crate::theme::{self, *};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Vec2};
 mod buttons;
+mod captions;
 mod fx;
 mod history;
 use crate::config::{GifDither, GifSettings, TrackKind};
@@ -19,6 +22,14 @@ use std::sync::{Arc, Mutex};
 
 const STRIP_N: usize = 14;
 const PREVIEW_W: u32 = 1280;
+const TOO_FAR: f64 = 3.0;
+const NEARER: f64 = 0.05;
+
+#[derive(Clone, Copy)]
+struct Shown {
+    at: f64,
+    sharp: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -32,7 +43,7 @@ enum OverlayDrag {
     Resize(usize),
 }
 
-fn resize_handle(r: Rect) -> Rect {
+pub fn resize_handle(r: Rect) -> Rect {
     Rect::from_center_size(r.right_bottom(), Vec2::splat(18.0))
 }
 
@@ -45,8 +56,10 @@ pub struct EditorOut {
     pub exported: Option<PathBuf>,
     pub webcam: Option<WebcamLayer>,
     pub presses: Option<crate::config::PressLook>,
+    pub captions: Option<crate::captions::Captions>,
     pub post: bool,
     pub save: bool,
+    pub angles: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -72,10 +85,10 @@ pub struct Editor {
     next_player: Option<Player>,
     retiring: Option<(Player, std::time::Instant)>,
     frame_tex: Option<TextureHandle>,
-    worker: FrameWorker,
-    shown_t: f64,
-    strip: Arc<Mutex<Vec<Option<RgbaFrame>>>>,
-    strip_tex: Vec<Option<TextureHandle>>,
+    deck: Deck<PlayRequest>,
+    glimpses: Glimpses,
+    shown: Option<Shown>,
+    strip: Vec<Option<(f64, TextureHandle)>>,
     volumes: Vec<f32>,
     muted: Vec<bool>,
     drag: Option<Drag>,
@@ -97,10 +110,14 @@ pub struct Editor {
     fx_state: fx::FxState,
     history: history::History,
     buttons: buttons::Buttons,
+    talk: captions::Talk,
     ducking: crate::config::Ducking,
     gif: GifSettings,
     gif_mode: bool,
     export_tab: bool,
+    full: Full,
+    held: bool,
+    watching: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,7 +161,9 @@ pub fn clean_temp_files(clips_dir: &Path) {
             }
         }
     }
-    clean_renders(&clips_dir.join(crate::library::EXPORTS_DIR), false);
+    for file in crate::library::leftovers(clips_dir) {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 fn clean_renders(dir: &Path, expired: bool) {
@@ -164,14 +183,16 @@ fn clean_renders(dir: &Path, expired: bool) {
 
 #[test]
 fn housekeeping_preserves_unrelated_folders_and_symlinks() {
-    let root = std::env::temp_dir().join(format!("mimiclip-housekeeping-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("mimiclip-housekeeping-{}", std::process::id()));
+    let (root, outside) = (home.join("clips"), home.join("outside"));
     let share = root.join(SHARE_DIR);
     let unrelated = share.join("personal");
-    let outside = root.join("outside");
     let render = share.join("0123456789abcdef");
-    for dir in [&unrelated, &outside, &render] {
+    let game = root.join("Counter-Strike 2");
+    for dir in [&unrelated, &outside, &render, &game] {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(".mimiclip-1-0.partial.mp4"), b"test").unwrap();
+        std::fs::write(dir.join("Ace.mp4"), b"test").unwrap();
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, share.join("fedcba9876543210")).unwrap();
@@ -179,10 +200,14 @@ fn housekeeping_preserves_unrelated_folders_and_symlinks() {
     assert!(unrelated.join(".mimiclip-1-0.partial.mp4").exists());
     assert!(outside.join(".mimiclip-1-0.partial.mp4").exists());
     assert!(!render.join(".mimiclip-1-0.partial.mp4").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    assert!(!game.join(".mimiclip-1-0.partial.mp4").exists() && game.join("Ace.mp4").exists());
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 pub use buttons::look_controls;
+pub use captions::caption_controls;
+#[cfg(windows)]
+pub use fx::{area_rect, paint_frame};
 
 pub fn export_name(cfg: &Config, clip: &Clip) -> String {
     let title = clip.title();
@@ -217,30 +242,12 @@ impl Editor {
         let mic = &cfg.mic_cleanup;
         let denoise = if mic.enabled { export::Denoise::new(mic.level, clip.tracks_of(TrackKind::Mic)) } else { None };
         let duck = if cfg.ducking.enabled { Duck::new(&cfg.ducking, &clip) } else { None };
-        let worker = FrameWorker::new(ctx.clone());
-        worker.request(&clip.path, 0.0, PREVIEW_W, &probe);
-
-        let strip: Arc<Mutex<Vec<Option<RgbaFrame>>>> = Arc::new(Mutex::new((0..STRIP_N).map(|_| None).collect()));
-        {
-            let (s, path, p, c) = (strip.clone(), clip.path.clone(), probe.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                for i in 0..STRIP_N {
-                    if Arc::strong_count(&s) == 1 {
-                        break;
-                    }
-                    let t = p.duration * (i as f64 + 0.5) / STRIP_N as f64;
-                    if let Some(f) = media::frame_at(&path, t, 192, &p) {
-                        s.lock().unwrap()[i] = Some(f);
-                        c.request_repaint();
-                    }
-                }
-            });
-        }
+        let glimpses = Glimpses::new(&clip.path, &probe, STRIP_N, ctx);
         let analysis: Arc<Mutex<Option<Arc<media::Analysis>>>> = Arc::new(Mutex::new(None));
         {
             let (a, path, p, c) = (analysis.clone(), clip.path.clone(), probe.clone(), ctx.clone());
             std::thread::spawn(move || {
-                *a.lock().unwrap() = Some(Arc::new(media::analyze(&path, &p)));
+                *a.hold() = Some(Arc::new(media::analyze(&path, &p)));
                 c.request_repaint();
             });
         }
@@ -261,10 +268,14 @@ impl Editor {
                 if let Some(p) = media::probe(&file)
                     && let Some(f) = media::frame_at(&file, (p.duration / 2.0).min(1.0), 320, &p)
                 {
-                    *slot.lock().unwrap() = Some(f);
+                    *slot.hold() = Some(f);
                     c.request_repaint();
                 }
             });
+        }
+        let written = crate::captions::Captions::read(&clip.path);
+        if cfg.captions.enabled {
+            std::thread::spawn(crate::speech::can_listen);
         }
         let title = clip.title();
         let favorite = clip.meta.favorite;
@@ -281,10 +292,10 @@ impl Editor {
             next_player: None,
             retiring: None,
             frame_tex: None,
-            worker,
-            shown_t: -1.0,
-            strip,
-            strip_tex: (0..STRIP_N).map(|_| None).collect(),
+            deck: Deck::new(ctx),
+            glimpses,
+            shown: None,
+            strip: vec![None; STRIP_N],
             analysis,
             volumes: vec![1.0; n],
             muted: vec![false; n],
@@ -303,6 +314,7 @@ impl Editor {
                         .filter(|p| p.auto_add && p.overlay.image.is_file())
                         .map(|p| p.overlay.clone())
                         .collect(),
+                    captions: written.clone(),
                     ..Default::default()
                 },
                 gif: None,
@@ -332,10 +344,14 @@ impl Editor {
             fx_state: Default::default(),
             history: Default::default(),
             buttons: buttons::Buttons { saved: pressed, dragging: false },
+            talk: captions::Talk::new(written),
             ducking: cfg.ducking.clone(),
             gif: cfg.gif.clone(),
             gif_mode: false,
             export_tab: false,
+            full: Full::default(),
+            held: false,
+            watching: false,
             cam,
             cam_still,
             cam_tex: None,
@@ -362,7 +378,7 @@ impl Editor {
 
     fn paint_cam(&mut self, ui: &egui::Ui, frame: Rect, rect: Rect) {
         if self.cam_tex.is_none()
-            && let Some(f) = self.cam_still.lock().unwrap().take()
+            && let Some(f) = self.cam_still.hold().take()
         {
             let ci = f.image();
             self.cam_tex = Some(ui.ctx().load_texture("webcam", ci, egui::TextureOptions::LINEAR));
@@ -386,7 +402,7 @@ impl Editor {
         let Some(mut layer) = self.cam.as_ref().map(|c| c.layer.clone()) else { return };
         let before = layer.clone();
         let mut keep = false;
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::card_title(ui, "Webcam");
             keep |= theme::switch(ui, &mut layer.show, "Show my webcam").changed();
@@ -413,10 +429,24 @@ impl Editor {
         }
     }
 
+    fn angles_panel(&self, ui: &mut egui::Ui) -> bool {
+        theme::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let about = "Did a friend record the same moment? Put both clips in one video.";
+            let add = fx::fx_head(ui, "Other angles", Some(about), "Add angles…");
+            if self.changed() {
+                ui.label(RichText::new("It uses the clip without your changes here.").font(font(12.0)).color(PINK()));
+            }
+            add.clicked()
+        })
+        .inner
+    }
+
+    #[cfg(debug_assertions)]
     pub fn dev_demo(&mut self, export: bool) {
         self.export_tab = export;
         let d = self.dur();
-        self.segments = vec![(d * 0.08, d * 0.45, media::Speed::Normal), (d * 0.55, d * 0.9, media::Speed::Normal)];
+        self.segments = vec![(d * 0.08, d * 0.45, media::Speed::Normal), (d * 0.55, d * 0.9, media::Speed::Four)];
         self.selected = Some(1);
         self.playhead = d * 0.3;
         if self.volumes.len() > 1 {
@@ -426,6 +456,12 @@ impl Editor {
             self.muted[3] = true;
         }
         self.preset_ix = 4;
+    }
+
+    #[cfg(all(windows, debug_assertions))]
+    pub fn dev_state(&self) -> (u8, usize, f64) {
+        let picture = self.shown.map_or(0, |s| 1 + u8::from(s.sharp));
+        (picture, self.strip.iter().flatten().count(), self.playhead)
     }
 
     fn dur(&self) -> f64 {
@@ -445,7 +481,18 @@ impl Editor {
     }
 
     pub fn hush(&mut self) {
-        self.player = None;
+        (self.player, self.next_player) = (None, None);
+        self.deck.leave();
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn now(&self) -> (f64, usize, bool) {
+        (self.playhead, self.segments.len(), self.is_playing())
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn paces(&self) -> Vec<f64> {
+        self.segments.iter().map(|s| s.2.rate()).collect()
     }
 
     fn is_playing(&self) -> bool {
@@ -453,46 +500,143 @@ impl Editor {
     }
 
     fn play_from(&mut self, t: f64) {
-        self.player = None;
-        let (t, end) = match self.segments.iter().find(|(_, b, _)| t < *b - 0.05) {
-            Some((a, b, _)) => (t.max(*a), *b),
-            None => match self.segments.first() {
-                Some((a, b, _)) => (*a, *b),
-                None => return,
-            },
-        };
-        self.playhead = t;
-        self.next_player = None;
-        self.player = self.start_player(t, end);
+        (self.player, self.next_player) = (None, None);
+        if let Some(cue) = self.cue(t) {
+            self.playhead = cue.start;
+            self.player = Some(self.deck.play(&cue, Player::start));
+        }
     }
 
-    fn start_player(&self, start: f64, end: f64) -> Option<Player> {
+    fn cue(&self, t: f64) -> Option<PlayRequest> {
+        match self.segments.iter().find(|(_, b, _)| t < *b - 0.05) {
+            Some((a, b, _)) => self.request(t.max(*a), *b),
+            None => self.segments.first().and_then(|(a, b, _)| self.request(*a, *b)),
+        }
+    }
+
+    fn request(&self, start: f64, end: f64) -> Option<PlayRequest> {
         let gains = self.gains();
         let duck = self.settings.look.duck.clone().and_then(|mut d| {
             d.voices.retain(|v| gains.get(*v).is_some_and(|g| *g > 0.001));
             (!d.voices.is_empty()).then_some(d)
         });
-        Player::start(PlayRequest {
-            duck: duck.as_ref(),
-            speed: self.segments[self.seg_at(start)?].2,
-            path: &self.clip.path,
+        Some(PlayRequest {
+            path: self.clip.path.clone(),
             start,
             end,
-            width: PREVIEW_W,
-            src: &self.probe,
+            speed: self.segments[self.seg_at(start)?].2,
+            width: self.wide(),
+            src: self.probe.clone(),
             fps: self.probe.fps,
             volumes: gains,
+            duck,
         })
+    }
+
+    fn wide(&self) -> u32 {
+        self.probe.width.min(if self.full.is_on() { full::WIDTH } else { PREVIEW_W })
+    }
+
+    fn flip_full(&mut self) {
+        let before = self.wide();
+        self.full.flip();
+        self.sharpen(before);
+    }
+
+    pub fn watch(&mut self) {
+        self.watching = true;
+        self.full.flip();
+        self.play_from(0.0);
+    }
+
+    fn sharpen(&mut self, before: u32) {
+        self.select_picture(None);
+        self.fx_state.pick = None;
+        if self.wide() != before && self.is_playing() {
+            self.play_from(self.playhead);
+        }
+    }
+
+    fn full_view(&mut self, ctx: &egui::Context) {
+        full::area(ctx).show(ctx, |ui| {
+            let (screen, resp) = self.full.stage(ui);
+            let aspect = self.probe.width as f32 / self.probe.height.max(1) as f32;
+            let crop = self.settings.look.crop;
+            let frame = full::fit(screen, if crop.is_some() { 9.0 / 16.0 } else { aspect });
+            let video = crop.map_or(frame, |x| {
+                let wide = frame.height() * aspect;
+                Rect::from_min_size(frame.min - Vec2::new((wide - frame.width()).max(0.0) * x, 0.0), Vec2::new(wide, frame.height()))
+            });
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(frame));
+            inside.set_clip_rect(frame);
+            if let Some(t) = &self.frame_tex {
+                egui::Image::new(t).paint_at(&inside, video);
+            }
+            self.paint_zoomed(&inside, video, frame);
+            if let Some(r) = self.cam_rect(frame) {
+                self.paint_cam(&inside, frame, r);
+            }
+            self.paint_buttons(&inside, frame);
+            let pictures = self.picture_rects(frame);
+            self.paint_pictures(&inside, frame, &pictures);
+            self.paint_captions(&inside, frame);
+            if resp.clicked() {
+                self.toggle_play();
+            }
+            if resp.double_clicked() {
+                self.flip_full();
+            }
+            let Some(lit) = self.full.lit(ctx, !self.is_playing() && !self.held) else { return };
+            full::words(&mut full::bar(ui, screen, lit, true), &self.clip.title(), "");
+            self.full_controls(&mut full::bar(ui, screen, lit, false));
+        });
+    }
+
+    fn full_controls(&mut self, ui: &mut egui::Ui) {
+        let (ink, back) = (theme::on_dark(), Color32::from_black_alpha(90));
+        let icon = if self.is_playing() { Icon::Pause } else { Icon::Play };
+        if icons::button(ui, icon, "Play or pause (space)", 26.0, ink, back).clicked() {
+            self.toggle_play();
+        }
+        let (dur, mut t) = (self.dur(), self.playhead);
+        ui.label(RichText::new(format!("{} / {}", media::clock(t), media::clock(dur))).font(mono(12.0)).color(ink));
+        let marks: Vec<f64> = self.clip.meta.marks.iter().map(|m| dur - m).filter(|m| (0.0..=dur).contains(m)).collect();
+        let wide = ui.available_width() - 46.0;
+        let r = theme::rail(ui, &mut t, dur, &marks, wide);
+        if r.drag_started() {
+            self.held = self.player.take().is_some();
+        }
+        if r.dragged() {
+            self.playhead = t;
+        } else if r.drag_stopped() && std::mem::take(&mut self.held) {
+            self.play_from(t);
+        } else if r.changed() {
+            self.seek(t);
+        }
+        if icons::button(ui, Icon::Small, "Leave full screen (Esc)", 26.0, ink, back).clicked() {
+            self.flip_full();
+        }
+    }
+
+    fn picture_rects(&self, frame: Rect) -> Vec<Rect> {
+        let place = |o: &image_overlay::ImageOverlay| {
+            let (x, y, w, h) = image_overlay::placement(o, frame.width(), frame.height());
+            Rect::from_min_size(frame.min + Vec2::new(x, y), Vec2::new(w, h))
+        };
+        self.settings.look.overlays.iter().map(place).collect()
     }
 
     fn toggle_play(&mut self) {
         if self.is_playing() {
             self.player = None;
         } else {
-            let at_end = self.segments.last().is_none_or(|(_, b, _)| self.playhead >= b - 0.1);
-            let t = if at_end { self.segments.first().map_or(0.0, |s| s.0) } else { self.playhead };
-            self.play_from(t);
+            self.play_from(self.goes_on_at());
         }
+    }
+
+    fn goes_on_at(&self) -> f64 {
+        let at_end = self.segments.last().is_none_or(|(_, b, _)| self.playhead >= b - 0.1);
+        if at_end { self.segments.first().map_or(0.0, |s| s.0) } else { self.playhead }
     }
 
     fn seek(&mut self, t: f64) {
@@ -538,11 +682,9 @@ impl Editor {
     fn update_frames(&mut self, ctx: &egui::Context) {
         let mut next_seg: Option<f64> = None;
         let mut stop = false;
-        let frame = self.player.as_ref().and_then(super::media::Player::take_frame);
-        if let Some((pts, f)) = frame {
-            self.playhead = pts;
-            self.set_frame(ctx, f, false);
-            self.shown_t = pts;
+        if let Some((at, f)) = self.player.as_ref().and_then(Player::take_frame) {
+            self.playhead = at;
+            self.set_frame(ctx, f, Shown { at, sharp: true }, false);
         }
         if self.player.is_none() {
             self.next_player = None;
@@ -558,7 +700,7 @@ impl Editor {
                 && let Some(at) = p.wall_time_of(e)
                 && at.saturating_duration_since(std::time::Instant::now()) < std::time::Duration::from_millis(crate::media::CUT_PREROLL_MS)
             {
-                self.next_player = self.start_player(na, nb);
+                self.next_player = self.request(na, nb).map(|cue| Player::start(&cue, ctx));
                 if let Some(n) = &self.next_player {
                     n.schedule(at);
                 }
@@ -585,38 +727,43 @@ impl Editor {
             }
         }
 
-        if !self.is_playing() && (self.playhead - self.shown_t).abs() > 0.02 {
-            self.worker.request(&self.clip.path, self.playhead, PREVIEW_W, &self.probe);
-            self.shown_t = self.playhead;
+        if !self.is_playing() {
+            self.rest(ctx);
+            self.redraw_hidden(ctx);
         }
-        let scrub = self.worker.result.lock().unwrap().take();
-        if let Some((_, f)) = scrub
-            && !self.is_playing()
-        {
-            self.set_frame(ctx, f, true);
-        }
-        self.redraw_hidden(ctx);
-
-        let mut s = self.strip.lock().unwrap();
-        for (i, slot) in s.iter_mut().enumerate() {
-            if let Some(f) = slot.take() {
-                let ci = f.image();
-                self.strip_tex[i] = Some(ctx.load_texture(format!("strip{i}"), ci, egui::TextureOptions::LINEAR));
+        for (i, (slot, t)) in self.strip.iter_mut().zip(media::places(STRIP_N, self.probe.duration)).enumerate() {
+            let far = slot.as_ref().map_or(f64::INFINITY, |(at, _)| (at - t).abs());
+            if let Some((at, f)) = self.glimpses.near(t, far) {
+                *slot = Some((at, ctx.load_texture(format!("strip{i}"), f.image(), egui::TextureOptions::LINEAR)));
             }
         }
     }
 
-    fn set_frame(&mut self, ctx: &egui::Context, mut f: RgbaFrame, still: bool) {
+    fn rest(&mut self, ctx: &egui::Context) {
+        let (at, cue, far) = (self.playhead, self.cue(self.goes_on_at()), |t: f64| (t - self.playhead).abs());
+        let still = media::still_at(&self.clip.path, at, self.wide(), &self.probe);
+        if let Some((t, f)) = self.deck.rest(at, cue, Player::start, still)
+            && (far(t) <= SAME || self.shown.is_none_or(|s| far(t) < far(s.at)))
+        {
+            return self.set_frame(ctx, f, Shown { at: t, sharp: true }, true);
+        }
+        let better = self.shown.map_or(TOO_FAR, |s| if s.sharp { far(s.at) - NEARER } else { far(s.at) });
+        if let Some((t, f)) = self.glimpses.near(at, better.min(TOO_FAR)) {
+            self.set_frame(ctx, f, Shown { at: t, sharp: false }, true);
+        }
+    }
+
+    fn set_frame(&mut self, ctx: &egui::Context, mut f: RgbaFrame, shown: Shown, still: bool) {
         let effects = &self.settings.look.effects;
-        self.fx_state.raw = still.then(|| RgbaFrame { w: f.w, h: f.h, data: f.data.clone() });
+        self.shown = Some(shown);
+        self.fx_state.raw = still.then(|| f.clone());
         if !effects.hides.is_empty() {
             effects.hide_in(&mut f, self.playhead, self.probe.fps);
         }
         self.fx_state.drawn.clone_from(&effects.hides);
-        let ci = f.image();
         match &mut self.frame_tex {
-            Some(t) if t.resolution() == [f.w, f.h] => t.set(ci, egui::TextureOptions::LINEAR),
-            _ => self.frame_tex = Some(ctx.load_texture("preview", ci, egui::TextureOptions::LINEAR)),
+            Some(t) if t.resolution() == [f.w, f.h] => t.set(f.image(), egui::TextureOptions::LINEAR),
+            _ => self.frame_tex = Some(ctx.load_texture("preview", f.image(), egui::TextureOptions::LINEAR)),
         }
     }
 
@@ -630,15 +777,25 @@ impl Editor {
     ) -> EditorOut {
         let mut out = EditorOut::default();
         let ctx = ui.ctx().clone();
+        let before = self.wide();
+        if self.full.leaves(&ctx) {
+            self.sharpen(before);
+        }
         self.update_frames(&ctx);
         self.poll_job(&mut out);
+        self.poll_talk(&ctx, &cfg.captions);
+        if ctx.text_edit_focused() && ctx.input(|i| i.pointer.any_pressed()) {
+            self.keep_captions(ui, true, &mut out);
+            self.note_edit(ui, cfg.editor.undo_steps, true);
+        }
 
         if !ctx.egui_wants_keyboard_input() {
             let (undo, redo) = ctx.input(|i| {
                 let z = i.modifiers.command && i.key_pressed(egui::Key::Z);
                 (z && !i.modifiers.shift, (z && i.modifiers.shift) || (i.modifiers.command && i.key_pressed(egui::Key::Y)))
             });
-            if undo || redo {
+            let edits = !self.full.is_on();
+            if edits && (undo || redo) {
                 self.step_history(undo, &mut out);
             }
             let (space, s, del, left, right, shift, home, end) = ctx.input(|i| {
@@ -656,12 +813,15 @@ impl Editor {
             if space {
                 self.toggle_play();
             }
-            if s && !self.split() {
+            if full::pressed(&ctx, true) {
+                self.flip_full();
+            }
+            if edits && s && !self.split() {
                 out.toasts.push(("Move the playhead inside a section to split it".into(), PINK()));
             }
-            if del && self.valid_pick().is_some() {
+            if edits && del && self.valid_pick().is_some() {
                 self.remove_picked();
-            } else if del && !self.delete_selected() {
+            } else if edits && del && !self.delete_selected() {
                 out.toasts.push(("Select a section to remove (at least one must stay)".into(), PINK()));
             }
             let step = if shift { 5.0 } else { 1.0 };
@@ -719,6 +879,10 @@ impl Editor {
                         ui.add_space(4.0);
                         self.hide_panel(ui, &cfg.editor);
                         ui.add_space(4.0);
+                        if cfg.captions.enabled || !self.lines().is_empty() {
+                            self.captions_panel(ui, &mut cfg.captions);
+                            ui.add_space(4.0);
+                        }
                         self.images_panel(ui, cfg, &mut out);
                         ui.add_space(4.0);
                         if self.cam.is_some() {
@@ -729,6 +893,10 @@ impl Editor {
                             self.buttons_panel(ui, &mut out);
                             ui.add_space(4.0);
                         }
+                        if cfg.mix.angles {
+                            out.angles = self.angles_panel(ui);
+                            ui.add_space(4.0);
+                        }
                     }
                     if export {
                         self.export_panel(ui, encoders, cfg);
@@ -737,6 +905,7 @@ impl Editor {
             });
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            theme::click_ends_typing(ui);
             let timeline_h = 150.0 + self.lanes_height() + if self.lanes_height() > 0.0 { 6.0 } else { 0.0 };
             let avail = ui.available_size();
             let ph = (avail.y - timeline_h).max(160.0);
@@ -749,16 +918,7 @@ impl Editor {
                 let width = vh * 9. / 16.;
                 Rect::from_min_size(vrect.min + Vec2::new((vw - width).max(0.) * x, 0.), Vec2::new(width, vh))
             });
-            let picture_rects: Vec<Rect> = self
-                .settings
-                .look
-                .overlays
-                .iter()
-                .map(|o| {
-                    let (x, y, w, h) = image_overlay::placement(o, frame.width(), frame.height());
-                    Rect::from_min_size(frame.min + Vec2::new(x, y), Vec2::new(w, h))
-                })
-                .collect();
+            let picture_rects = self.picture_rects(frame);
             let picture_at = |p: Pos2| picture_rects.iter().rposition(|r| r.contains(p));
             let cam_rect = self.cam_rect(frame);
             if resp.drag_started_by(egui::PointerButton::Primary)
@@ -778,6 +938,8 @@ impl Editor {
                     self.cam_drag = Some(p - r.min);
                 } else if self.buttons_rect(frame).is_some_and(|r| r.contains(p)) {
                     self.buttons.dragging = true;
+                } else if self.captions_rect().is_some_and(|r| r.contains(p)) {
+                    self.talk.dragging = true;
                 } else if self.settings.look.crop.is_none() {
                     self.share_pending_drag = true;
                 }
@@ -790,6 +952,7 @@ impl Editor {
                 }
             }
             self.drag_buttons(ui, &resp, frame, &mut out);
+            self.drag_captions(ui, &resp, frame);
             if let Some(grab) = self.cam_drag {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 if resp.drag_stopped() || !resp.dragged() {
@@ -830,9 +993,9 @@ impl Editor {
                     self.overlay_drag = None;
                 }
             }
-            ui.painter().rect_filled(vrect, CornerRadius::same(R_LG), Color32::BLACK);
+            ui.painter().rect_filled(vrect, theme::corner(R_LG), Color32::BLACK);
             if let Some(t) = &self.frame_tex {
-                egui::Image::new(t).corner_radius(CornerRadius::same(R_LG)).paint_at(ui, vrect);
+                egui::Image::new(t).corner_radius(theme::corner(R_LG)).paint_at(ui, vrect);
             }
             theme::stroke_rect(ui.painter(), vrect, R_LG, Stroke::new(1.0, LINE()));
             self.paint_zoomed(ui, vrect, frame);
@@ -844,6 +1007,7 @@ impl Editor {
                     && self.overlay_drag.is_none()
                     && self.cam_drag.is_none()
                     && !self.buttons.dragging
+                    && !self.talk.dragging
                     && self.fx_state.frame_drag.is_none()
                 {
                     *x = (*x + resp.drag_delta().x / travel).clamp(0., 1.);
@@ -853,18 +1017,18 @@ impl Editor {
                 for mask in [Rect::from_min_max(vrect.min, crop.left_bottom()), Rect::from_min_max(crop.right_top(), vrect.max)] {
                     ui.painter().rect_filled(mask, 0., Color32::from_black_alpha(170));
                 }
-                theme::stroke_rect(ui.painter(), crop, 0, Stroke::new(2., WHITE()));
+                theme::stroke_rect(ui.painter(), crop, 0, Stroke::new(2., theme::on_dark()));
             } else if !self.is_playing() && resp.hovered() && self.valid_pick().is_none() {
                 ui.painter().circle_filled(vrect.center(), 32.0, Color32::from_black_alpha(160));
-                icons::paint(ui.painter(), Icon::Play, vrect.center() + Vec2::new(3.0, 0.0), 26.0, WHITE());
+                icons::paint(ui.painter(), Icon::Play, vrect.center() + Vec2::new(3.0, 0.0), 26.0, theme::on_dark());
             }
             if self.settings.look.crop.is_none() && self.dnd_ok && resp.hovered() && self.valid_pick().is_none() {
-                let g = ui.painter().layout_no_wrap("Drag the video into any app to share".into(), font_semi(12.0), WHITE());
+                let g = ui.painter().layout_no_wrap("Drag the video into any app to share".into(), font_semi(12.0), theme::on_dark());
                 let pr =
                     Rect::from_min_size(vrect.left_bottom() + Vec2::new(12.0, -12.0 - g.size().y - 10.0), g.size() + Vec2::new(34.0, 10.0));
-                ui.painter().rect_filled(pr, CornerRadius::same(255), Color32::from_black_alpha(190));
+                ui.painter().rect_filled(pr, theme::corner(255), Color32::from_black_alpha(190));
                 icons::paint(ui.painter(), Icon::Share, pr.left_center() + Vec2::new(14.0, 0.0), 12.0, BLUE());
-                ui.painter().galley(pr.min + Vec2::new(26.0, 5.0), g, WHITE());
+                ui.painter().galley(pr.min + Vec2::new(26.0, 5.0), g, theme::on_dark());
             }
             self.preview_frame = frame;
             if let Some(r) = self.cam_rect(frame) {
@@ -876,6 +1040,7 @@ impl Editor {
             }
             self.paint_buttons(ui, frame);
             self.paint_pictures(ui, frame, &picture_rects);
+            self.paint_captions(ui, frame);
             self.paint_fx_handles(ui, vrect, frame);
             let hover = resp.hover_pos();
             if self.overlay_drag.is_none()
@@ -888,7 +1053,9 @@ impl Editor {
                     ui.ctx().set_cursor_icon(icon);
                 } else if on_corner {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-                } else if picture_at(p).is_some() || [cam_rect, self.buttons_rect(frame)].iter().flatten().any(|r| r.contains(p)) {
+                } else if picture_at(p).is_some()
+                    || [cam_rect, self.buttons_rect(frame), self.captions_rect()].iter().flatten().any(|r| r.contains(p))
+                {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
             }
@@ -907,6 +1074,9 @@ impl Editor {
                     if picked.is_none() || self.is_playing() {
                         self.toggle_play();
                     }
+                    if resp.double_clicked() {
+                        self.flip_full();
+                    }
                 }
             }
             ui.add_space(12.0);
@@ -917,13 +1087,19 @@ impl Editor {
             self.effect_lanes(ui);
             self.tools(ui, &mut out);
         });
-        self.note_edit(ui, cfg.editor.undo_steps);
+        if self.full.is_on() {
+            self.full_view(&ctx);
+        }
+        out.back |= self.watching && !self.full.is_on();
+        let leaving = out.back || out.post || out.save;
+        self.keep_captions(ui, leaving, &mut out);
+        self.note_edit(ui, cfg.editor.undo_steps, leaving);
         out
     }
 
     fn panel_tabs(&mut self, ui: &mut egui::Ui) {
         let export = match &self.job {
-            Some(job) => format!("Export · {:.0}%", job.status.lock().unwrap().progress * 100.0),
+            Some(job) => format!("Export · {:.0}%", job.progress() * 100.0),
             None => "Export".into(),
         };
         ui.horizontal(|ui| {
@@ -950,6 +1126,10 @@ impl Editor {
         self.history.changed() || !self.settings.look.overlays.is_empty()
     }
 
+    pub fn is_exporting(&self) -> bool {
+        self.job.is_some() || self.share.as_ref().is_some_and(|s| s.job.is_some())
+    }
+
     fn finish_buttons(&mut self, ui: &mut egui::Ui, how: Finish, out: &mut EditorOut) {
         if let Some(done) = how.saving {
             ui.label(RichText::new(format!("Saving your edit · {:.0} %", done * 100.0)).font(font(12.0)).color(DIM()));
@@ -958,7 +1138,7 @@ impl Editor {
         let ready = how.saving.is_none() && self.changed();
         let about = "Makes a new clip in your library. The one you started from stays as it is.";
         let Some(post) = how.post else {
-            let save = theme::wide_button(ui, "Save as a clip", BLUE(), ready);
+            let save = theme::wide_button(ui, "Save as a clip", GREEN(), ready);
             out.save = save.on_hover_text(about).on_disabled_hover_text("Change something first").clicked();
             return;
         };
@@ -977,19 +1157,12 @@ impl Editor {
                 out.back = true;
             }
             ui.add_space(6.0);
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.title)
-                    .font(font_bold(20.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(ui.available_width() - 420.0),
-            );
-            if r.lost_focus() && self.title.trim() != self.clip.title() {
-                out.renamed = Some((self.clip.path.clone(), self.title.trim().to_string()));
-                self.clip.meta.title = self.title.trim().to_string();
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (star, color) = if self.favorite { ("★", PINK()) } else { ("☆", DIM()) };
-                if theme::tinted_button(ui, star, color).on_hover_text("Favorite").clicked() {
+                if theme::tinted_button(ui, star, color)
+                    .on_hover_text(if self.favorite { "Remove from favourites" } else { "Add to favourites" })
+                    .clicked()
+                {
                     self.favorite = !self.favorite;
                     out.favorite = Some(self.favorite);
                 }
@@ -1008,22 +1181,27 @@ impl Editor {
                 if !self.clip.is_export {
                     theme::pill(ui, self.clip.game(), BG0(), BLUE());
                 }
+                let r = theme::title_field(ui, &mut self.title);
+                if r.lost_focus() && self.title.trim() != self.clip.title() {
+                    out.renamed = Some((self.clip.path.clone(), self.title.trim().to_string()));
+                    self.clip.meta.title = self.title.trim().to_string();
+                }
             });
         });
     }
 
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 20.0, if resp.hovered() { WHITE() } else { BLUE() });
-            let icon = if self.is_playing() { Icon::Pause } else { Icon::Play };
-            icons::paint(ui.painter(), icon, r.center() + Vec2::new(if self.is_playing() { 0.0 } else { 1.5 }, 0.0), 16.0, BG0());
-            if resp.clicked() {
+            if theme::play_button(ui, self.is_playing()).clicked() {
                 self.toggle_play();
             }
             ui.add_space(6.0);
             ui.label(RichText::new(format!("{} / {}", media::clock(self.playhead), media::clock(self.dur()))).font(mono(14.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icons::button(ui, Icon::Full, "Full screen (F11)", 30.0, DIM(), BG2()).clicked() {
+                    self.flip_full();
+                }
+                ui.add_space(4.0);
                 let kept = self.kept();
                 ui.label(RichText::new(media::human_time(kept)).font(mono(14.0)).color(PINK()));
                 ui.label(RichText::new("Clip length").color(DIM()));
@@ -1039,29 +1217,29 @@ impl Editor {
         let t_of = |x: f32| (((x - rect.left()) / rect.width()) as f64 * dur).clamp(0.0, dur);
         let p = ui.painter_at(rect.expand(10.0));
 
-        p.rect_filled(rect, CornerRadius::same(R_MD), BG2());
+        p.rect_filled(rect, theme::corner(R_MD), BG2());
         let sw = rect.width() / STRIP_N as f32;
-        for (i, t) in self.strip_tex.iter().enumerate() {
+        for (i, small) in self.strip.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(rect.left() + sw * i as f32, rect.top()), Vec2::new(sw + 0.5, h));
-            if let Some(t) = t {
+            if let Some((_, t)) = small {
                 let ts = t.resolution_vec2();
                 let scale = (r.width() / ts.x).max(r.height() / ts.y);
                 let shown = Vec2::new(r.width() / (ts.x * scale), r.height() / (ts.y * scale));
                 let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), shown);
                 let mut cr = CornerRadius::ZERO;
                 if i == 0 {
-                    cr.nw = R_MD;
-                    cr.sw = R_MD;
+                    cr.nw = crate::themes::rounded(R_MD);
+                    cr.sw = crate::themes::rounded(R_MD);
                 }
                 if i == STRIP_N - 1 {
-                    cr.ne = R_MD;
-                    cr.se = R_MD;
+                    cr.ne = crate::themes::rounded(R_MD);
+                    cr.se = crate::themes::rounded(R_MD);
                 }
                 egui::Image::new(t).uv(uv).corner_radius(cr).paint_at(ui, r);
             }
         }
 
-        let analysis = self.analysis.lock().unwrap().clone();
+        let analysis = self.analysis.hold().clone();
         if let Some(a) = &analysis
             && a.peaks.iter().any(|p| !p.is_empty())
         {
@@ -1085,7 +1263,7 @@ impl Editor {
                     let x = rect.left() + c as f32 * 2.0 + 1.0;
                     p.line_segment(
                         [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() - 2.0 - hgt)],
-                        Stroke::new(1.4, WHITE().gamma_multiply(0.75)),
+                        Stroke::new(1.4, theme::on_dark().gamma_multiply(0.75)),
                     );
                 }
             }
@@ -1120,12 +1298,15 @@ impl Editor {
         for (i, (a, b, speed)) in self.segments.iter().enumerate() {
             let r = Rect::from_x_y_ranges(x_of(*a)..=x_of(*b), rect.y_range());
             let sel = self.selected == Some(i);
-            if *speed != media::Speed::Normal && r.width() > 68. {
-                p.text(r.center(), egui::Align2::CENTER_CENTER, format!("{}×", speed.rate()), font_bold(14.), WHITE());
+            if *speed != media::Speed::Normal && r.width() > 60. {
+                let words = p.layout_no_wrap(format!("{}×", speed.rate()), font_bold(14.), theme::on_dark());
+                let back = Rect::from_center_size(r.center(), words.size() + Vec2::new(16.0, 6.0));
+                p.rect_filled(back, theme::corner(255), Color32::from_black_alpha(170));
+                p.galley(back.min + Vec2::new(8.0, 3.0), words, theme::on_dark());
             }
             p.rect_stroke(
                 r,
-                CornerRadius::same(R_SM),
+                theme::corner(R_SM),
                 Stroke::new(if sel { 2.5 } else { 1.5 }, if sel { WHITE() } else { BLUE().gamma_multiply(0.8) }),
                 egui::StrokeKind::Inside,
             );
@@ -1136,9 +1317,9 @@ impl Editor {
                     Rect::from_min_size(Pos2::new(x - 9.0, rect.top()), Vec2::new(9.0, h))
                 };
                 let cr = if start {
-                    CornerRadius { nw: R_SM, sw: R_SM, ne: 0, se: 0 }
+                    CornerRadius { ne: 0, se: 0, ..theme::corner(R_SM) }
                 } else {
-                    CornerRadius { ne: R_SM, se: R_SM, nw: 0, sw: 0 }
+                    CornerRadius { nw: 0, sw: 0, ..theme::corner(R_SM) }
                 };
                 p.rect_filled(hr, cr, col);
                 for k in [-6.0, 0.0, 6.0] {
@@ -1157,7 +1338,7 @@ impl Editor {
             let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.expand2(Vec2::new(0.0, 6.0)).contains(*p));
             for d in &a.drops {
                 let r = Rect::from_x_y_ranges(x_of(d.start)..=x_of(d.end).max(x_of(d.start) + 3.0), rect.top()..=rect.top() + 4.0);
-                p.rect_filled(r, CornerRadius::same(2), RED().gamma_multiply(0.9));
+                p.rect_filled(r, theme::corner(2), RED().gamma_multiply(0.9));
                 if let Some(h) = hover
                     && h.y < rect.top() + 14.0
                     && (r.left() - 3.0..=r.right() + 3.0).contains(&h.x)
@@ -1183,7 +1364,7 @@ impl Editor {
             while y < rect.bottom() - 2.0 {
                 p.line_segment(
                     [Pos2::new(x, y), Pos2::new(x, (y + 4.0).min(rect.bottom()))],
-                    Stroke::new(1.5, WHITE().gamma_multiply(0.85)),
+                    Stroke::new(1.5, theme::playhead().gamma_multiply(0.85)),
                 );
                 y += 7.0;
             }
@@ -1191,15 +1372,12 @@ impl Editor {
             let d = 5.0;
             p.add(egui::Shape::convex_polygon(
                 vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)],
-                WHITE(),
+                theme::playhead(),
                 Stroke::new(1.5, PINK()),
             ));
         }
 
-        let px = x_of(self.playhead);
-        p.line_segment([Pos2::new(px, rect.top() - 6.0), Pos2::new(px, rect.bottom() + 6.0)], Stroke::new(2.0, WHITE()));
-        p.circle_filled(Pos2::new(px, rect.top() - 6.0), 5.0, WHITE());
-        p.circle_stroke(Pos2::new(px, rect.top() - 6.0), 5.0, Stroke::new(1.5, PINK()));
+        theme::draw_playhead(&p, x_of(self.playhead), rect.y_range());
 
         if near_handle.is_some() || matches!(self.drag, Some(Drag::Handle { .. })) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1296,7 +1474,7 @@ impl Editor {
                 egui::ComboBox::from_id_salt("section-speed").width(98.).selected_text(format!("Speed {}×", old.rate())).show_ui(
                     ui,
                     |ui| {
-                        for speed in [Speed::Normal, Speed::Half, Speed::Quarter] {
+                        for speed in Speed::ALL {
                             ui.selectable_value(&mut self.segments[i].2, speed, format!("{}×", speed.rate()));
                         }
                     },
@@ -1321,6 +1499,7 @@ impl Editor {
             Some(fx::Pick::Hide(i)) => {
                 self.settings.look.effects.hides.remove(i);
             }
+            Some(fx::Pick::Caption(i)) => self.drop_line(i),
             None => {}
         }
         self.fx_state.drop_pick();
@@ -1345,7 +1524,7 @@ impl Editor {
     }
 
     fn mixer(&mut self, ui: &mut egui::Ui) {
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::card_title(ui, "Audio mix");
             if self.volumes.is_empty() {
@@ -1354,13 +1533,16 @@ impl Editor {
             }
             ui.add_space(4.0);
             for i in 0..self.volumes.len() {
+                if i > 0 {
+                    ui.add_space(2.0);
+                }
                 let label = self.clip.track_label(i);
                 let kind = self.clip.meta.tracks.get(i).copied();
                 let col = kind.map_or(BLUE(), theme::track_color);
                 ui.horizontal(|ui| {
                     let muted = self.muted[i];
                     let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 26.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(2), if muted { FAINT() } else { col });
+                    ui.painter().rect_filled(r, theme::corner(2), if muted { FAINT() } else { col });
                     let (r, name) = ui.allocate_exact_size(Vec2::new(58.0, 26.0), Sense::hover());
                     let color = if muted { DIM() } else { TEXT() };
                     ui.painter_at(r).text(r.left_center(), egui::Align2::LEFT_CENTER, &label, font_semi(13.0), color);
@@ -1394,7 +1576,6 @@ impl Editor {
                         self.settings.look.denoise = export::Denoise::new(self.noise_level, tracks);
                     }
                 }
-                ui.add_space(2.0);
             }
             self.duck_toggle(ui);
         });
@@ -1440,14 +1621,14 @@ impl Editor {
             let p = ui.painter();
             theme::stroke_rect(p, *rect, 0, Stroke::new(1.5, PINK()));
             let handle = resize_handle(*rect);
-            p.circle_filled(handle.center(), 6.0, WHITE());
+            p.circle_filled(handle.center(), 6.0, theme::on_dark());
             p.circle_stroke(handle.center(), 6.0, Stroke::new(1.5, PINK()));
         }
     }
 
     fn images_panel(&mut self, ui: &mut egui::Ui, cfg: &mut Config, out: &mut EditorOut) {
         let ctx = ui.ctx().clone();
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             let about = self.settings.look.overlays.is_empty().then_some("Put a logo, watermark or sticker on your clip.");
             let add = fx::fx_head(ui, "Images", about, "Add image…");
@@ -1455,21 +1636,7 @@ impl Editor {
             for i in 0..self.settings.look.overlays.len() {
                 let sel = self.overlay_sel == Some(i);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
-                let p = ui.painter();
-                p.rect_filled(
-                    rect,
-                    CornerRadius::same(R_MD),
-                    if sel {
-                        BG3()
-                    } else if resp.hovered() {
-                        BG2()
-                    } else {
-                        BG1()
-                    },
-                );
-                if sel {
-                    theme::stroke_rect(p, rect, R_MD, Stroke::new(1.0, PINK().gamma_multiply(0.6)));
-                }
+                theme::pick_row(ui, rect, sel, resp.hovered(), PINK().gamma_multiply(0.6));
                 let thumb = Rect::from_min_size(rect.left_top() + Vec2::new(7.0, 7.0), Vec2::splat(30.0));
                 let path = self.settings.look.overlays[i].image.clone();
                 if let Some(t) = self.picture_texture(&ctx, &path) {
@@ -1496,40 +1663,38 @@ impl Editor {
                 self.select_picture(None);
             }
 
-            ui.horizontal(|ui| {
-                if add.clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_title("Pick a picture to put on your clip")
-                        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
-                        .set_directory(dirs::picture_dir().unwrap_or_default())
-                        .pick_file()
-                {
-                    match image_overlay::import(&path) {
-                        Ok(o) => self.add_picture(o),
-                        Err(e) => out.toasts.push((e, RED())),
-                    }
+            if add.clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Pick a picture to put on your clip")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+                    .set_directory(dirs::picture_dir().unwrap_or_default())
+                    .pick_file()
+            {
+                match image_overlay::import(&path) {
+                    Ok(o) => self.add_picture(o),
+                    Err(e) => out.toasts.push((e, RED())),
                 }
-                if !cfg.overlay_presets.is_empty() {
-                    let mut chosen = None;
-                    egui::ComboBox::from_id_salt("add-preset").width(150.0).selected_text("Add a saved image").show_ui(ui, |ui| {
-                        for (ix, preset) in cfg.overlay_presets.iter().enumerate() {
-                            if ui.selectable_label(false, &preset.name).clicked() {
-                                chosen = Some(ix);
-                            }
-                        }
-                    });
-                    if let Some(preset) = chosen.map(|ix| &cfg.overlay_presets[ix]) {
-                        if preset.overlay.image.is_file() {
-                            self.add_picture(preset.overlay.clone());
-                        } else {
-                            out.toasts.push((
-                                format!("The picture for \u{201c}{}\u{201d} is missing. Delete the preset and save it again.", preset.name),
-                                RED(),
-                            ));
+            }
+            if !cfg.overlay_presets.is_empty() {
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("add-preset").width(150.0).selected_text("Add a saved image").show_ui(ui, |ui| {
+                    for (ix, preset) in cfg.overlay_presets.iter().enumerate() {
+                        if ui.selectable_label(false, &preset.name).clicked() {
+                            chosen = Some(ix);
                         }
                     }
+                });
+                if let Some(preset) = chosen.map(|ix| &cfg.overlay_presets[ix]) {
+                    if preset.overlay.image.is_file() {
+                        self.add_picture(preset.overlay.clone());
+                    } else {
+                        out.toasts.push((
+                            format!("The picture for \u{201c}{}\u{201d} is missing. Delete the preset and save it again.", preset.name),
+                            RED(),
+                        ));
+                    }
                 }
-            });
+            }
             if !self.settings.look.overlays.is_empty() {
                 ui.label(
                     RichText::new("Drag a picture in the preview to move it, or its corner to resize it.").font(font(11.5)).color(FAINT()),
@@ -1673,7 +1838,7 @@ impl Editor {
     }
 
     fn export_panel(&mut self, ui: &mut egui::Ui, encoders: &[Encoder], cfg: &mut Config) {
-        theme::card_frame().show(ui, |ui| {
+        theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
             if !cfg.editor.tabs {
                 theme::card_title(ui, "Export");
@@ -1703,21 +1868,10 @@ impl Editor {
             let plan = self.plan_for(*preset, eff);
             let sel = self.preset_ix == ix;
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+            theme::pick_row(ui, rect, sel, resp.hovered(), BLUE().gamma_multiply(0.6));
             let p = ui.painter();
-            p.rect_filled(
-                rect,
-                CornerRadius::same(R_MD),
-                if sel {
-                    BG3()
-                } else if resp.hovered() {
-                    BG2()
-                } else {
-                    BG1()
-                },
-            );
             if sel {
                 theme::ribbon_bar(p, Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(3.0, rect.height() - 20.0)));
-                theme::stroke_rect(p, rect, R_MD, Stroke::new(1.0, BLUE().gamma_multiply(0.6)));
             }
             p.text(
                 rect.left_top() + Vec2::new(14.0, 6.0),
@@ -1852,7 +2006,7 @@ impl Editor {
         } else {
             main.as_ref().map_or_else(|| "no encoder".into(), |e| e.api.label().to_string())
         };
-        egui::Frame::new().fill(BG2()).corner_radius(CornerRadius::same(R_MD)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().fill(BG2()).corner_radius(theme::corner(R_MD)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -1886,7 +2040,7 @@ impl Editor {
         ui.add_space(8.0);
 
         if let Some(job) = &self.job {
-            let st = job.status.lock().unwrap().clone();
+            let st = job.status.hold().clone();
             progress_bar(ui, st.progress);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&st.stage).font(font(12.0)).color(DIM()));
@@ -1904,7 +2058,7 @@ impl Editor {
         } else {
             let can = plan.copy || plan.gif.is_some() || main.is_some();
             let label = if plan.gif.is_some() { "Export GIF" } else { "Export clip" };
-            let clicked = theme::wide_button(ui, label, BLUE(), can).clicked();
+            let clicked = theme::wide_button(ui, label, PINK(), can).clicked();
             let free = if clicked { crate::app::health::disk_space(&cfg.clips_dir).map(|d| d.0) } else { None };
             if let Some(f) = free.filter(|f| *f < plan.est_bytes + 200_000_000) {
                 self.result = Some(Err(format!(
@@ -1931,7 +2085,7 @@ impl Editor {
                     egui::Frame::new()
                         .fill(GREEN().gamma_multiply(0.12))
                         .stroke(Stroke::new(1.0, GREEN().gamma_multiply(0.5)))
-                        .corner_radius(CornerRadius::same(R_MD))
+                        .corner_radius(theme::corner(R_MD))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1956,7 +2110,7 @@ impl Editor {
                         });
                 }
                 Err(e) => {
-                    ui.label(RichText::new(e).font(font(12.0)).color(RED()));
+                    ui.label(RichText::new(crate::hide::text(e)).font(font(12.0)).color(RED()));
                 }
             }
         }
@@ -1992,7 +2146,7 @@ impl Editor {
             self.share = Some(Share { key: key.clone(), job: None, ready: Some((self.clip.path.clone(), self.clip.size)), error: None });
         }
         if let Some(s) = &mut self.share {
-            let done = s.job.as_ref().and_then(|j| j.status.lock().unwrap().done.clone());
+            let done = s.job.as_ref().and_then(Job::done);
             if let Some(res) = done {
                 match res {
                     Ok(r) => s.ready = Some(r),
@@ -2021,7 +2175,7 @@ impl Editor {
         }
 
         let ready = self.share.as_ref().and_then(|s| s.ready.clone());
-        let progress = self.share.as_ref().and_then(|s| s.job.as_ref()).map(|j| j.status.lock().unwrap().progress);
+        let progress = self.share.as_ref().and_then(|s| s.job.as_ref()).map(Job::progress);
         let error = self.share.as_ref().and_then(|s| s.error.clone());
         let dragging = dnd.as_ref().is_some_and(|d| d.active());
 
@@ -2045,7 +2199,7 @@ impl Editor {
 
         let p = ui.painter();
         let hot = resp.hovered() || dragging || self.share_pending_drag;
-        p.rect_filled(rect, CornerRadius::same(R_MD), if hot && supported { BG3() } else { BG2() });
+        p.rect_filled(rect, theme::corner(R_MD), if hot && supported { BG3() } else { BG2() });
         let border = if !supported {
             Stroke::new(1.0, LINE())
         } else if ready.is_some() {
@@ -2108,7 +2262,7 @@ impl Editor {
     }
 
     fn poll_job(&mut self, out: &mut EditorOut) {
-        let done = self.job.as_ref().and_then(|j| j.status.lock().unwrap().done.clone());
+        let done = self.job.as_ref().and_then(Job::done);
         if let Some(res) = done {
             match &res {
                 Ok((path, size)) => {
@@ -2124,7 +2278,7 @@ impl Editor {
 }
 
 pub fn gif_controls(ui: &mut egui::Ui, gif: &mut GifSettings, id: &str) {
-    egui::Grid::new(id).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+    theme::rows(ui, id, |ui| {
         ui.label("Width");
         ui.add(egui::Slider::new(&mut gif.width, 160..=1280).step_by(20.0).suffix(" px"));
         ui.end_row();
@@ -2163,10 +2317,10 @@ pub fn gif_controls(ui: &mut egui::Ui, gif: &mut GifSettings, id: &str) {
     });
 }
 
-fn progress_bar(ui: &mut egui::Ui, frac: f32) {
+pub fn progress_bar(ui: &mut egui::Ui, frac: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(5), BG3());
+    p.rect_filled(rect, theme::corner(5), BG3());
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
         let fill = Rect::from_min_size(rect.min, Vec2::new(rect.width() * f, rect.height()));
@@ -2184,6 +2338,7 @@ mod picture_tests {
         editor: Editor,
         cfg: Config,
         time: f64,
+        kept: Option<crate::captions::Captions>,
     }
 
     impl Harness {
@@ -2210,7 +2365,7 @@ mod picture_tests {
                 size: 0.2,
                 ..Default::default()
             }];
-            let mut h = Harness { ctx, editor, cfg, time: 0.0 };
+            let mut h = Harness { ctx, editor, cfg, time: 0.0, kept: None };
             h.frame(vec![]);
             h
         }
@@ -2223,9 +2378,10 @@ mod picture_tests {
                 events,
                 ..Default::default()
             };
-            let (editor, cfg) = (&mut self.editor, &mut self.cfg);
+            let (editor, cfg, kept) = (&mut self.editor, &mut self.cfg, &mut self.kept);
             let mut output = self.ctx.run_ui(input, |ui| {
-                editor.ui(ui, &[], cfg, None, Finish::default());
+                let out = editor.ui(ui, &[], cfg, None, Finish::default());
+                *kept = out.captions.or(kept.take());
             });
             output.textures_delta.clear();
         }
@@ -2291,6 +2447,55 @@ mod picture_tests {
         let empty = frame.right_bottom() - Vec2::new(20.0, 20.0);
         h.drag(empty, empty - Vec2::new(200.0, 100.0));
         assert_eq!(h.picture(), &before);
+    }
+
+    #[test]
+    fn captions_are_typed_dragged_and_undone() {
+        let mut h = Harness::new();
+        h.editor.settings.look.overlays.clear();
+        h.frame(vec![]);
+        h.editor.playhead = 2.0;
+        h.editor.type_captions(&h.cfg.captions.look.clone());
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        for part in ["Did you ", "see that?"] {
+            h.frame(vec![egui::Event::Text(part.into())]);
+        }
+        let line = h.editor.lines()[0].clone();
+        assert_eq!((line.text.as_str(), line.start, line.end, line.friend), ("Did you see that?", 2.0, 4.0, false));
+        assert_eq!(h.kept, None, "nothing is saved while typing");
+        let (frame, place) = (h.editor.preview_frame, h.editor.captions_rect().unwrap());
+        assert!(frame.contains_rect(place) && place.center().y > frame.center().y, "{place:?} in {frame:?}");
+
+        let spot = place.center();
+        h.drag(spot, spot - Vec2::new(30.0, frame.height() * 0.3));
+        let look = |h: &Harness| h.editor.settings.look.captions.as_ref().unwrap().look.clone();
+        assert!((look(&h).down - 0.63).abs() < 0.01, "{}", look(&h).down);
+        assert!(!h.editor.share_pending_drag, "dragging captions doesn't start drag-to-share");
+        assert_eq!(h.kept.take().unwrap().lines, std::slice::from_ref(&line), "leaving the text field saves it");
+        assert_eq!(h.editor.captions_rect().unwrap().center().x, frame.center().x, "they stay in the middle");
+
+        h.editor.settings.look.crop = Some(0.5);
+        h.frame(vec![]);
+        let tall = h.editor.preview_frame;
+        let spot = h.editor.captions_rect().unwrap().center();
+        assert!(tall.contains_rect(h.editor.captions_rect().unwrap()), "they fit a vertical video");
+        h.drag(spot, spot - Vec2::new(0.0, tall.height() * 0.1));
+        assert!((look(&h).down_tall - 0.64).abs() < 0.01 && (look(&h).down - 0.63).abs() < 0.01, "{:?}", look(&h));
+        assert_eq!(h.editor.settings.look.crop, Some(0.5), "the picture behind them stays where it is");
+
+        h.press(egui::Key::Z, false);
+        assert!((look(&h).down_tall - 0.74).abs() < 0.01);
+        h.editor.playhead = 0.5;
+        h.frame(vec![]);
+        assert_eq!(h.editor.captions_rect(), None, "nothing is said here");
+        h.editor.type_captions(&h.cfg.captions.look.clone());
+        h.frame(vec![]);
+        assert_eq!(h.editor.lines().len(), 1);
+        h.editor.remove_picked();
+        h.frame(vec![]);
+        assert!(h.editor.lines().is_empty());
     }
 
     #[test]

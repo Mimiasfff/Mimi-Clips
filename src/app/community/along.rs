@@ -1,4 +1,4 @@
-use super::share::{copy_reason, fresh_copy, kind_label, too_long};
+use super::share::{copy_reason, fresh_copy, label, title, too_long};
 use super::*;
 use crate::library::{ClipMeta, is_gif, is_image};
 use crate::social::pictures::decode;
@@ -102,7 +102,7 @@ impl Along {
     fn show(&mut self, ui: &mut egui::Ui, secs: f64, says: Option<&String>) -> bool {
         let (rect, resp) = ui.allocate_exact_size(TILE, Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, CornerRadius::same(R_SM), BG3());
+        p.rect_filled(rect, theme::corner(R_SM), BG3());
         let small = self.found.get().and_then(|f| f.small.as_ref());
         if let Some(small) = small.filter(|_| self.picture.is_none()) {
             self.picture = Some(ui.ctx().load_texture("along", media::pixels(small), egui::TextureOptions::LINEAR));
@@ -111,17 +111,17 @@ impl Along {
             let ts = t.resolution_vec2().max(Vec2::splat(1.0));
             let scale = (rect.width() / ts.x).max(rect.height() / ts.y);
             let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), rect.size() / (ts * scale));
-            egui::Image::new(t).uv(uv).corner_radius(CornerRadius::same(R_SM)).paint_at(ui, rect);
+            egui::Image::new(t).uv(uv).corner_radius(theme::corner(R_SM)).paint_at(ui, rect);
         } else if self.is_ready() {
             icons::paint(&p, if self.is_shot { Icon::Picture } else { Icon::Play }, rect.center(), 20.0, FAINT());
         } else {
             ui.put(Rect::from_center_size(rect.center(), Vec2::splat(20.0)), egui::Spinner::new());
         }
         if secs > 0.0 {
-            let g = p.layout_no_wrap(media::human_time(secs), mono(10.5), WHITE());
+            let g = p.layout_no_wrap(media::human_time(secs), mono(10.5), theme::on_dark());
             let at = Rect::from_min_size(rect.right_bottom() - g.size() - Vec2::new(11.0, 7.0), g.size() + Vec2::new(8.0, 4.0));
-            p.rect_filled(at, CornerRadius::same(4), Color32::from_black_alpha(190));
-            p.galley(at.min + Vec2::new(4.0, 2.0), g, WHITE());
+            p.rect_filled(at, theme::corner(4), Color32::from_black_alpha(190));
+            p.galley(at.min + Vec2::new(4.0, 2.0), g, theme::on_dark());
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &self.name));
         resp.on_hover_text(says.map_or_else(|| self.name.clone(), |s| format!("{}\n{s}", self.name)));
@@ -135,7 +135,7 @@ fn off(ui: &mut egui::Ui, tile: Rect, name: &str) -> bool {
     theme::named(&resp, &format!("Take {name} off"));
     let (p, s) = (ui.painter(), Vec2::new(3.4, 3.4));
     p.circle_filled(c, 9.0, if resp.hovered() { RED() } else { Color32::from_black_alpha(200) });
-    let st = Stroke::new(1.6, if resp.hovered() { BG0() } else { WHITE() });
+    let st = Stroke::new(1.6, if resp.hovered() { BG0() } else { theme::on_dark() });
     p.line_segment([c - s, c + s], st);
     p.line_segment([c + Vec2::new(s.x, -s.y), c + Vec2::new(-s.x, s.y)], st);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -143,11 +143,11 @@ fn off(ui: &mut egui::Ui, tile: Rect, name: &str) -> bool {
 
 fn post_tile(ui: &mut egui::Ui, post: &Post) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, TILE.y), Sense::hover());
-    let title = if post.title.is_empty() { kind_label(&post.kind) } else { &post.title };
-    ui.painter().rect_filled(rect, CornerRadius::same(R_SM), BG3());
+    let title = title(post);
+    ui.painter().rect_filled(rect, theme::corner(R_SM), BG3());
     let at = rect.left_center() + Vec2::new(12.0, 0.0);
     theme::one_line(ui.painter(), at - Vec2::new(0.0, 10.0), title, font_semi(13.0), WHITE(), 156.0);
-    let about = format!("{} · {}", kind_label(&post.kind), post.by.shown());
+    let about = format!("{} · {}", label(post), post.by.shown());
     theme::one_line(ui.painter(), at + Vec2::new(0.0, 10.0), &about, font(11.5), DIM(), 176.0);
     off(ui, rect, title)
 }
@@ -184,7 +184,7 @@ fn outside(file: &Path) -> Option<Clip> {
 fn film_at(file: &Path) -> Found {
     static THREE_AT_A_TIME: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let _turn = THREE_AT_A_TIME[NEXT.fetch_add(1, Ordering::Relaxed) % 3].lock();
+    let _turn = THREE_AT_A_TIME[NEXT.fetch_add(1, Ordering::Relaxed) % 3].hold();
     let Some(clip) = outside(file) else { return Found::no("That video can't be read.") };
     let hdr = clip.meta.probe.as_ref().and_then(|p| p.hdr);
     let small = fresh_copy("jpg").ok().and_then(|to| {
@@ -390,10 +390,10 @@ impl App {
             return;
         }
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-here")));
-        p.rect_filled(rect, CornerRadius::same(R_LG), Color32::from_black_alpha(200));
+        p.rect_filled(rect, theme::corner(R_LG), Color32::from_black_alpha(200));
         theme::stroke_rect(&p, rect.shrink(3.0), R_LG, Stroke::new(2.0, PINK()));
         let text = format!("Drop it here to send it to {name}");
-        p.text(rect.center(), egui::Align2::CENTER_CENTER, text, font_semi(16.0), WHITE());
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, text, font_semi(16.0), theme::on_dark());
     }
 
     fn why_not(&self, a: &Along) -> Option<String> {
@@ -423,7 +423,7 @@ impl App {
                         Attach::Post(p) => post_tile(ui, p),
                         Attach::File(a) => {
                             let clip = self.clip_along(a).filter(|_| !a.is_shot);
-                            let says = clip.as_ref().and_then(|c| copy_reason(c, self.most_mb()));
+                            let says = clip.as_ref().and_then(|c| copy_reason(c, self.fit()));
                             let out = a.show(ui, clip.map_or(0.0, |c| c.duration()), says.as_ref());
                             note_of = note_of.take().or(says);
                             out

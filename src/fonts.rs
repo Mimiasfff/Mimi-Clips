@@ -1,3 +1,4 @@
+use crate::hold::Hold;
 use eframe::egui::{Context, FontData};
 use eframe::epaint::text::{FallbackRequest, FontInsert, FontPriority, InsertFontFamily};
 use std::collections::HashMap;
@@ -80,7 +81,7 @@ pub fn install(ctx: &Context) {
     let found = Mutex::new(Found::default());
     ctx.add_font_provider(Arc::new(move |asked: &FallbackRequest<'_>| {
         let c = asked.cluster.chars().next()?;
-        let (path, data) = find(&mut *found.lock().ok()?, c)?;
+        let (path, data) = find(&mut found.hold(), c)?;
         let name = format!("system-{}", path.file_name()?.to_string_lossy());
         Some(FontInsert::new(&name, data, vec![InsertFontFamily { family: asked.family.clone(), priority: FontPriority::Lowest }]))
     }));

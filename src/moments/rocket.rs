@@ -1,4 +1,4 @@
-use super::{Game, News, Tell, number, text};
+use super::{Game, Match, News, Tell, number, text};
 use serde_json::Value;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -24,6 +24,7 @@ impl Rocket {
                     && stream.local_addr().is_ok_and(|me| me != at)
                 {
                     listen(stream, &name, &stopped, &tell);
+                    tell(News { game: Game::RocketLeague, keys: vec![], at: Instant::now(), on: None });
                 }
                 std::thread::park_timeout(super::WAIT);
             }
@@ -44,7 +45,8 @@ fn listen(mut stream: TcpStream, name: &str, stop: &AtomicBool, tell: &impl Tell
     let mut car = Car::new(name);
     let mut got: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
-    tell(News { game: Game::RocketLeague, keys: vec![], at: Instant::now() });
+    let mut told = None;
+    tell(News { game: Game::RocketLeague, keys: vec![], at: Instant::now(), on: None });
     while !stop.load(Ordering::Relaxed) {
         match stream.read(&mut chunk) {
             Ok(0) => return,
@@ -69,8 +71,10 @@ fn listen(mut stream: TcpStream, name: &str, stop: &AtomicBool, tell: &impl Tell
         if broken || got.len() > MOST {
             got.clear();
         }
-        if !keys.is_empty() {
-            tell(News { game: Game::RocketLeague, keys, at: Instant::now() });
+        let on = car.on();
+        if !keys.is_empty() || on != told {
+            told.clone_from(&on);
+            tell(News { game: Game::RocketLeague, keys, at: Instant::now(), on });
         }
     }
 }
@@ -82,12 +86,19 @@ pub(super) struct Car {
     replay: bool,
     watching_goal: bool,
     won: bool,
+    which: u32,
+    id: String,
 }
 
 impl Car {
     pub(super) fn new(name: &str) -> Car {
         let me = name.trim().to_string();
-        Car { fixed: !me.is_empty(), me, team: None, replay: false, watching_goal: false, won: false }
+        Car { fixed: !me.is_empty(), me, team: None, replay: false, watching_goal: false, won: false, which: 0, id: String::new() }
+    }
+
+    pub(super) fn on(&self) -> Option<Match> {
+        let id = Some(self.id.clone()).filter(|id| !id.is_empty());
+        (self.team.is_some() && !self.replay).then_some(Match { which: self.which, id })
     }
 
     fn is_me(&self, player: &Value) -> bool {
@@ -99,12 +110,21 @@ impl Car {
             self.me.clear();
         }
         (self.team, self.watching_goal, self.won) = (None, false, false);
+        self.which = self.which.wrapping_add(1);
+        self.id.clear();
     }
 
     pub(super) fn next(&mut self, message: &Value) -> Vec<&'static str> {
         let inner = message["Data"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
         let d = inner.as_ref().unwrap_or(&message["Data"]);
         let mut out = Vec::new();
+        let id = text(&d["MatchGuid"]).to_lowercase();
+        if !id.is_empty() && id != self.id {
+            if !self.id.is_empty() {
+                self.new_match();
+            }
+            self.id = id;
+        }
         match text(&message["Event"]) {
             "MatchCreated" | "MatchDestroyed" => {
                 self.new_match();

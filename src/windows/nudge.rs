@@ -1,7 +1,8 @@
+use crate::hold::Hold;
 use std::{
     ptr::{null, null_mut},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -84,7 +85,7 @@ fn watch(shared: &Shared, x: i32, y: i32) {
     let mut dot = None;
     let mut strength = 1;
     while !shared.stop.load(Ordering::Relaxed) {
-        let (at, rate) = *shared.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, rate) = *shared.seen.hold();
         if !is_still(at.elapsed(), rate, dot.is_some()) || screen_is_taken() {
             dot = None;
         } else if let Some(d) = dot.get_or_insert_with(|| Dot::new(x, y)) {
@@ -106,7 +107,7 @@ impl Nudge {
 
     pub fn saw(&self, pictures: u32, seconds: f64) {
         let rate = f64::from(pictures) / seconds.max(0.1);
-        *self.shared.seen.lock().unwrap_or_else(PoisonError::into_inner) = (Instant::now(), rate);
+        *self.shared.seen.hold() = (Instant::now(), rate);
     }
 }
 

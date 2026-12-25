@@ -36,6 +36,7 @@ pub(super) enum Act {
     Posts(Box<Card>),
     Follow(String),
     Copy(String),
+    Moderate(String),
 }
 
 pub(super) fn wrapped(ui: &mut egui::Ui, text: &str, size: f32, colour: Color32) -> Option<String> {
@@ -76,8 +77,8 @@ fn chip(ui: &mut egui::Ui, link: &Link, paper: &look::Paper) -> Option<Act> {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(g.size().x.max(tag.size().x) + 30.0, 36.0), Sense::click());
     theme::named(&resp, &format!("{name}: {}", link.value));
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(R_SM), paper.line.gamma_multiply(if resp.hovered() { 1.3 } else { 0.7 }));
-    p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 9.0), Vec2::new(5.0, 18.0)), CornerRadius::same(3), col);
+    p.rect_filled(rect, theme::corner(R_SM), paper.line.gamma_multiply(if resp.hovered() { 1.3 } else { 0.7 }));
+    p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 9.0), Vec2::new(5.0, 18.0)), theme::corner(3), col);
     p.galley(rect.min + Vec2::new(20.0, 3.0), tag, paper.dim);
     p.galley(rect.min + Vec2::new(20.0, 16.0), g, paper.text);
     match &link.url {
@@ -97,7 +98,7 @@ pub(super) fn profile_card(ui: &mut egui::Ui, pics: &mut Pictures, person: &Pers
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
         let (art, _) = ui.allocate_exact_size(Vec2::new(width, high), Sense::hover());
-        look::banner(ui, pics, person, art, CornerRadius { nw: R_LG, ne: R_LG, sw: 0, se: 0 }, look);
+        look::banner(ui, pics, person, art, theme::top_corners(R_LG), look);
         let r = 40.0;
         let c = Pos2::new(art.left() + 20.0 + r, art.bottom());
         ui.painter().circle_filled(c, r + 5.0, back);
@@ -166,7 +167,7 @@ pub(super) fn profile_card(ui: &mut egui::Ui, pics: &mut Pictures, person: &Pers
                     for g in &person.games {
                         egui::Frame::new()
                             .fill(paper.line)
-                            .corner_radius(CornerRadius::same(255))
+                            .corner_radius(theme::corner(255))
                             .inner_margin(egui::Margin::symmetric(9, 3))
                             .show(ui, |ui| ui.label(RichText::new(g).font(font_semi(11.5)).color(paper.text)));
                     }
@@ -190,12 +191,12 @@ pub(super) fn profile_card(ui: &mut egui::Ui, pics: &mut Pictures, person: &Pers
         });
     });
     let rect = Rect::from_min_max(top, Pos2::new(top.x + width, ui.min_rect().bottom()));
-    let round = CornerRadius::same(R_LG);
+    let round = theme::corner(R_LG);
     let fill = if paper.top == paper.bottom {
         egui::Shape::rect_filled(rect, round, paper.top)
     } else {
         let mut mesh = egui::Mesh::default();
-        let inner = rect.shrink2(Vec2::new(0.0, f32::from(R_LG)));
+        let inner = rect.shrink2(Vec2::new(0.0, f32::from(round.nw)));
         mesh.colored_vertex(inner.left_top(), paper.top);
         mesh.colored_vertex(inner.right_top(), paper.top);
         mesh.colored_vertex(inner.left_bottom(), paper.bottom);
@@ -203,7 +204,7 @@ pub(super) fn profile_card(ui: &mut egui::Ui, pics: &mut Pictures, person: &Pers
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(1, 2, 3);
         let cap = |r: Rect, col: Color32| egui::Shape::rect_filled(r, round, col);
-        let tall = f32::from(R_LG) * 2.0;
+        let tall = f32::from(round.nw) * 2.0;
         egui::Shape::Vec(vec![
             cap(Rect::from_min_size(rect.min, Vec2::new(width, tall)), paper.top),
             cap(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - tall), rect.max), paper.bottom),
@@ -232,7 +233,7 @@ pub(super) fn row(
     theme::named(&resp, &format!("{}'s profile", card.shown()));
     let hovered = resp.contains_pointer();
     let back = if hovered { BG2() } else { BG1() };
-    ui.painter().rect_filled(rect, CornerRadius::same(R_MD), back);
+    ui.painter().rect_filled(rect, theme::corner(R_MD), back);
     look::plate(ui, rect, card, look);
     let mut inside =
         ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(10.0, 4.0))).layout(Layout::right_to_left(Align::Center)));
@@ -338,6 +339,7 @@ impl App {
                 self.show_posts_of(*card);
             }
             Act::Follow(link) => self.follow(&link),
+            Act::Moderate(key) => self.moderate(&key),
             Act::Copy(text) => {
                 self.ctx.copy_text(text);
                 self.toast("Copied", GREEN());
@@ -356,9 +358,9 @@ impl App {
             self.load_person(&view.key);
         }
         let look = self.look();
+        let team = self.on_team() && self.cfg.account.moderation;
         let (mut act, mut save, mut edit, mut close) = (None, false, false, false);
-        let frame = theme::card_frame().inner_margin(egui::Margin::ZERO);
-        let shown = egui::Modal::new(egui::Id::unique("person")).frame(frame).show(ctx, |ui| {
+        let shown = theme::modal(ctx, "person", 0, |ui| {
             let width = (ctx.content_rect().width() - 32.0).clamp(180.0, 380.0);
             ui.set_width(width);
             let source = if view.own { &self.community.mine } else { &view.person };
@@ -398,7 +400,7 @@ impl App {
                     } else {
                         match person.relation {
                             Relation::Friend => {
-                                if theme::primary_button(ui, "Message", BLUE(), true).clicked() {
+                                if theme::primary_button(ui, "Message", PINK(), true).clicked() {
                                     act = Some(Act::Message(Box::new(person.card.clone())));
                                 }
                             }
@@ -441,6 +443,9 @@ impl App {
                         if ui.button("Report").clicked() {
                             act = Some(Act::Report(key.clone(), name.clone()));
                         }
+                        if team && ui.button("Moderate…").clicked() {
+                            act = Some(Act::Moderate(key.clone()));
+                        }
                     });
                 });
                 if !own && (view.writing || !person.note.is_empty()) {
@@ -469,7 +474,7 @@ impl App {
                 app.toast("Saved", GREEN());
             });
         }
-        let leaves = matches!(act, Some(Act::Message(_) | Act::Posts(_) | Act::Report(..)));
+        let leaves = matches!(act, Some(Act::Message(_) | Act::Posts(_) | Act::Report(..) | Act::Moderate(_)));
         let covered = self.community.confirm.is_some() || self.community.link.is_some() || self.community.report.is_some();
         if !(close || leaves || (shown.should_close() && !covered)) {
             self.community.person = Some(view);

@@ -56,7 +56,7 @@ impl App {
         self.profiles.active.as_ref().and_then(|p| p.short_save_seconds).unwrap_or(self.cfg.short_save_seconds)
     }
 
-    pub(super) fn recording_fps(&self) -> u32 {
+    fn recording_fps(&self) -> u32 {
         self.profiles.active.as_ref().and_then(|p| p.fps).unwrap_or(self.cfg.fps)
     }
 
@@ -137,7 +137,7 @@ impl App {
             let mut remove = None;
             for (i, p) in self.cfg.game_profiles.iter_mut().enumerate() {
                 ui.add_space(6.0);
-                egui::Frame::new().fill(BG0()).corner_radius(CornerRadius::same(R_MD)).inner_margin(12.0).show(ui, |ui| {
+                egui::Frame::new().fill(BG0()).corner_radius(theme::corner(R_MD)).inner_margin(12.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         theme::switch(ui, &mut p.enabled, RichText::new(&p.game).font(font_semi(14.0)));
@@ -158,7 +158,9 @@ impl App {
             }
             ui.add_space(8.0);
             theme::button_row(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.profiles.adding).hint_text("Game name").desired_width(220.0));
+                let width = (ui.available_width() - 250.0).clamp(120.0, 220.0);
+                let field = egui::TextEdit::singleline(&mut self.profiles.adding).hint_text("Game name").desired_width(width);
+                ui.add(field.align(egui::Align2::LEFT_CENTER));
                 egui::ComboBox::from_id_salt("profile-known").width(150.0).selected_text("Pick a game").show_ui(ui, |ui| {
                     for g in &known {
                         if ui.selectable_label(false, g).clicked() {
@@ -168,7 +170,7 @@ impl App {
                 });
                 let name = self.profiles.adding.trim().to_string();
                 let fresh = !name.is_empty() && !self.cfg.game_profiles.iter().any(|p| p.game.eq_ignore_ascii_case(&name));
-                if theme::primary_button(ui, "Add", BLUE(), fresh).clicked() {
+                if theme::primary_button(ui, "Add", PINK(), fresh).clicked() {
                     self.cfg.game_profiles.push(GameProfile::new(&name));
                     self.profiles.adding.clear();
                 }
@@ -205,7 +207,7 @@ fn choice<T: Clone + PartialEq>(
 }
 
 fn profile_options(ui: &mut egui::Ui, i: usize, p: &mut GameProfile, base: &Config) {
-    egui::Grid::new(("profile", i)).num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+    theme::rows(ui, ("profile", i), |ui| {
         choice(ui, "Replay length", &mut p.replay_seconds, &base.replay_seconds, |ui, v| {
             ui.add(egui::Slider::new(v, 10..=600).suffix(" s").step_by(5.0));
         });

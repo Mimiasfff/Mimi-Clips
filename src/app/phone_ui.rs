@@ -45,7 +45,7 @@ pub(super) fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode, max: f32) {
     let side = cell * total as f32;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), Color32::WHITE);
+    p.rect_filled(rect, theme::corner(10), Color32::WHITE);
     for y in 0..qr.size() {
         for x in 0..qr.size() {
             if qr.get_module(x, y) {
@@ -109,7 +109,7 @@ impl App {
     pub(super) fn phone_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.phone else { return };
         if let Some(job) = &d.prep {
-            let st = job.status.lock().map_or((0.0, None), |s| (s.progress, s.done.clone()));
+            let st = (job.progress(), job.done());
             match st {
                 (p, None) => d.share.update(|s| s.preparing = Some(p)),
                 (_, Some(Ok((path, _)))) => {
@@ -137,13 +137,16 @@ impl App {
             ui.label(RichText::new("Send to phone").font(font_bold(18.0)));
             ui.add(egui::Label::new(RichText::new(&state.title).color(DIM())).truncate());
             ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                if let Some((_, qr)) = &d.qr {
-                    draw_qr(ui, qr, 260.0);
-                }
-                ui.add_space(6.0);
-                ui.label(RichText::new(&url).font(mono(12.0)).color(FAINT()));
-            });
+            let open = self.streamer.uncover(ui, "phone", "The code and link are");
+            if open.is_some() {
+                ui.vertical_centered(|ui| {
+                    if let Some((_, qr)) = &d.qr {
+                        draw_qr(ui, qr, 260.0);
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&url).font(mono(12.0)).color(FAINT()));
+                });
+            }
             ui.add_space(10.0);
             let (text, color) = if d.share.stopped() {
                 ("The link has ended. Close this and send the clip again.".to_string(), PINK())
@@ -157,7 +160,7 @@ impl App {
                 ("Scan the code with your phone's camera.".to_string(), WHITE())
             };
             ui.label(RichText::new(text).font(font_semi(13.5)).color(color));
-            if d.addresses.len() > 1 {
+            if d.addresses.len() > 1 && open.is_some() {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Phone can't connect? Try").color(DIM()));
@@ -179,7 +182,7 @@ impl App {
             );
             ui.add_space(8.0);
             theme::button_row(ui, |ui| {
-                if theme::primary_button(ui, "Done", BLUE(), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if theme::primary_button(ui, "Done", GREEN(), true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
                 if theme::ghost_button(ui, "Copy link").clicked() {

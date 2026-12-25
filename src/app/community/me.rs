@@ -108,7 +108,7 @@ fn colour_row(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, usual:
     ui.label(label);
     ui.horizontal(|ui| {
         let mut c = social::rgb(value.as_ref()).unwrap_or(usual);
-        if ui.color_edit_button_srgb(&mut c).changed() {
+        if theme::colour_button_rgb(ui, &mut c, label).changed() {
             *value = Some(social::hex(c));
         }
         if value.is_some() && theme::mini_button(ui, "Reset").on_hover_text("Go back to the usual colour").clicked() {
@@ -266,7 +266,7 @@ impl App {
     fn edit_look(&mut self, ui: &mut egui::Ui, saved: &Person) {
         let sending = self.community.working("picture");
         box_of(ui, "Pictures", |ui| {
-            egui::Grid::new("my-pictures").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "my-pictures", |ui| {
                 for (whose, label, has) in
                     [(Whose::Mine, "Profile picture", saved.card.avatar.is_some()), (Whose::Banner, "Banner", saved.banner.is_some())]
                 {
@@ -292,7 +292,7 @@ impl App {
         });
         let Some(d) = &mut self.community.edit.draft else { return };
         box_of(ui, "Colours", |ui| {
-            egui::Grid::new("my-colours").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "my-colours", |ui| {
                 colour_row(ui, "Main", &mut d.style.main, [180, 130, 230]);
                 colour_row(ui, "Second", &mut d.style.accent, [240, 150, 190]);
                 colour_row(ui, "Card", &mut d.style.back, [40, 34, 56]);
@@ -302,7 +302,7 @@ impl App {
             note(ui, "Names always stay readable: MimiClip lightens or darkens a colour that's hard to see.");
         });
         box_of(ui, "Extras", |ui| {
-            egui::Grid::new("my-extras").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "my-extras", |ui| {
                 word_row(ui, "Around your picture", &social::FRAMES, &mut d.style.frame);
                 word_row(ui, "Behind your name in lists", &social::PLATES, &mut d.style.plate);
                 word_row(ui, "Card look", &social::CARDS, &mut d.style.theme);
@@ -318,7 +318,7 @@ impl App {
         self.status_card(ui);
         let Some(d) = &mut self.community.edit.draft else { return };
         box_of(ui, "About you", |ui| {
-            egui::Grid::new("about-me").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "about-me", |ui| {
                 theme::field_row(ui, "Display name", egui::TextEdit::singleline(&mut d.name).char_limit(32).desired_width(280.0));
                 let field = egui::TextEdit::singleline(&mut d.pronouns).char_limit(40).desired_width(280.0).hint_text("Optional");
                 theme::field_row(ui, "Pronouns", field);
@@ -446,7 +446,7 @@ impl App {
     fn status_card(&mut self, ui: &mut egui::Ui) {
         box_of(ui, "Status", |ui| {
             let now = self.community.mine.as_ref().map(|m| m.presence.clone()).unwrap_or_default();
-            egui::Grid::new("my-status").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "my-status", |ui| {
                 ui.label("I'm");
                 if let Some(word) = pick(ui, "my-presence", 200.0, &social::PRESENCES, &now) {
                     self.set_presence(word);
@@ -559,7 +559,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 let (rect, resp) = ui.allocate_exact_size(size, Sense::drag());
                 theme::named(&resp, "Drag the picture to move it");
-                ui.painter().rect_filled(rect, CornerRadius::same(R_MD), BG3());
+                ui.painter().rect_filled(rect, theme::corner(R_MD), BG3());
                 let Some((tex, pw, ph)) = &c.picture else {
                     ui.put(rect, egui::Spinner::new());
                     return;
@@ -568,11 +568,11 @@ impl App {
                 let (fw, fh) = (*pw as f32, *ph as f32);
                 let uv = Rect::from_min_max(Pos2::new(x as f32 / fw, y as f32 / fh), Pos2::new((x + cw) as f32 / fw, (y + ch) as f32 / fh));
                 let round = if banner { R_MD } else { 0 };
-                egui::Image::new(tex).uv(uv).corner_radius(CornerRadius::same(round)).paint_at(ui, rect);
+                egui::Image::new(tex).uv(uv).corner_radius(theme::corner(round)).paint_at(ui, rect);
                 if !banner {
                     let p = ui.painter_at(rect);
                     theme::around_circle(&p, rect, Color32::from_black_alpha(150));
-                    p.circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(1.5, WHITE()));
+                    p.circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(1.5, theme::on_dark()));
                 }
                 let scroll = if resp.contains_pointer() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
                 c.crop.zoom = (c.crop.zoom * (1.0 + scroll / 400.0)).clamp(1.0, 8.0);
@@ -665,7 +665,7 @@ impl App {
     fn id_changed(&mut self, v: &Json, said: &str) {
         let id = v["id"].as_str().unwrap_or_default().to_string();
         self.community.picking = Picking::default();
-        self.toast(format!("{said} {id}"), GREEN());
+        self.toast(if hide::on() { "Your user ID is changed".into() } else { format!("{said} {id}") }, GREEN());
         self.load_ids();
         self.load_profile();
         self.refresh_account(true);
@@ -707,7 +707,7 @@ impl App {
             if let Some(p) = &ids.paying {
                 ui.label(format!("Waiting for the payment for {}.", p.id));
                 theme::button_row(ui, |ui| {
-                    if theme::primary_button(ui, "Open the payment page", BLUE(), true).clicked() && social::safe_link(&p.url) {
+                    if theme::primary_button(ui, "Open the payment page", PINK(), true).clicked() && social::safe_link(&p.url) {
                         open_external(&p.url);
                     }
                     if theme::ghost_button(ui, "Check again").clicked() {
@@ -826,7 +826,7 @@ impl App {
         let mut new = now.clone();
         let adult = self.accounts.me.as_ref().is_none_or(|m| m.adult);
         box_of(ui, "Who can reach you", |ui| {
-            egui::Grid::new("my-privacy").num_columns(2).spacing(theme::GRID).show(ui, |ui| {
+            theme::rows(ui, "my-privacy", |ui| {
                 ui.label("Friend requests from");
                 let choices = [("everyone", "Everyone"), ("mutual", "Friends of my friends"), ("nobody", "Nobody")];
                 if let Some(w) = pick(ui, "add-me", 200.0, &choices, &new.add_me) {

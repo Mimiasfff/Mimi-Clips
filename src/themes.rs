@@ -1,7 +1,19 @@
 use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, epaint::Vertex};
 use std::f32::consts::{PI, TAU};
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, RwLock};
+
+pub mod colour;
+mod fade;
+pub mod links;
+pub mod presets;
+pub mod seasons;
+pub mod sheet;
+pub mod shelf;
+pub mod skin;
+pub mod store;
+
+pub use skin::{Dress, Glow, Layer, Part, Skin, State};
 
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -50,6 +62,12 @@ pub enum Deco {
     Pixels,
     Combs,
     Ghosts,
+    Suns,
+    Pumpkins,
+    Bats,
+    Trees,
+    Baubles,
+    Fireworks,
     Stripes,
     Grid,
     Waves,
@@ -59,7 +77,11 @@ pub enum Deco {
 impl Deco {
     fn animated(self) -> bool {
         use Deco::*;
-        matches!(self, Petals | Sparkles | Stars | Bubbles | Leaves | Hearts | Snow | Embers | Rain | Bolts | Ghosts | Waves)
+        match self {
+            Petals | Sparkles | Stars | Bubbles | Leaves | Hearts | Snow | Embers | Rain | Bolts | Ghosts | Waves => true,
+            Suns | Bats | Baubles | Fireworks => true,
+            Paws | Fox | Moons | Dots | Fish | Bows | Notes | Planets | Pixels | Combs | Pumpkins | Trees | Stripes | Grid | Peaks => false,
+        }
     }
 
     pub fn is_scene(self) -> bool {
@@ -67,7 +89,7 @@ impl Deco {
     }
 }
 
-pub const GROUPS: [&str; 5] = ["Classic", "Nature", "Gaming", "Cute", "Pride"];
+pub const GROUPS: [&str; 6] = ["Classic", "Nature", "Seasons", "Gaming", "Cute", "Pride"];
 
 pub struct Theme {
     pub id: &'static str,
@@ -268,6 +290,76 @@ pub static THEMES: &[Theme] = &[
         pal: look(0x121020, 0xEFEDF8, 0xFFE36B, 0x9F92FF, 0x6FE0F0),
         ribbon: &[hex(0x3A3563), hex(0x6A5FB8), hex(0x9F92FF), hex(0xFFE36B), hex(0x6FE0F0)],
         deco: &[Deco::Bolts, Deco::Rain],
+        ears: false,
+    },
+    Theme {
+        id: "winter",
+        name: "Winter",
+        blurb: "Ice blue nights over snowy hills",
+        group: "Seasons",
+        pal: look(0x0B1A2C, 0xF1F7FF, 0x86C5FF, 0xC9BBFF, 0xFFD9A0),
+        ribbon: &[hex(0x5B8FCB), hex(0x86C5FF), hex(0xF4FAFF), hex(0xC9BBFF), hex(0xE3EEFF)],
+        deco: &[Deco::Peaks, Deco::Snow],
+        ears: false,
+    },
+    Theme {
+        id: "spring",
+        name: "Spring",
+        blurb: "Fresh green with blossom in the wind",
+        group: "Seasons",
+        pal: look(0x0F1B14, 0xF3FBF3, 0x9BE58A, 0xFFB0CF, 0xFFE08A),
+        ribbon: &[hex(0x4FA35A), hex(0x9BE58A), hex(0xFFFFFF), hex(0xFFB0CF), hex(0xFFE08A)],
+        deco: &[Deco::Peaks, Deco::Petals],
+        ears: false,
+    },
+    Theme {
+        id: "summer",
+        name: "Summer",
+        blurb: "Sunshine over a turquoise sea",
+        group: "Seasons",
+        pal: look(0x0A1C28, 0xFFF9EC, 0xFFD45C, 0x4FDCD0, 0xFF9E8A),
+        ribbon: &[hex(0x1C9DB8), hex(0x4FDCD0), hex(0xFFF3C9), hex(0xFFD45C), hex(0xFF9E8A)],
+        deco: &[Deco::Waves, Deco::Suns, Deco::Bubbles],
+        ears: false,
+    },
+    Theme {
+        id: "autumn",
+        name: "Autumn",
+        blurb: "Amber leaves over russet hills",
+        group: "Seasons",
+        pal: look(0x1A100A, 0xFBF1E6, 0xF5924A, 0xF2D27C, 0xA9C987),
+        ribbon: &[hex(0x8F3A1C), hex(0xA9C987), hex(0xF5924A), hex(0xF2D27C), hex(0xFFB65C)],
+        deco: &[Deco::Peaks, Deco::Leaves],
+        ears: false,
+    },
+    Theme {
+        id: "halloween",
+        name: "Halloween",
+        blurb: "Pumpkins and bats on a purple night",
+        group: "Seasons",
+        pal: look(0x140A20, 0xF7F0FC, 0xFF8A2B, 0x9BE84F, 0xC08CFF),
+        ribbon: &[hex(0x5F2F94), hex(0xC08CFF), hex(0x9BE84F), hex(0xFFC04D), hex(0xFF8A2B)],
+        deco: &[Deco::Peaks, Deco::Pumpkins, Deco::Bats],
+        ears: false,
+    },
+    Theme {
+        id: "christmas",
+        name: "Christmas",
+        blurb: "Pine green and holly red with snow",
+        group: "Seasons",
+        pal: look(0x0A1B14, 0xF7FBF4, 0x7FE0A0, 0xFF8578, 0xF8D477),
+        ribbon: &[hex(0x2F9E5B), hex(0xFFFFFF), hex(0xD63B3B), hex(0xFFFFFF), hex(0xF8D477)],
+        deco: &[Deco::Peaks, Deco::Trees, Deco::Baubles, Deco::Snow],
+        ears: false,
+    },
+    Theme {
+        id: "new-year",
+        name: "New Year",
+        blurb: "Champagne gold and midnight fireworks",
+        group: "Seasons",
+        pal: look(0x0A0C1E, 0xF6F4FF, 0xFFD98A, 0x8FB4FF, 0xFF9AD0),
+        ribbon: &[hex(0x8FB4FF), hex(0xFFD98A), hex(0xFFFFFF), hex(0xFFD98A), hex(0xFF9AD0)],
+        deco: &[Deco::Fireworks, Deco::Stars],
         ears: false,
     },
     Theme {
@@ -592,11 +684,23 @@ pub static THEMES: &[Theme] = &[
     },
 ];
 
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static WORN: RwLock<Option<Arc<Skin>>> = RwLock::new(None);
 static PALETTE: RwLock<Option<Palette>> = RwLock::new(None);
+static ROUND: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
-pub fn current_theme() -> &'static Theme {
-    &THEMES[CURRENT.load(Ordering::Relaxed).min(THEMES.len() - 1)]
+pub fn now() -> Arc<Skin> {
+    let worn = WORN.read().ok().and_then(|s| s.clone());
+    worn.unwrap_or_else(|| Arc::new(Skin::of(&THEMES[0])))
+}
+
+pub fn rounded(n: u8) -> u8 {
+    let by = f32::from_bits(ROUND.load(Ordering::Relaxed));
+    match n {
+        0 => 0,
+        255 if by >= 1.0 => 255,
+        255 => (18.0 * by).round() as u8,
+        n => (f32::from(n) * by).round().min(254.0) as u8,
+    }
 }
 
 pub fn palette() -> Palette {
@@ -607,25 +711,22 @@ pub fn find(id: &str) -> usize {
     THEMES.iter().position(|t| t.id == id).unwrap_or(0)
 }
 
-pub fn set(ctx: &egui::Context, id: &str, accent: Option<[u8; 3]>, accent2: Option<[u8; 3]>) {
-    let ix = find(id);
-    CURRENT.store(ix, Ordering::Relaxed);
-    let mut pal = THEMES[ix].pal;
-    if let Some([r, g, b]) = accent {
-        pal.accent = Color32::from_rgb(r, g, b);
-    }
-    if let Some([r, g, b]) = accent2 {
-        pal.accent2 = Color32::from_rgb(r, g, b);
-    }
+pub fn wear(ctx: &egui::Context, skin: Skin) {
+    let skin = Arc::new(skin);
+    ROUND.store(skin.round.to_bits(), Ordering::Relaxed);
     if let Ok(mut p) = PALETTE.write() {
-        *p = Some(pal);
+        *p = Some(skin.pal);
+    }
+    let before = WORN.write().ok().and_then(|mut w| w.replace(skin.clone()));
+    if before.map(|b| b.letters.names()).unwrap_or_default() != skin.letters.names() {
+        crate::theme::set_letters(ctx, &skin.letters);
     }
     crate::theme::apply_style(ctx);
     ctx.request_repaint();
 }
 
-pub fn has_motion(t: &Theme) -> bool {
-    t.deco.iter().any(|d| d.animated())
+pub fn has_motion(deco: &[Deco]) -> bool {
+    deco.iter().any(|d| d.animated())
 }
 
 fn rnd(seed: u32) -> f32 {
@@ -669,8 +770,8 @@ pub struct DecoOpts {
     pub strength: f32,
 }
 
-pub fn scatter(p: &Painter, rect: Rect, theme: &Theme, o: &DecoOpts, seed: u32) {
-    let kinds: Vec<Deco> = theme.deco.iter().copied().filter(|d| !d.is_scene()).collect();
+pub fn scatter(p: &Painter, rect: Rect, deco: &[Deco], o: &DecoOpts, seed: u32) {
+    let kinds: Vec<Deco> = deco.iter().copied().filter(|d| !d.is_scene()).collect();
     let pal = palette();
     scatter_of(p, rect, &kinds, [pal.accent, pal.accent2, pal.hi], pal.bg0, o, seed);
 }
@@ -689,7 +790,7 @@ pub fn scatter_of(p: &Painter, rect: Rect, kinds: &[Deco], tints: [Color32; 3], 
                 continue;
             }
             let kind = kinds[(rnd(k ^ 7) * kinds.len() as f32) as usize % kinds.len()];
-            let size = 9.0 + rnd(k ^ 11) * 14.0;
+            let mut size = 9.0 + rnd(k ^ 11) * 14.0;
             let mut c = Pos2::new(rect.left() + (gx as f32 + rnd(k ^ 3)) * cell, rect.top() + (gy as f32 + rnd(k ^ 5)) * cell);
             let rot = (rnd(k ^ 13) - 0.5) * 1.2;
             let col_pick = rnd(k ^ 17);
@@ -719,6 +820,20 @@ pub fn scatter_of(p: &Painter, rect: Rect, kinds: &[Deco], tints: [Color32; 3], 
                         c.y = rect.top() + y - cell * 0.5;
                         c.x += (o.time * 0.8 + ph).sin() * 4.0;
                     }
+                    Deco::Bats => {
+                        let speed = 12.0 + rnd(k ^ 29) * 16.0;
+                        let w = rect.width() + cell;
+                        c.x = rect.left() + (c.x - rect.left() + o.time * speed).rem_euclid(w) - cell * 0.5;
+                        c.y += (o.time * 1.4 + ph).sin() * 7.0;
+                        spin = (o.time * 1.4 + ph).cos() * 0.3;
+                    }
+                    Deco::Baubles => spin = (o.time * 1.3 + ph).sin() * 0.35,
+                    Deco::Suns => spin += o.time * 0.25,
+                    Deco::Fireworks => {
+                        let t = (o.time * (0.22 + rnd(k ^ 29) * 0.12) + rnd(k ^ 31)).fract();
+                        size *= 0.3 + 1.5 * (1.0 - (1.0 - t).powi(3));
+                        alpha *= 1.7 * (1.0 - t * t);
+                    }
                     _ => alpha *= 0.55 + 0.45 * (o.time * 1.6 + ph).sin().abs(),
                 }
             }
@@ -730,8 +845,8 @@ pub fn scatter_of(p: &Painter, rect: Rect, kinds: &[Deco], tints: [Color32; 3], 
     }
 }
 
-pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, pal: &Palette, o: &DecoOpts) {
-    for d in theme.deco {
+pub fn header_art(p: &Painter, rect: Rect, deco: &[Deco], ribbon: &[Color32], pal: &Palette, o: &DecoOpts) {
+    for d in deco {
         match d {
             Deco::Stripes => {
                 let band = 16.0;
@@ -798,7 +913,7 @@ pub fn header_art(p: &Painter, rect: Rect, theme: &Theme, pal: &Palette, o: &Dec
                 }
             }
             Deco::Peaks => {
-                let (land, sky) = (theme.ribbon[0], theme.ribbon[theme.ribbon.len() - 1]);
+                let (land, sky) = (*ribbon.first().unwrap_or(&pal.accent2), *ribbon.last().unwrap_or(&pal.accent));
                 let sun = Pos2::new(rect.left() + rect.width() * 0.3, rect.top() + rect.height() * 0.5);
                 for (size, alpha) in [(0.34, 0.15), (0.24, 0.6)] {
                     p.circle_filled(sun, rect.height() * size, sky.gamma_multiply(alpha * o.strength * 2.0));
@@ -1008,6 +1123,66 @@ pub fn draw(p: &Painter, kind: Deco, c: Pos2, s: f32, rot: f32, col: Color32, bg
                 p.circle_filled(tilt(x, -0.15), s * 0.1, bg);
             }
         }
+        Deco::Suns => {
+            p.circle_filled(c, s * 0.42, col);
+            for i in 0..8 {
+                let ray = Vec2::angled(rot + i as f32 * PI / 4.0) * s;
+                p.line_segment([c + ray * 0.6, c + ray], Stroke::new(s * 0.13, col));
+            }
+        }
+        Deco::Pumpkins => {
+            let at = |x: f32, y: f32| c + rotate(Vec2::new(x, y) * s, rot * 0.4);
+            let mark = |points: &[(f32, f32)], ink| {
+                p.add(Shape::convex_polygon(points.iter().map(|&(x, y)| at(x, y)).collect(), ink, Stroke::NONE));
+            };
+            mark(&[(-0.1, -0.42), (0.02, -0.82), (0.2, -0.82), (0.12, -0.42)], col);
+            for (x, wide) in [(-0.44, 0.4), (0.44, 0.4), (0.0, 0.46)] {
+                ellipse(p, at(x, 0.12), Vec2::new(wide, 0.58) * s, rot * 0.4, col);
+            }
+            for k in [-1.0, 1.0] {
+                mark(&[(0.4 * k, 0.04), (0.14 * k, 0.04), (0.28 * k, -0.2)], bg);
+            }
+            mark(&[(-0.44, 0.22), (0.44, 0.22), (0.2, 0.46), (-0.2, 0.46)], bg);
+        }
+        Deco::Bats => {
+            let half = [(0.12, -0.42), (0.2, -0.2), (0.4, -0.24), (1.05, -0.46), (0.88, 0.14), (0.6, 0.1), (0.5, 0.32), (0.26, 0.2)];
+            let right = half.iter().map(|&(x, y)| (x, y));
+            let left = half.iter().rev().map(|&(x, y)| (-x, y));
+            let outline: Vec<Pos2> =
+                right.chain([(0.0, 0.46)]).chain(left).chain([(0.0, -0.24)]).map(|(x, y)| c + r(Vec2::new(x, y) * s)).collect();
+            fan(p, c, &outline, col);
+        }
+        Deco::Trees => {
+            let at = |x: f32, y: f32| c + rotate(Vec2::new(x, y) * s, rot * 0.12);
+            let mut mesh = Mesh::default();
+            for (wide, top, low) in [(0.42, -1.0, -0.4), (0.6, -0.4, 0.2), (0.78, 0.2, 0.8)] {
+                let first = mesh.vertices.len() as u32;
+                let narrow = if top > -1.0 { wide * 0.38 } else { 0.0 };
+                mesh.vertices.extend([(-narrow, top), (narrow, top), (wide, low), (-wide, low)].map(|(x, y)| vert(at(x, y), col)));
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first, first + 2, first + 3);
+            }
+            let first = mesh.vertices.len() as u32;
+            mesh.vertices.extend([(-0.12, 0.8), (0.12, 0.8), (0.12, 1.05), (-0.12, 1.05)].map(|(x, y)| vert(at(x, y), col)));
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+            p.add(Shape::mesh(mesh));
+        }
+        Deco::Baubles => {
+            let hook = c - Vec2::new(0.0, s * 0.75);
+            let at = |x: f32, y: f32| hook + rotate(Vec2::new(x, y) * s, rot);
+            p.line_segment([at(0.0, -0.5), at(0.0, 0.12)], Stroke::new(1.1, col));
+            p.add(Shape::convex_polygon(vec![at(-0.14, 0.12), at(0.14, 0.12), at(0.14, 0.3), at(-0.14, 0.3)], col, Stroke::NONE));
+            p.circle_filled(at(0.0, 0.82), s * 0.54, col);
+            p.circle_filled(at(-0.2, 0.64), s * 0.11, bg.gamma_multiply(0.6));
+        }
+        Deco::Fireworks => {
+            for i in 0..12 {
+                let ray = Vec2::angled(rot + i as f32 * TAU / 12.0) * s * if i % 2 == 0 { 1.0 } else { 0.68 };
+                p.line_segment([c + ray * 0.35, c + ray * 0.82], Stroke::new(1.3, col));
+                p.circle_filled(c + ray, s * 0.075, col);
+            }
+        }
         Deco::Stripes | Deco::Grid | Deco::Waves | Deco::Peaks => {}
     }
 }
@@ -1130,17 +1305,6 @@ mod tests {
 
     #[test]
     fn everything_is_readable_in_every_theme() {
-        let light = |c: Color32| {
-            let part = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
-        };
-        let contrast = |a: Color32, b: Color32| {
-            let (a, b) = (light(a), light(b));
-            (a.max(b) + 0.05) / (a.min(b) + 0.05)
-        };
         let apart = |a: Color32, b: Color32| {
             let d = |x: u8, y: u8| (f32::from(x) - f32::from(y)).powi(2);
             (d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())).sqrt()
@@ -1157,7 +1321,7 @@ mod tests {
                 ("music", p.music, p.bg2, 4.5),
                 ("red", p.red, p.bg2, 4.5),
             ] {
-                let found = contrast(ink, on);
+                let found = colour::contrast(ink, on);
                 if found < least {
                     wrong.push(format!("{}: {what} {found:.1}", t.name));
                 }

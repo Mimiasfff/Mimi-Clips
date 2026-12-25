@@ -1,3 +1,4 @@
+use crate::hold::Hold;
 use std::{
     collections::VecDeque,
     fs::{self, File},
@@ -109,6 +110,9 @@ pub fn init() {
     ENABLED.store(true, Ordering::Relaxed);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
+        if std::thread::current().name() == Some(crate::themes::store::TRYING) {
+            return;
+        }
         if let Some(loc) = panic.location() {
             let file = Path::new(loc.file()).file_name().unwrap_or_default().to_string_lossy();
             error("Crash", format!("Panic at {file} line {}", loc.line()));
@@ -134,7 +138,7 @@ pub fn missed() -> u64 {
     MISSED.load(Ordering::Relaxed)
 }
 pub fn snapshot(since: u64) -> Option<(u64, Vec<Entry>)> {
-    let h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let h = HISTORY.hold();
     (h.sequence != since).then(|| (h.sequence, h.lines.iter().cloned().collect()))
 }
 fn clean(s: &str) -> String {
@@ -150,7 +154,7 @@ fn record(level: Level, category: &'static str, message: &str) {
     let line: Arc<str> =
         format!("{}  {:5}  {:9}  {}", jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f"), level.name(), category, clean(message))
             .into();
-    let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = HISTORY.hold();
     h.push(Entry { level, line: line.clone() });
     if let Some(disk) = DISK.get()
         && disk.try_send(Job::Line(line)).is_err()
@@ -228,6 +232,19 @@ fn export_report(entries: &[Entry], total: u64, include_specs: bool, collect: im
         data.push_str(&collect());
     }
     data
+}
+
+pub fn this_pc() -> String {
+    #[cfg(windows)]
+    let system: Vec<String> =
+        specs::collect().lines().filter(|l| l.starts_with("Windows") || l.starts_with("GPU")).map(str::to_string).collect();
+    #[cfg(not(windows))]
+    let system = {
+        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let name = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux").trim_matches('"');
+        [format!("{}, {}", clean(name), if crate::config::is_wayland() { "Wayland" } else { "X11" })]
+    };
+    format!("MimiClip {BUILD}\n{}", system.join("\n"))
 }
 
 pub fn save(path: &Path, entries: &[Entry], total: u64, include_specs: bool) -> io::Result<()> {

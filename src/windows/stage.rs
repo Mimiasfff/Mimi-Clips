@@ -1,5 +1,6 @@
 use super::*;
 use crate::desktop::Monitor;
+use crate::hold::Hold;
 use std::io::Write;
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
@@ -9,7 +10,7 @@ const LENGTH: f64 = 15.5;
 static WINDOW: Mutex<Option<usize>> = Mutex::new(None);
 
 fn window() -> Option<usize> {
-    *WINDOW.lock().unwrap()
+    *WINDOW.hold()
 }
 
 pub fn screen() -> Option<Monitor> {
@@ -77,7 +78,7 @@ fn play(place: i32, stop: &AtomicBool) {
             empty,
         );
         ShowWindow(window, SW_SHOWNOACTIVATE);
-        *WINDOW.lock().unwrap() = Some(window as usize);
+        *WINDOW.hold() = Some(window as usize);
         let brush = |on| GetStockObject(if on { WHITE_BRUSH } else { BLACK_BRUSH });
         let mut step = 0;
         while !stop.load(Ordering::Relaxed) {

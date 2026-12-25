@@ -215,45 +215,32 @@ impl App {
         self.imports.job = Some(Job::start(items, mode, ctx.clone()));
     }
 
-    pub(super) fn import_banner(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn import_banner(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.cfg.import.suggest || self.imports.hidden || self.imports.job.is_some() {
-            return;
+            return false;
         }
         let found: Vec<&Summary> = self.imports.summary.iter().filter(|s| s.known && s.new > 0).collect();
         let n: usize = found.iter().map(|s| s.new).sum();
         if n == 0 {
-            return;
+            return false;
         }
         let names: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
         let text = format!("Bring {} into MimiClip? Found in {}.", clips(n), and_list(&names));
-        egui::Frame::new()
-            .fill(BG1())
-            .stroke(Stroke::new(1.0, LINE()))
-            .corner_radius(CornerRadius::same(R_MD))
-            .inner_margin(egui::Margin::symmetric(14, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::ghost_button(ui, "Don't ask again").clicked() {
-                            self.cfg.import.suggest = false;
-                            self.cfg.save();
-                            self.toast("You can import clips any time in Settings › Import", DIM());
-                        }
-                        if theme::ghost_button(ui, "Not now").clicked() {
-                            self.imports.hidden = true;
-                        }
-                        if theme::ghost_button(ui, "Import…").clicked() {
-                            self.view = View::Settings;
-                            self.settings_page = SettingsPage::Import;
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).font(font_semi(13.0))).truncate());
-                        });
-                    });
-                });
-            });
-        ui.add_space(12.0);
+        theme::banner(ui, &text, |ui| {
+            if theme::ghost_button(ui, "Don't ask again").clicked() {
+                self.cfg.import.suggest = false;
+                self.cfg.save();
+                self.toast("You can import clips any time in Settings › Import", DIM());
+            }
+            if theme::ghost_button(ui, "Not now").clicked() {
+                self.imports.hidden = true;
+            }
+            if theme::ghost_button(ui, "Import…").clicked() {
+                self.view = View::Settings;
+                self.settings_page = SettingsPage::Import;
+            }
+        });
+        true
     }
 
     pub(super) fn page_import(&mut self, ui: &mut egui::Ui) {
@@ -327,7 +314,7 @@ impl App {
                         if !games.is_empty() {
                             ui.label(RichText::new(games).font(font(12.0)).color(DIM()));
                         }
-                        ui.label(RichText::new(&s.root).font(mono(11.0)).color(FAINT()));
+                        ui.label(RichText::new(hide::text(&s.root)).font(mono(11.0)).color(FAINT()));
                     });
                 });
                 ui.add_space(6.0);

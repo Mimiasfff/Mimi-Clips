@@ -21,7 +21,7 @@ fn make_clip(dir: &Path) -> PathBuf {
 fn run_job(input: JobInput) -> Result<(PathBuf, u64), String> {
     let job = start(input, eframe::egui::Context::default());
     loop {
-        if let Some(r) = job.status.lock().unwrap().done.clone() {
+        if let Some(r) = job.status.hold().done.clone() {
             return r;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -70,6 +70,30 @@ fn export_real_clip() {
     println!("exported {bytes} bytes");
 }
 
+#[test]
+fn smaller_copies_keep_what_they_can() {
+    let made = |width, height, mbps: f64, secs: f64| {
+        let probe = Probe { width, height, fps: 60.0, duration: secs, bitrate: 24_000_000, audio_streams: 1, ..Default::default() };
+        let size = (secs * 3e6) as u64;
+        plan(
+            &settings(Preset::About { mb: secs * mbps / 8.0, most: 49.0 }),
+            &probe,
+            size,
+            &[(0.0, secs, Speed::Normal)],
+            &[1.0],
+            Codec::H264.efficiency(),
+        )
+    };
+    let shape = |p: &Plan| (p.width, p.height, p.fps.round());
+    let usual = made(1920, 1080, 8.0, 30.0);
+    assert_eq!(shape(&usual), (1920, 1080, 60.0));
+    assert!((27_000_000..30_000_000).contains(&usual.est_bytes), "{}", usual.est_bytes);
+    assert_eq!(usual.limit_bytes, Some(49_000_000), "a little more than planned is fine, it isn't made twice");
+    assert_eq!(shape(&made(2560, 1440, 8.0, 30.0)), (1920, 1080, 60.0));
+    assert_eq!(shape(&made(1920, 1080, 5.0, 30.0)), (1280, 720, 60.0));
+    assert!(made(1920, 1080, 8.0, 90.0).est_bytes <= 49_000_000, "long clips still fit");
+}
+
 fn overlay(image: PathBuf, x: f32, y: f32, size: f32, opacity: f32) -> ImageOverlay {
     ImageOverlay { label: "test".into(), image, aspect: 1.0, x, y, size, opacity }
 }
@@ -82,7 +106,7 @@ fn pictures_go_between_scaling_and_the_encoder_steps() {
     let p = plan(&s, &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
     assert!(!p.copy, "pictures need a re-encode");
     let whole = [(0.0, 10.0, crate::media::Speed::Normal)];
-    let chain = video_chain("[0:v:0]", &p, &whole, "format=nv12,hwupload", &[]);
+    let chain = video_chain("[0:v:0]", &p, &whole, "format=nv12,hwupload", &[], None);
     assert_eq!(
         chain,
         "[0:v:0]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000[b0];\
@@ -91,7 +115,7 @@ fn pictures_go_between_scaling_and_the_encoder_steps() {
          format=nv12,hwupload"
     );
     let bare = plan(&settings(Preset::Medium), &probe, 1, &[(0.0, 10.0, crate::media::Speed::Normal)], &[1.0], 1.0);
-    assert_eq!(video_chain("[vc]", &bare, &whole, "", &[]), "[vc]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000");
+    assert_eq!(video_chain("[vc]", &bare, &whole, "", &[], None), "[vc]scale=1920:1080:flags=lanczos,setsar=1,fps=60.000");
 }
 
 #[test]
@@ -215,13 +239,19 @@ fn export_pipeline() {
     use crate::media::Speed;
     let mut vertical = settings(Preset::Original);
     vertical.look.crop = Some(0.75);
-    for segments in [vec![(1., 1.5, Speed::Quarter)], vec![(0., 0.5, Speed::Normal), (1., 1.75, Speed::Half)]] {
+    let paces = [
+        vec![(1., 1.5, Speed::Quarter)],
+        vec![(0., 0.5, Speed::Normal), (1., 1.75, Speed::Half)],
+        vec![(1., 9., Speed::Four)],
+        vec![(0., 0.5, Speed::Normal), (0.5, 2.5, Speed::Double), (3., 5., Speed::Four)],
+    ];
+    for (i, segments) in paces.into_iter().enumerate() {
         let volumes = vec![1., 1.];
-        let slow = plan(&vertical, &probe, size, &segments, &volumes, 1.);
-        assert!(!slow.copy);
-        assert_eq!(slow.duration, 2.);
-        let out = dir.join(format!("slow-{}.mp4", segments.len()));
-        run_job(JobInput { src: src.clone(), out: out.clone(), plan: slow, segments, volumes, encoder: sw.clone(), fallback: None })
+        let paced = plan(&vertical, &probe, size, &segments, &volumes, 1.);
+        assert!(!paced.copy);
+        assert_eq!(paced.duration, 2.);
+        let out = dir.join(format!("paced-{i}.mp4"));
+        run_job(JobInput { src: src.clone(), out: out.clone(), plan: paced, segments, volumes, encoder: sw.clone(), fallback: None })
             .expect("portrait export");
         let result = crate::media::probe(&out).unwrap();
         assert_eq!((result.width, result.height, result.audio_streams), (1080, 1920, 1));
@@ -552,7 +582,7 @@ fn picture(path: &Path, t: f64, w: u32, h: u32) -> crate::media::RgbaFrame {
 }
 
 fn detail(f: &crate::media::RgbaFrame, x: usize, y: usize, w: usize, h: usize) -> f64 {
-    let at = |x: usize, y: usize| f64::from(f.data[(y * f.w + x) * 4]);
+    let at = |x: usize, y: usize| f64::from(f.data()[(y * f.w + x) * 4]);
     let steps = (y..y + h).flat_map(|y| (x..x + w - 1).map(move |x| (x, y)));
     steps.map(|(x, y)| (at(x + 1, y) - at(x, y)).abs()).sum::<f64>() / (w * h) as f64
 }
@@ -615,7 +645,7 @@ fn zoom_magnifies_the_chosen_spot_and_lets_go() {
     let s = ExportSettings { look, ..settings(Preset::High) };
     let white = |p: &Path, t: f64| {
         let f = picture(p, t, 640, 360);
-        f.data.as_chunks::<4>().0.iter().filter(|px| px[0] > 128).count() as f64 / 3200.0
+        f.data().as_chunks::<4>().0.iter().filter(|px| px[0] > 128).count() as f64 / 3200.0
     };
     let (whole, _) = bench.run(&s, &[(0.0, 4.0, Speed::Normal)], &[], "whole.mp4").unwrap();
     let sizes = [0.5, 2.0, 3.5].map(|t| white(&whole, t));
@@ -627,6 +657,31 @@ fn zoom_magnifies_the_chosen_spot_and_lets_go() {
     let slow = [(0.5, 1.0, Speed::Normal), (1.0, 2.0, Speed::Half)];
     let (cut, _) = bench.run(&s, &slow, &[], "cut.mp4").unwrap();
     assert!((white(&cut, 0.25) - 1.0).abs() < 0.1 && (white(&cut, 1.8) - 4.0).abs() < 0.3, "it follows cuts and slow motion");
+    let (fast, _) = bench.run(&s, &[(0.0, 4.0, Speed::Four)], &[], "fast.mp4").unwrap();
+    let sizes = [0.1, 0.5, 0.9].map(|t| white(&fast, t));
+    assert!(sizes[0] < 1.1 && (sizes[1] - 4.0).abs() < 0.3 && sizes[2] < 1.1, "and fast forward: {sizes:?}");
+    let made = crate::media::probe(&fast).unwrap();
+    assert!((made.duration - 1.0).abs() < 0.06 && (made.fps - 30.0).abs() < 0.1, "{made:?}");
+}
+
+#[test]
+fn sound_and_picture_stay_together_after_fast_forward() {
+    let flash = "color=c=black:s=320x180:r=30:d=8,drawbox=c=white:t=fill:enable='between(t,5,5.5)'";
+    let beep = "aevalsrc='0.3*sin(2*PI*1000*t)*between(t,5,5.5)':s=48000:d=8";
+    let Some(b) = Bench::new("together", &["-f", "lavfi", "-i", flash, "-f", "lavfi", "-i", beep]) else { return };
+    let at = |segments: &Segments, from: f64, to: f64| {
+        let (file, _) = b.run(&settings(Preset::High), segments, &[1.0], &format!("{}-{from}.mp4", segments.len())).unwrap();
+        let (gap, middle) = (0.06, (from + to) / 2.0);
+        for (t, bright) in [(from - gap, false), (from + gap, true), (to - gap, true), (to + gap, false)] {
+            assert_eq!(brightness_at(&file, t, 100, 100) > 128, bright, "the flash at {t} of {segments:?}");
+        }
+        let (before, during, after) =
+            (rms_db(&file, from - 0.3, from - gap), rms_db(&file, middle - 0.03, middle + 0.03), rms_db(&file, to + gap, to + 0.3));
+        assert!(during > -20.0 && before < during - 25.0 && after < during - 25.0, "{before} {during} {after} in {segments:?}");
+    };
+    at(&[(0.0, 4.0, Speed::Four), (4.0, 8.0, Speed::Normal)], 2.0, 2.5);
+    at(&[(0.0, 8.0, Speed::Double)], 2.5, 2.75);
+    at(&[(0.0, 2.0, Speed::Double), (2.0, 4.0, Speed::Four), (4.5, 8.0, Speed::Normal)], 2.0, 2.5);
 }
 
 #[test]
@@ -716,7 +771,7 @@ fn hdr_clips_come_out_with_normal_brightness() {
     let bright = |file: &Path| {
         let p = crate::media::probe(file).unwrap();
         let f = crate::media::frame_at(file, 0.4, 160, &p).unwrap();
-        let at = |x: usize| f64::from(f.data[(f.h / 2 * f.w + x) * 4 + 1]);
+        let at = |x: usize| f64::from(f.data()[(f.h / 2 * f.w + x) * 4 + 1]);
         [at(20), at(60), at(100), at(140)]
     };
     let levels = [50.0, 100.0, 300.0, 900.0].map(|n| (64.0 + 876.0 * pq(n)).round());
@@ -787,7 +842,7 @@ fn buttons_show_when_they_were_pressed() {
     let s = ExportSettings { look: Look { presses: Some(presses), ..Look::default() }, ..settings(Preset::High) };
     let seen = |file: &Path, t: f64| {
         let f = crate::media::frame_at(file, t, 640, &crate::media::probe(file).unwrap()).unwrap();
-        let at = |x: usize, y: usize| [0, 1, 2].map(|c| f.data[(y * f.w + x) * 4 + c]);
+        let at = |x: usize, y: usize| [0, 1, 2].map(|c| f.data()[(y * f.w + x) * 4 + c]);
         assert!(at(600, 340).iter().all(|c| *c < 40), "only the corner has buttons");
         let c = at(30, 30);
         (c[1] > 150 && c[0] < 100, c[0] > 90 && c[1] < 60)
@@ -800,6 +855,10 @@ fn buttons_show_when_they_were_pressed() {
     for (t, down) in [(0.3, true), (0.9, false), (2.4, true)] {
         assert_eq!(seen(&cut, t), (down, !down), "after cutting, at {t}");
     }
+    let (fast, _) = b.run(&s, &[(0.0, 6.0, Speed::Double)], &[], "fast.mp4").unwrap();
+    for (t, down) in [(0.3, false), (0.75, true), (1.6, false), (2.6, true)] {
+        assert_eq!(seen(&fast, t), (down, !down), "twice as fast, at {t}");
+    }
     let gif = GifSettings { width: 320, fps: 10, ..GifSettings::default() };
     let g = ExportSettings { gif: Some(gif), ..s };
     let (gif, _) = b.run(&g, &[(1.0, 2.0, Speed::Normal)], &[], "buttons.gif").unwrap();
@@ -809,6 +868,88 @@ fn buttons_show_when_they_were_pressed() {
         n.contains("buttons") && n.contains(&std::process::id().to_string()) && n.ends_with(".mkv")
     });
     assert_eq!(left.count(), 0, "the drawn layer is cleaned up");
+}
+
+#[test]
+fn captions_show_while_they_are_said() {
+    use crate::captions::{Captions, Line};
+    use crate::config::{Behind, CaptionLook};
+    let Some(b) = Bench::new("captions", &["-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=6"]) else { return };
+    let line = |start, end, text: &str, friend| Line { start, end, text: text.into(), friend };
+    let look = CaptionLook { mine: [0, 255, 0], friends: [255, 0, 0], behind: Behind::Nothing, size: 0.12, ..Default::default() };
+    let lines = vec![line(1.0, 2.0, "HELLO", false), line(1.5, 3.0, "THERE", true), line(4.5, 5.0, "BYE", false)];
+    let captions = Captions { look, lines, show: true };
+    let s = ExportSettings { look: Look { captions: Some(captions.clone()), ..Look::default() }, ..settings(Preset::High) };
+    let seen = |file: &Path, t: f64| {
+        let probe = crate::media::probe(file).unwrap();
+        let f = crate::media::frame_at(file, t, probe.width, &probe).unwrap();
+        let middle = |of: usize, not: usize| {
+            let rows: Vec<usize> =
+                f.data().as_chunks::<4>().0.iter().enumerate().filter(|(_, c)| c[of] > 130 && c[not] < 90).map(|(i, _)| i / f.w).collect();
+            (rows.len() > 60).then(|| rows.iter().sum::<usize>() as f32 / rows.len() as f32 / f.h as f32)
+        };
+        (middle(1, 0), middle(0, 1))
+    };
+    let (whole, _) = b.run(&s, &[(0.0, 6.0, Speed::Normal)], &[], "whole.mp4").unwrap();
+    for (t, mine, friend) in [
+        (0.5, false, false),
+        (0.95, false, false),
+        (1.05, true, false),
+        (1.7, true, true),
+        (2.5, false, true),
+        (3.5, false, false),
+        (4.7, true, false),
+    ] {
+        let (m, f) = seen(&whole, t);
+        assert_eq!((m.is_some(), f.is_some()), (mine, friend), "at {t}");
+    }
+    let (mine, friend) = seen(&whole, 1.7);
+    assert!(friend.unwrap() + 0.1 < mine.unwrap() && (0.8..0.93).contains(&mine.unwrap()), "one above the other: {friend:?} {mine:?}");
+    let (cut, _) = b.run(&s, &[(1.1, 1.4, Speed::Normal), (4.0, 6.0, Speed::Half)], &[], "cut.mp4").unwrap();
+    for (t, mine) in [(0.1, true), (0.5, false), (1.2, false), (1.45, true), (2.2, true), (2.4, false)] {
+        assert_eq!(seen(&cut, t).0.is_some(), mine, "after cutting, at {t}");
+    }
+    let mut tall = s.clone();
+    tall.look.crop = Some(0.5);
+    let (tall, _) = b.run(&tall, &[(0.5, 2.0, Speed::Normal)], &[], "tall.mp4").unwrap();
+    assert!((0.66..0.74).contains(&seen(&tall, 0.8).0.unwrap()), "higher up in a vertical video");
+    let g = ExportSettings { gif: Some(GifSettings { width: 320, fps: 10, ..GifSettings::default() }), ..s.clone() };
+    let (gif, _) = b.run(&g, &[(0.0, 2.0, Speed::Normal)], &[], "captions.gif").unwrap();
+    assert!(seen(&gif, 1.35).0.is_some() && seen(&gif, 0.5).0.is_none());
+    let left = std::fs::read_dir(crate::config::cache_dir()).unwrap().flatten();
+    let ours = format!("captions-{}-", std::process::id());
+    assert_eq!(left.filter(|e| e.file_name().to_string_lossy().starts_with(&ours)).count(), 0, "the drawn pictures are cleaned up");
+
+    let hidden = Look { captions: Some(Captions { show: false, ..captions.clone() }), ..Look::default() };
+    assert!(hidden.is_plain() && !s.look.is_plain(), "captions that are switched off don't cost a new encode");
+}
+
+#[test]
+#[ignore]
+fn pictures_of_captions_to_look_at() {
+    use crate::captions::{Captions, Line};
+    use crate::config::{Behind, CaptionLook};
+    let Ok(out) = std::env::var("MIMICLIP_PICTURES") else { return };
+    let source = "testsrc2=size=1920x1080:rate=30:duration=2,gblur=sigma=12,eq=saturation=0.6:brightness=-0.05";
+    let Some(b) = Bench::new("captions-look", &["-f", "lavfi", "-i", source]) else { return };
+    let line = |text: &str, friend| Line { start: 0.0, end: 2.0, text: text.into(), friend };
+    let lines = vec![
+        line("Okay, I'm going in behind the smoke, cover me while I plant the bomb over here", false),
+        line("Go go go, he's one shot! 你好 すごい Привет", true),
+    ];
+    for (name, crop, behind, capitals) in [
+        ("wide", None, Behind::Outline, false),
+        ("tall", Some(0.5), Behind::Outline, false),
+        ("box", None, Behind::Box, false),
+        ("capitals", Some(0.5), Behind::Box, true),
+    ] {
+        let captions = Captions { look: CaptionLook { behind, capitals, ..Default::default() }, lines: lines.clone(), show: true };
+        let s = ExportSettings { look: Look { captions: Some(captions), crop, ..Look::default() }, ..settings(Preset::High) };
+        let (file, _) = b.run(&s, &[(0.0, 2.0, Speed::Normal)], &[], &format!("{name}.mp4")).unwrap();
+        let probe = crate::media::probe(&file).unwrap();
+        let f = crate::media::frame_at(&file, 1.0, probe.width, &probe).unwrap();
+        image::save_buffer(Path::new(&out).join(format!("{name}.png")), f.data(), f.w as u32, f.h as u32, image::ColorType::Rgba8).unwrap();
+    }
 }
 
 #[test]
@@ -833,7 +974,7 @@ fn cuts_far_apart_show_the_right_moments() {
     run_job(input).unwrap();
     let made = crate::media::probe(&out).unwrap();
     assert!((made.duration - 2.0).abs() < 0.1 && made.audio_streams == 1, "{}", made.duration);
-    let level = |t: f64| f64::from(crate::media::frame_at(&out, t, 320, &made).unwrap().data[0]);
+    let level = |t: f64| f64::from(crate::media::frame_at(&out, t, 320, &made).unwrap().data()[0]);
     let expected = |t: f64| t * 10.0 * 255.0 / 219.0;
     for (at, from) in [(0.5, 1.5), (0.9, 1.9), (1.1, 18.1), (1.5, 18.5)] {
         assert!((level(at) - expected(from)).abs() < 6.0, "{at} s shows {} instead of {}", level(at), expected(from));
@@ -845,4 +986,21 @@ fn tempfile_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mimiclip-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn a_lossless_cut_keeps_the_names_of_its_tracks() {
+    let tone = ["-f", "lavfi", "-i", "sine=frequency=440:duration=4"];
+    let video = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4"];
+    let names = ["-map", "0:v", "-map", "1:a", "-map", "2:a", "-metadata:s:a:0", "title=Game", "-metadata:s:a:1", "title=Mic"];
+    let Some(bench) = Bench::new("names", &[&video[..], &tone, &tone, &names].concat()) else { return };
+    assert_eq!(bench.probe.audio_titles, ["Game", "Mic"]);
+    let (segments, volumes) = (vec![(0.0, 2.0, Speed::Normal)], vec![1.0, 1.0]);
+    let plan = plan(&settings(Preset::Original), &bench.probe, bench.size, &segments, &volumes, 1.0);
+    assert!(plan.copy);
+    let out = bench.dir.join("cut.mp4");
+    run_job(JobInput { src: bench.src.clone(), out: out.clone(), plan, segments, volumes, encoder: None, fallback: None }).unwrap();
+    let cut = crate::media::probe(&out).unwrap();
+    assert!((cut.duration - 2.0).abs() < 0.2, "{}", cut.duration);
+    assert_eq!(cut.audio_titles, ["Game", "Mic"]);
 }

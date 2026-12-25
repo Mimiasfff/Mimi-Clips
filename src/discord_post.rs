@@ -1,6 +1,9 @@
-use crate::curl::{self, quote};
+use crate::net::{Ask, BROKE_OFF};
+use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+
+const FREE: u64 = 10 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hook {
@@ -115,17 +118,25 @@ pub fn file_name(title: &str, ext: &str) -> String {
     format!("{}.{}", if stem.is_empty() { "clip" } else { stem }, if ext.is_empty() { "mp4" } else { &ext })
 }
 
-fn config(url: &str, payload: Option<&str>, file: Option<(&Path, &str)>) -> String {
-    let mut c = format!("url = {}\n", quote(url));
-    if let Some(p) = payload {
-        c += &format!("form-string = {}\n", quote(&format!("payload_json={p}")));
-    }
-    if let Some((path, name)) = file {
-        let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let part = format!("files[0]=@\"{}\";filename=\"{}\"", q(&path.to_string_lossy()), q(name));
-        c += &format!("form = {}\n", quote(&part));
-    }
-    c
+type Form = (String, Box<dyn Read + Send>, u64);
+
+fn form(payload: &str, file: Option<(&Path, &str)>) -> std::io::Result<Form> {
+    let edge = crate::phone::token()?;
+    let kind = format!("multipart/form-data; boundary={edge}");
+    let mut head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\r\n{payload}\r\n");
+    let tail = format!("--{edge}--\r\n");
+    let Some((path, name)) = file else {
+        head += &tail;
+        return Ok((kind, Box::new(Cursor::new(head.clone())), head.len() as u64));
+    };
+    let name: String = name.chars().filter(|c| !c.is_control() && *c != '"').collect();
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    head += &format!("--{edge}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n");
+    head += "Content-Type: application/octet-stream\r\n\r\n";
+    let tail = format!("\r\n{tail}");
+    let all = (head.len() + tail.len()) as u64 + size;
+    Ok((kind, Box::new(Cursor::new(head).chain(file.take(size)).chain(Cursor::new(tail))), all))
 }
 
 pub fn explain(code: u16, body: &str) -> String {
@@ -156,8 +167,18 @@ pub struct Posted {
     pub channel_id: String,
 }
 
-fn send(url: &str, https_only: bool, payload: &str, file: Option<(&Path, &str)>, cancel: &AtomicBool) -> Result<Posted, String> {
-    let (code, body) = curl::run(curl::command(https_only, 1800), &config(url, Some(payload), file), cancel, "Discord")?;
+fn send(url: &str, payload: &str, file: Option<(&Path, &str)>, cancel: &AtomicBool) -> Result<Posted, String> {
+    let (kind, body, size) = form(payload, file).map_err(|e| format!("The file couldn't be read: {e}"))?;
+    let ask = Ask::new("POST", url, 1800).body(&kind, body, size);
+    let ask = if file.is_some() { ask.header("Expect", "100-continue") } else { ask };
+    let (code, body) = ask.text("Discord", Some(cancel)).map_err(|e| {
+        let refused = size > FREE && e.contains(BROKE_OFF);
+        if refused {
+            "Discord hung up, so the file is probably too big for that channel. Pick a smaller size for it in Settings › Sharing.".into()
+        } else {
+            e
+        }
+    })?;
     if !(200..300).contains(&code) {
         return Err(explain(code, &body));
     }
@@ -167,7 +188,7 @@ fn send(url: &str, https_only: bool, payload: &str, file: Option<(&Path, &str)>,
 }
 
 pub fn post(hook: &Hook, payload: &str, file: Option<(&Path, &str)>, cancel: &AtomicBool) -> Result<Posted, String> {
-    send(&format!("{}?wait=true", hook.url()), true, payload, file, cancel).map_err(|e| hook.hide(&e))
+    send(&format!("{}?wait=true", hook.url()), payload, file, cancel).map_err(|e| hook.hide(&e))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -178,9 +199,7 @@ pub struct Info {
 }
 
 pub fn check(hook: &Hook) -> Result<Info, String> {
-    let never = AtomicBool::new(false);
-    let (code, body) =
-        curl::run(curl::command(true, 20), &config(&hook.url(), None, None), &never, "Discord").map_err(|e| hook.hide(&e))?;
+    let (code, body) = Ask::get(&hook.url(), 20).text("Discord", None).map_err(|e| hook.hide(&e))?;
     if code != 200 {
         return Err(explain(code, &body));
     }
@@ -258,11 +277,28 @@ mod tests {
     }
 
     #[test]
-    fn config_keeps_odd_paths_whole() {
-        let c = config("https://x", Some("{\"content\":\"a \\\"b\\\"\\n\"}"), Some((Path::new("C:\\a b\\c;d.mp4"), "c.mp4")));
-        assert!(c.contains("form-string = \"payload_json={\\\"content\\\":\\\"a \\\\\\\"b\\\\\\\"\\\\n\\\"}\""), "{c}");
-        assert!(c.contains("form = \"files[0]=@\\\"C:\\\\\\\\a b\\\\\\\\c;d.mp4\\\";filename=\\\"c.mp4\\\"\""), "{c}");
-        assert_eq!(c.lines().count(), 3);
+    fn a_form_keeps_odd_text_and_names_whole() {
+        let file = std::env::temp_dir().join(format!("mimiclip form; {}.mp4", std::process::id()));
+        std::fs::write(&file, "a\r\nvideo").unwrap();
+        let said = "{\"content\":\"a \\\"b\\\"\\n✨\"}";
+        let whole = |file: Option<(&Path, &str)>| {
+            let (kind, mut body, size) = form(said, file).unwrap();
+            let mut text = String::new();
+            body.read_to_string(&mut text).unwrap();
+            assert_eq!(text.len() as u64, size);
+            let edge = kind.strip_prefix("multipart/form-data; boundary=").unwrap().to_string();
+            assert!(edge.len() >= 16 && !said.contains(&edge));
+            text.replace(&edge, "EDGE")
+        };
+        let first = format!("--EDGE\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\r\n{said}\r\n--EDGE");
+        assert_eq!(whole(None), format!("{first}--\r\n"));
+        assert_eq!(
+            whole(Some((&file, "c\"\r\nX: é.mp4"))),
+            format!(
+                "{first}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"cX: é.mp4\"\r\nContent-Type: application/octet-stream\r\n\r\na\r\nvideo\r\n--EDGE--\r\n"
+            )
+        );
+        std::fs::remove_file(file).unwrap();
     }
 
     fn fake_discord(reply: &'static str) -> (u16, std::thread::JoinHandle<(String, Vec<u8>)>) {
@@ -314,7 +350,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let url = format!("http://127.0.0.1:{port}/api/webhooks/1/{TOKEN}?wait=true");
         let p = payload("Ace ✨ @everyone", "", Some("Pok_mon_ace_1v5.mp4"));
-        let posted = send(&url, false, &p, Some((&file, "Pok_mon_ace_1v5.mp4")), &never).unwrap();
+        let posted = send(&url, &p, Some((&file, "Pok_mon_ace_1v5.mp4")), &never).unwrap();
         assert_eq!((posted.message_id.as_str(), posted.channel_id.as_str()), ("11", "22"));
         let (head, body) = server.join().unwrap();
         let body = String::from_utf8_lossy(&body);
@@ -324,16 +360,36 @@ mod tests {
 
         let (port, server) = fake_discord("413 Payload Too Large\n{\"message\": \"Request entity too large\", \"code\": 40005}");
         let url = format!("http://127.0.0.1:{port}/api/webhooks/1/{TOKEN}?wait=true");
-        let err = send(&url, false, &p, Some((&file, "a.mp4")), &never).unwrap_err();
+        let err = send(&url, &p, Some((&file, "a.mp4")), &never).unwrap_err();
         assert!(err.starts_with("Too big"), "{err}");
         server.join().unwrap();
+
+        std::fs::File::create(&file).unwrap().set_len(FREE + 1).unwrap();
+        for hangs_up in [false, true] {
+            let (at, _) = crate::net::tests::pretend(move |_, s| {
+                if !hangs_up {
+                    crate::net::tests::reply(s, "413 Payload Too Large", "{}");
+                }
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            });
+            let err = send(&at, &p, Some((&file, "a.mp4")), &never).unwrap_err();
+            assert!(err.starts_with(if hangs_up { "Discord hung up" } else { "Too big" }) && err.contains("Pick a smaller size"), "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "asks Discord about a webhook that doesn't exist"]
+    fn discord_answers() {
+        let hook = Hook::parse(&format!("https://discord.com/api/webhooks/1/{TOKEN}")).unwrap();
+        let err = check(&hook).unwrap_err();
+        assert!(err.contains("webhook") && !err.contains(TOKEN), "{err}");
     }
 
     #[test]
     fn plain_links_are_refused() {
         let never = AtomicBool::new(false);
-        let err = send(&format!("http://127.0.0.1:9/api/webhooks/1/{TOKEN}"), true, "{}", None, &never).unwrap_err();
-        assert!(err.starts_with("Couldn't reach Discord"), "{err}");
+        let err = send(&format!("http://192.0.2.1/api/webhooks/1/{TOKEN}"), "{}", None, &never).unwrap_err();
+        assert_eq!(err, "Couldn't reach Discord (the link isn't safe)");
     }
 }

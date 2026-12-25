@@ -1,3 +1,4 @@
+use crate::hold::Hold;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
@@ -43,13 +44,11 @@ impl Share {
     }
 
     pub fn update(&self, f: impl FnOnce(&mut State)) {
-        if let Ok(mut s) = self.state.lock() {
-            f(&mut s);
-        }
+        f(&mut self.state.hold());
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().map_or_default(|s| s.clone())
+        self.state.hold().clone()
     }
 
     pub fn stopped(&self) -> bool {
@@ -179,10 +178,8 @@ fn handle(mut stream: TcpStream, token: &str, state: &Mutex<State>) -> std::io::
             write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
         Some("/") => {
-            let s = state.lock().map_or_default(|s| s.clone());
-            if let Ok(mut st) = state.lock() {
-                st.visits += 1;
-            }
+            let s = state.hold().clone();
+            state.hold().visits += 1;
             let body = page(&s);
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{SAFE}Connection: close\r\n\r\n",
@@ -195,7 +192,7 @@ fn handle(mut stream: TcpStream, token: &str, state: &Mutex<State>) -> std::io::
             Ok(())
         }
         Some(file) if file.starts_with("/clip.") => {
-            let Some(path) = state.lock().ok().and_then(|s| s.file.clone()) else { return simple(&mut stream, 404, req.head) };
+            let Some(path) = state.hold().file.clone() else { return simple(&mut stream, 404, req.head) };
             send_file(&mut stream, &path, &req, state)
         }
         _ => simple(&mut stream, 404, req.head),
@@ -280,7 +277,7 @@ fn send_file(stream: &mut TcpStream, path: &std::path::Path, req: &Request, stat
         head += &format!("Content-Range: bytes {start}-{end}/{size}\r\n");
     }
     if req.query.split('&').any(|q| q == "download") {
-        let title = state.lock().map_or_default(|s| s.title.clone());
+        let title = state.hold().title.clone();
         let ext = path.extension().map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
         head += &format!("Content-Disposition: {}\r\n", disposition(&title, &ext));
     }
@@ -300,9 +297,7 @@ fn send_file(stream: &mut TcpStream, path: &std::path::Path, req: &Request, stat
         }
         stream.write_all(&buf[..n])?;
         left -= n as u64;
-        if let Ok(mut s) = state.lock() {
-            s.sent += n as u64;
-        }
+        state.hold().sent += n as u64;
     }
     Ok(())
 }

@@ -1,13 +1,13 @@
-use crate::account::{Client, Json, Trouble};
-use crate::curl::{self, quote};
-use std::io::{Read, Seek, SeekFrom};
+use crate::account::{Client, Json, Trouble, WHO};
+use crate::net::{Ask, STOPPED};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const PIECE: u64 = 4 << 20;
 const TRIES: u32 = 6;
+const AT_ONCE: usize = 6;
 const TYPES: [&str; 5] = ["png", "jpg", "webp", "gif", "mp4"];
 
 pub fn folder() -> PathBuf {
@@ -23,14 +23,34 @@ pub fn name_of(url: &str) -> Option<&str> {
     (hex(id) && TYPES.contains(&kind) && hex(sign) && until.len() < 16 && until.bytes().all(|b| b.is_ascii_digit())).then_some(name)
 }
 
-fn slashes(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
 fn part(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     path.with_file_name(name)
+}
+
+pub fn forget(names: impl Iterator<Item = String>) {
+    let stays = |p: &PathBuf| std::fs::remove_file(p).is_err() && p.is_file();
+    let mut left: Vec<PathBuf> = names.map(|n| folder().join(n)).filter(stays).collect();
+    if left.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(250));
+            left.retain(stays);
+            if left.is_empty() {
+                break;
+            }
+        }
+    });
+}
+
+fn load(address: &str, to: &Path, most: u64, secs: u64, stop: Option<&AtomicBool>, tick: impl FnMut(u64)) -> Result<(), String> {
+    match Ask::get(address, secs).follow(3).quiet_for(30).save(WHO, &part(to), most, stop, tick)? {
+        (200, _) => Ok(()),
+        (code, _) => Err(format!("The server answered {code}")),
+    }
 }
 
 impl Client {
@@ -39,65 +59,23 @@ impl Client {
         Some(format!("{}/f/{}", self.server, url.split_once("/f/")?.1))
     }
 
-    fn downloads(&self, most: u64, most_secs: u32, wanted: &[(String, PathBuf)]) -> String {
-        let mut c = format!("globoff\nfail\nlocation\nmax-redirs = 3\nmax-filesize = {most}\nmax-time = {most_secs}\n");
-        if wanted.len() > 1 {
-            c += "parallel\nparallel-max = 6\nwrite-out = \"%{urlnum} %{exitcode}\\n\"\n";
-        }
-        for (address, to) in wanted {
-            c += &format!("url = {}\noutput = {}\n", quote(address), quote(&slashes(&part(to))));
-        }
-        c
-    }
-
-    fn load(&self, wanted: &[(String, PathBuf)], most: u64, most_secs: u32, cancel: &AtomicBool, tick: impl FnMut()) -> Option<curl::Said> {
-        let proto = if self.secure() { "=https" } else { "=http,https" };
-        let mut cmd = crate::process::command("curl");
-        cmd.args([
-            "-q",
-            "-s",
-            "--proto",
-            proto,
-            "--proto-redir",
-            proto,
-            "--connect-timeout",
-            "20",
-            "--speed-limit",
-            "1",
-            "--speed-time",
-            "30",
-        ])
-        .args(["-A", concat!("MimiClip/", env!("CARGO_PKG_VERSION")), "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-        curl::finish(cmd.spawn().ok()?, &self.downloads(most, most_secs, wanted), cancel, tick)
-    }
-
-    fn load_each(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
-        let load = |w| self.load(std::slice::from_ref(w), most, 120, &AtomicBool::new(false), || {}).is_some_and(|s| s.code == Some(0));
-        let mut good = vec![];
-        for some in wanted.chunks(6) {
-            std::thread::scope(|s| {
-                let going: Vec<_> = some.iter().map(|w| s.spawn(move || load(w))).collect();
-                good.extend(going.into_iter().map(|g| g.join().unwrap_or(false)));
-            });
-        }
-        good
-    }
-
-    fn load_all(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
-        static EACH: AtomicBool = AtomicBool::new(false);
-        if wanted.len() > 1 && !EACH.load(Ordering::Relaxed) {
-            let said = self.load(wanted, most, 120, &AtomicBool::new(false), || {}).map(|s| s.out).unwrap_or_default();
-            let ends: Vec<(usize, u32)> =
-                said.lines().filter_map(|l| l.split_once(' ').and_then(|(n, code)| Some((n.parse().ok()?, code.parse().ok()?)))).collect();
-            if !ends.is_empty() && ends.iter().all(|e| e.1 != 43) {
-                return (0..wanted.len()).map(|n| ends.contains(&(n, 0))).collect();
+    fn load_all(wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut good = vec![];
+            loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some((address, to)) = wanted.get(n) else { return good };
+                if load(address, to, most, 120, None, |_| {}).is_ok() {
+                    good.push(n);
+                }
             }
-            EACH.store(true, Ordering::Relaxed);
-        }
-        self.load_each(wanted, most)
+        };
+        let good: Vec<usize> = std::thread::scope(|s| {
+            let going: Vec<_> = (0..wanted.len().min(AT_ONCE)).map(|_| s.spawn(work)).collect();
+            going.into_iter().flat_map(|g| g.join().unwrap_or_default()).collect()
+        });
+        (0..wanted.len()).map(|n| good.contains(&n)).collect()
     }
 
     pub fn fetch(&self, wanted: &[(String, PathBuf)], most: u64) -> Vec<bool> {
@@ -106,7 +84,7 @@ impl Client {
         if asked.is_empty() {
             return vec![false; wanted.len()];
         }
-        let mut got = self.load_all(&asked, most).into_iter().zip(&asked).map(|(ok, (_, to))| settle(ok, to));
+        let mut got = Client::load_all(&asked, most).into_iter().zip(&asked).map(|(ok, (_, to))| settle(ok, to));
         known.iter().map(|k| k.is_some() && got.next().unwrap_or(false)).collect()
     }
 
@@ -114,23 +92,18 @@ impl Client {
         let address = self.file_address(url).ok_or("That file's address looks wrong.")?;
         let part = part(to);
         let _ = std::fs::remove_file(&part);
-        let got = self.load(&[(address, to.to_path_buf())], most, 1800, cancel, || {
-            done.store(std::fs::metadata(&part).map_or(0, |m| m.len()), Ordering::Relaxed);
-        });
-        if settle(got.is_some_and(|s| s.code == Some(0)), to) {
+        let got = load(&address, to, most, 1800, Some(cancel), |n| done.store(n, Ordering::Relaxed));
+        let why = got.as_ref().err().cloned();
+        if settle(got.is_ok(), to) {
             return Ok(());
         }
-        Err(if cancel.load(Ordering::Relaxed) { "Stopped" } else { "It couldn't be loaded. Check your internet and try again." }.into())
+        Err(why.filter(|w| w == STOPPED).unwrap_or_else(|| "It couldn't be loaded. Check your internet and try again.".into()))
     }
 
-    fn put(&self, id: &str, at: u64, piece: Option<&Path>, cancel: &AtomicBool) -> Result<Json, Trouble> {
-        let mut c = self.options(&format!("/v1/upload/{id}?at={at}"), false);
-        c += "header = \"Content-Type: application/octet-stream\"\nheader = \"Expect:\"\nrequest = \"PUT\"\n";
-        c += &match piece {
-            Some(p) => format!("upload-file = {}\n", quote(&slashes(p))),
-            None => "data = \"\"\n".to_string(),
-        };
-        self.ask(&c, 900, cancel)
+    fn put(&self, id: &str, at: u64, piece: Vec<u8>, cancel: &AtomicBool) -> Result<Json, Trouble> {
+        let size = piece.len() as u64;
+        let ask = self.at("PUT", &format!("/v1/upload/{id}?at={at}"), 900);
+        self.hear(ask.body("application/octet-stream", Cursor::new(piece), size), Some(cancel))
     }
 
     pub fn upload(&self, what: &str, path: &Path, cancel: &AtomicBool, done: &AtomicU64) -> Result<String, Trouble> {
@@ -143,19 +116,17 @@ impl Client {
             .filter(|i| crate::account::valid_key(i))
             .ok_or_else(|| Trouble::from("The upload didn't start.".to_string()))?;
         let room = up["piece"].as_u64().unwrap_or(PIECE).clamp(1, PIECE);
-        let piece = Piece::new(id).map_err(gone)?;
         let (mut at, mut tries) = (0, 0);
         loop {
             file.seek(SeekFrom::Start(at)).map_err(gone)?;
-            let mut out = std::fs::File::create(&piece.0).map_err(gone)?;
-            std::io::copy(&mut (&mut file).take(room), &mut out).map_err(gone)?;
-            drop(out);
-            let answer = self.put(id, at, Some(&piece.0), cancel).or_else(|e| {
+            let mut piece = Vec::new();
+            (&mut file).take(room).read_to_end(&mut piece).map_err(gone)?;
+            let answer = self.put(id, at, piece, cancel).or_else(|e| {
                 if cancel.load(Ordering::Relaxed) || tries >= TRIES || !matches!(e.code.as_str(), "offline" | "server" | "busy" | "slow") {
                     return Err(e);
                 }
                 pause(Duration::from_secs(2 << tries.min(4)), cancel);
-                self.put(id, at, None, cancel).or(Ok(serde_json::json!({ "have": at })))
+                self.put(id, at, vec![], cancel).or(Ok(serde_json::json!({ "have": at })))
             })?;
             let have = answer["have"].as_u64().unwrap_or(0);
             done.store(have, Ordering::Relaxed);
@@ -172,13 +143,12 @@ impl Client {
 
     pub fn save(&self, path: &str, to: &Path) -> Result<(), Trouble> {
         let part = part(to);
-        let config = self.options(path, false) + &format!("globoff\noutput = {}\n", quote(&slashes(&part)));
-        let saved = self.reach(&config, 900, &AtomicBool::new(false)).and_then(|(code, _)| {
+        let asked = self.at("GET", path, 900).save(WHO, &part, u64::MAX, None, |_| {});
+        let saved = asked.map_err(Trouble::from).and_then(|(code, said)| {
             if code == 200 {
                 return std::fs::rename(&part, to).map_err(|e| format!("The file couldn't be written: {e}").into());
             }
-            let said = std::fs::read(&part).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-            Err(crate::account::refusal(code, &said))
+            Err(crate::account::refusal(code, &serde_json::from_str(&said).unwrap_or_default()))
         });
         if saved.is_err() {
             let _ = std::fs::remove_file(&part);
@@ -211,23 +181,7 @@ fn pause(time: Duration, cancel: &AtomicBool) {
     }
 }
 
-struct Piece(PathBuf);
-
-impl Piece {
-    fn new(id: &str) -> std::io::Result<Piece> {
-        let dir = folder();
-        std::fs::create_dir_all(&dir)?;
-        Ok(Piece(dir.join(format!("{id}.piece"))))
-    }
-}
-
-impl Drop for Piece {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-pub fn trim(dir: &Path, most: u64) -> u64 {
+pub fn trim(dir: &Path, most: u64, used: &[PathBuf]) -> u64 {
     let Ok(files) = std::fs::read_dir(dir) else { return 0 };
     let mut all: Vec<_> = files
         .flatten()
@@ -236,7 +190,7 @@ pub fn trim(dir: &Path, most: u64) -> u64 {
     all.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut kept = 0;
     for (_, size, path) in all {
-        if kept + size > most && std::fs::remove_file(&path).is_ok() {
+        if kept + size > most && !used.contains(&path) && std::fs::remove_file(&path).is_ok() {
             continue;
         }
         kept += size;
@@ -247,6 +201,7 @@ pub fn trim(dir: &Path, most: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::tests::{pretend, reply};
 
     #[test]
     fn only_real_file_links_are_followed() {
@@ -271,45 +226,52 @@ mod tests {
     }
 
     #[test]
-    fn a_download_list_never_carries_the_sign_in() {
-        let one = ("https://mine.example/f/a".to_string(), PathBuf::from("C:\\a \"b\"\\c.png"));
-        let c = Client::new("https://mine.example").downloads(5, 6, &[one.clone(), one.clone()]);
-        assert!(!Client::new("https://mine.example").downloads(5, 6, &[one]).contains("write-out"));
-        assert!(!c.contains("Authorization"));
-        assert!(c.ends_with("url = \"https://mine.example/f/a\"\noutput = \"C:/a \\\"b\\\"/c.png.part\"\n"), "{c}");
-        assert!(c.contains("max-filesize = 5\n") && c.contains("write-out = \"%{urlnum} %{exitcode}\\n\"\n"));
+    fn pictures_load_together_without_the_sign_in() {
+        let link = |i: u32| format!("/f/{i:032x}.png?u=1800000000&s={}", "0f".repeat(16));
+        let gone = link(3);
+        let (at, asked) = pretend(move |head, s| {
+            let path = head.split(' ').nth(1).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            reply(s, if path == gone { "404 Not Found" } else { "200 OK" }, path);
+        });
+        let client = Client::signed_in(&at);
+        let dir = std::env::temp_dir().join(format!("mimiclip-together-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wanted: Vec<_> = (0..20).map(|i| (format!("https://other.example{}", link(i)), dir.join(format!("{i}.png")))).collect();
+        wanted[7].0 = format!("{}/v1/me", client.server);
+        let there: Vec<bool> = (0..20).map(|i| i != 3 && i != 7).collect();
+        assert_eq!(client.fetch(&wanted, 1000), there);
+        for ((url, to), there) in wanted.iter().zip(there) {
+            assert_eq!(std::fs::read_to_string(to).is_ok_and(|text| url.ends_with(&text)), there);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 18, "no halves are left behind");
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert!(asked.len() == 19 && !asked.iter().any(|(_, head)| head.contains("secret") || head.contains("/v1/me")));
+        let lines: std::collections::HashSet<u16> = asked.iter().map(|a| a.0).collect();
+        assert!((2..=AT_ONCE).contains(&lines.len()), "{} connections", lines.len());
+        assert_eq!(client.fetch(&wanted[..1], 10), [false], "too big");
+
+        let (stop, done, to) = (AtomicBool::new(false), AtomicU64::new(0), dir.join("clip.png"));
+        client.download(&wanted[0].0, &to, 1000, &stop, &done).unwrap();
+        assert_eq!(done.load(Ordering::Relaxed), std::fs::metadata(&to).unwrap().len());
+        assert!(client.download(&wanted[3].0, &to, 1000, &stop, &done).unwrap_err().starts_with("It couldn't be loaded."));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn pictures_load_together_and_one_by_one() {
-        use std::io::Write;
-        let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = Client::new(&format!("http://{}", there.local_addr().unwrap()));
-        std::thread::spawn(move || {
-            for mut caller in there.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let mut asked = [0; 1024];
-                    let n = caller.read(&mut asked).unwrap_or(0);
-                    let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
-                    let path = asked.split(' ').nth(1).unwrap_or_default();
-                    let status = if path.ends_with("gone") { "404 Not Found" } else { "200 OK" };
-                    let _ = write!(caller, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{path}", path.len());
-                });
-            }
+    fn a_saved_file_is_whole_or_says_why() {
+        let (at, asked) = pretend(|head, s| match head.contains("/export ") {
+            true => reply(s, "200 OK", "everything"),
+            false => reply(s, "403 Forbidden", r#"{"error":"password","message":"Sign in again first."}"#),
         });
-        let dir = std::env::temp_dir().join(format!("mimiclip-together-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let wanted: Vec<_> = (0..8)
-            .map(|i| if i == 3 { "gone".to_string() } else { format!("p{i}") })
-            .map(|n| (format!("{}/f/{n}", client.server), dir.join(n)))
-            .collect();
-        for got in [Client::load_all, Client::load_each].map(|how| how(&client, &wanted, 1000)) {
-            assert_eq!(got, (0..8).map(|i| i != 3).collect::<Vec<_>>());
-            for (url, to) in wanted.iter().filter(|w| !w.0.ends_with("gone")) {
-                assert!(url.ends_with(&std::fs::read_to_string(part(to)).unwrap()));
-            }
-        }
-        std::fs::remove_dir_all(dir).unwrap();
+        let client = Client::signed_in(&at);
+        let to = std::env::temp_dir().join(format!("mimiclip-export-{}", std::process::id()));
+        assert_eq!(client.save("/v1/no", &to).unwrap_err().message, "Sign in again first.");
+        assert!(!to.exists() && !part(&to).exists());
+        client.save("/v1/export", &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "everything");
+        assert!(asked.try_iter().all(|(_, head)| head.contains("Bearer secret")));
+        std::fs::remove_file(to).unwrap();
     }
 
     #[test]
@@ -352,10 +314,11 @@ mod tests {
             f.set_len(1000).unwrap();
             f.set_modified(now - Duration::from_secs(age)).unwrap();
         }
-        assert_eq!(trim(&dir, 5000), 3000);
-        assert_eq!(trim(&dir, 2500), 2000);
+        assert_eq!(trim(&dir, 5000, &[]), 3000);
+        assert_eq!(trim(&dir, 2500, &[]), 2000);
         assert!(dir.join("new").exists() && dir.join("mid").exists() && !dir.join("old").exists());
-        assert_eq!(trim(&dir, 0), 0);
+        assert_eq!(trim(&dir, 0, &[dir.join("mid")]), 1000, "a clip that's being used stays");
+        assert_eq!(trim(&dir, 0, &[]), 0);
         std::fs::remove_dir(dir).unwrap();
     }
 }

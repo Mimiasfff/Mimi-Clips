@@ -1,4 +1,5 @@
 use crate::config::WebcamSettings;
+use crate::hold::Hold;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
@@ -154,7 +155,7 @@ impl CamRecorder {
         }
         self.child = None;
         let quick = self.since.is_some_and(|s| s.elapsed() < Duration::from_secs(5));
-        let said = self.errors.lock().map_or_default(|e| e.join(" "));
+        let said = self.errors.hold().join(" ");
         crate::diagnostics::warn("Webcam", format!("The camera stopped: {}", crate::diagnostics::failure(&said)));
         if quick && !self.plain {
             self.plain = true;
@@ -181,9 +182,7 @@ impl CamRecorder {
             self.retry_at = Some(Instant::now() + Duration::from_secs(60));
             return;
         }
-        if let Ok(mut k) = self.keep.lock() {
-            k.secs = f64::from(keep_secs);
-        }
+        self.keep.hold().secs = f64::from(keep_secs);
         let height = height.clamp(240, 1080);
         let mut cmd = crate::process::command("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
@@ -209,11 +208,10 @@ impl CamRecorder {
                     let keep = errors.clone();
                     std::thread::spawn(move || {
                         for line in crate::process::lines(err) {
-                            if let Ok(mut k) = keep.lock() {
-                                k.push(line.trim().to_string());
-                                let extra = k.len().saturating_sub(3);
-                                k.drain(..extra);
-                            }
+                            let mut k = keep.hold();
+                            k.push(line.trim().to_string());
+                            let extra = k.len().saturating_sub(3);
+                            k.drain(..extra);
                         }
                     });
                 }
@@ -242,16 +240,14 @@ impl CamRecorder {
                 if watch.upgrade().is_none() {
                     break;
                 }
-                let cutoff = keep.lock().map_or(0.0, |k| k.cutoff(now()));
+                let cutoff = keep.hold().cutoff(now());
                 prune(&dir, cutoff, &mut gone);
             }
         });
     }
 
     pub fn keep(&self, secs: u32, hold: Option<f64>) {
-        if let Ok(mut k) = self.keep.lock() {
-            *k = Keep { secs: f64::from(secs), hold };
-        }
+        *self.keep.hold() = Keep { secs: f64::from(secs), hold };
     }
 
     fn kill(&mut self) {

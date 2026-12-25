@@ -1,4 +1,5 @@
 use crate::config::ControllerSettings;
+use crate::hold::Hold;
 use crate::hotkeys::Command;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
@@ -106,8 +107,9 @@ pub enum Family {
     PlayStation,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
+    #[default]
     Save,
     SaveShort,
     Mark,
@@ -240,9 +242,7 @@ impl Controller {
     }
 
     pub fn set(&self, settings: &ControllerSettings) {
-        if let Ok(mut s) = self.shared.settings.lock() {
-            *s = settings.clone();
-        }
+        *self.shared.settings.hold() = settings.clone();
         self.thread.unpark();
     }
 
@@ -262,7 +262,7 @@ impl Controller {
     }
 
     pub fn pads(&self) -> Vec<Pad> {
-        self.shared.pads.lock().map_or_default(|p| p.clone())
+        self.shared.pads.hold().clone()
     }
 
     pub fn capture(&self, on: bool) {
@@ -280,7 +280,7 @@ fn run(s: &Shared, tx: &Sender<Command>, ctx: &Context) {
     let mut combos = Combos::default();
     let mut rumble_until: Option<Instant> = None;
     loop {
-        let settings = s.settings.lock().map_or_default(|g| g.clone());
+        let settings = s.settings.hold().clone();
         if !settings.enabled && !s.watched.load(Ordering::Relaxed) {
             if rumble_until.take().is_some() {
                 pads.rumble(false);
@@ -288,27 +288,25 @@ fn run(s: &Shared, tx: &Sender<Command>, ctx: &Context) {
             pads = backend::Pads::default();
             combos = Combos::default();
             s.held.store(0, Ordering::Relaxed);
-            if let Ok(mut p) = s.pads.lock() {
-                p.clear();
-            }
+            s.pads.hold().clear();
             std::thread::park();
             continue;
         }
         let now = Instant::now();
         let held = pads.poll(now);
         let seen = pads.list();
-        if let Ok(mut p) = s.pads.lock()
-            && *p != seen
-        {
-            for pad in seen.iter().filter(|pad| !p.contains(pad)) {
+        let mut known = s.pads.hold();
+        if *known != seen {
+            for pad in seen.iter().filter(|pad| !known.contains(pad)) {
                 crate::diagnostics::info(
                     "Controller",
                     format!("Found {}{}", pad.name, if pad.readable { "" } else { ", but can't read it" }),
                 );
             }
-            *p = seen;
+            *known = seen;
             ctx.request_repaint();
         }
+        drop(known);
         if s.held.swap(held, Ordering::Relaxed) != held && s.capturing.load(Ordering::Relaxed) {
             ctx.request_repaint();
         }

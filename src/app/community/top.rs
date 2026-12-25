@@ -37,7 +37,7 @@ pub(super) fn hours(n: u32) -> String {
 }
 
 fn tile(ui: &egui::Ui, pics: &mut Pictures, game: &TopGame, rect: Rect, col: Color32, look: &Look) {
-    let round = CornerRadius::same((rect.width() * 0.22) as u8);
+    let round = theme::corner((rect.width() * 0.22) as u8);
     let picture = match &game.file {
         Some(file) => pics.local(file, Size::Face),
         None => pics.get(game.picture.as_ref().filter(|_| look.pictures), Size::Face),
@@ -271,7 +271,7 @@ impl App {
                     theme::named(&r, &format!("Add {}", g.name));
                     if ui.is_rect_visible(rect) {
                         if r.hovered() || r.has_focus() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(R_SM), BG3());
+                            ui.painter().rect_filled(rect, theme::corner(R_SM), BG3());
                         }
                         let art = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(24.0));
                         let shown = TopGame { name: g.name.clone(), file: g.icon.clone(), ..Default::default() };
