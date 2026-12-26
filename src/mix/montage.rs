@@ -174,7 +174,7 @@ impl Montage {
         };
         let tone = crate::hdr::to_normal(p.film.probe.hdr);
         let picture = format!(
-            "[0:v:0]{},{tone}setsar=1,fps={:.3},tpad=stop_mode=clone:stop=-1{},{}[vout]",
+            "[0:v:0]{},{tone}setsar=1,fps={:.3},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}{},{}[vout]",
             fitted(w, h, self.look.fills),
             q.fps,
             fades("fade"),
@@ -186,7 +186,7 @@ impl Montage {
             _ => format!("anullsrc=r=48000:cl=stereo,atrim=duration={secs:.6}[aout]"),
         };
         cmd.args(["-filter_complex", &format!("{picture};{sound}"), "-map", "[vout]"]).args(&args.codec);
-        cmd.args(["-frames:v", &frames.to_string(), "-an"]).arg(&to.video.0);
+        cmd.arg("-an").arg(&to.video.0);
         cmd.args(["-map", "[aout]", "-c:a", "pcm_s16le"]).arg(&to.sound.0);
         cmd
     }
