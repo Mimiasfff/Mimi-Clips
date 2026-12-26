@@ -47,6 +47,7 @@ pub(in crate::app) struct Playing {
     mine: bool,
     full: Full,
     room: Vec2,
+    high: f32,
     pub over: [String; 2],
 }
 
@@ -155,6 +156,7 @@ impl Playing {
             mine: false,
             full: Full::default(),
             room: Vec2::ZERO,
+            high: 0.0,
             over: Default::default(),
         })
     }
@@ -177,6 +179,7 @@ impl Playing {
             mine: true,
             full: Full::default(),
             room: Vec2::ZERO,
+            high: 0.0,
             over: Default::default(),
         }
     }
@@ -334,7 +337,8 @@ impl Playing {
             return full::area(&ctx).show(&ctx, |ui| self.show_full(ui, volume, cover)).inner;
         }
         let top = ui.cursor().top();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, (width / self.aspect).min(most_high)), Sense::click());
+        self.high = (width / self.aspect).min(most_high);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, self.high), Sense::click());
         let ready = self.picture(ui, rect, resp, *volume, cover);
         let changed = ready && self.controls(ui, volume);
         self.room = Vec2::new(width, ui.cursor().top() - top);
@@ -699,12 +703,12 @@ impl App {
         match o.post.kind.as_str() {
             "clip" => {
                 if let Some(c) = &mut o.clip {
-                    bends = Some(tall);
                     if c.is_full() {
                         c.over = [format!("{} · {}", share::title(&o.post), o.post.by.shown()), String::new()];
                     }
                     let cover = self.community.pics.get(o.post.cover.as_ref().filter(|_| look.pictures).map(|f| &f.url), Size::Card);
                     asks.volume = c.show(ui, (width, tall), &mut self.cfg.account.volume, &Cover::of(cover, look));
+                    bends = Some(c.high);
                 } else {
                     note(ui, "This clip isn't available any more.");
                 }

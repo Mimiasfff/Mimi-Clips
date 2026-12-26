@@ -29,6 +29,7 @@ struct Screen {
     focused: bool,
     secrets: Vec<String>,
     leaks: Vec<String>,
+    again: u32,
 }
 
 fn written<'a>(shape: &'a egui::Shape, all: &mut Vec<&'a str>) {
@@ -77,6 +78,7 @@ impl Screen {
             focused: true,
             secrets: Vec::new(),
             leaks: Vec::new(),
+            again: 0,
         };
         s.run(4);
         s
@@ -102,7 +104,10 @@ impl Screen {
             texts.retain(|t| self.secrets.iter().any(|s| t.contains(s)));
             self.leaks.extend(texts.into_iter().map(str::to_string));
         }
-        for c in &out.platform_output.commands {
+        let told = &out.platform_output;
+        self.again = if told.num_completed_passes > 1 { self.again + 1 } else { 0 };
+        assert!(self.again < 40, "everything is laid out twice on every frame: {:?}", told.request_discard_reasons);
+        for c in &told.commands {
             match c {
                 egui::OutputCommand::CopyImage(p) => self.copied.push(p.resolution()),
                 egui::OutputCommand::CopyText(t) => self.texts.push(t.clone()),
