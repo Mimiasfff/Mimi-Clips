@@ -88,7 +88,7 @@ fn a_beta_key_brings_private_betas() {
     s.until("the invite code field", |s| s.entry("Empty uses your beta key").is_some());
     s.field("Empty uses your beta key", "MIMI-1234");
     s.reach("Create account");
-    s.sees("You need an invite code to make an account right now.");
+    s.sees("That invite code doesn't work.");
     s.field("Invite code", " ");
     s.reach("Create account");
     s.until("being signed in", |s| s.app.client().is_some());
@@ -377,4 +377,40 @@ fn accounts_are_switched_saved_and_found_again() {
     s.sees("Posts");
     let left = Shelf::load();
     assert!(left.others.is_empty() && left.kept.is_empty(), "nothing is left of what was forgotten");
+}
+
+#[test]
+#[ignore = "needs the account server running at MIMICLIP_TEST_SERVER with two accounts for each PC, and a test profile"]
+fn accounts_from_the_website_work_here() {
+    let word = "made up for this test 1";
+    let server = std::env::var("MIMICLIP_TEST_SERVER").unwrap();
+    let open = Client::new(&server);
+    for name in ["wren", "robin", "jay"] {
+        let body = json!({ "name": name, "key": account::password_key(name, word), "born": "1999-04" });
+        let ask = open.at("POST", "/join", 30).header("Origin", server.clone()).json(body.to_string());
+        assert_eq!(account::recovery(&open.hear(ask, None).unwrap()).len(), 10);
+    }
+    let mut s = Screen::open();
+    let enter = |s: &mut Screen, name: &str| {
+        s.field("Username", name);
+        s.field("Password", word);
+        s.click("Sign in");
+    };
+    let is = |s: &mut Screen, name: &str| s.until(name, |s| s.app.account().is_some_and(|a| a.name == name) && !s.app.accounts.busy());
+    let menu = |s: &mut Screen, name: &str, what: &str| {
+        s.click(&format!("{name}'s picture"));
+        s.click(what);
+    };
+    s.click("Sign in to Community");
+    enter(&mut s, "Wren");
+    is(&mut s, "wren");
+    s.until("this PC to count", |s| s.app.accounts.me.as_ref().is_some_and(|m| m.recovery_left == 10 && m.pc == Some(true)));
+    menu(&mut s, "wren", "Add another account");
+    enter(&mut s, "robin");
+    is(&mut s, "robin");
+    menu(&mut s, "robin", "Sign out");
+    s.until("being signed out", |s| s.app.account().is_none());
+    enter(&mut s, "jay");
+    s.sees("You can make 2 accounts on one PC, and this one already has that many. Sign in to one of them instead.");
+    assert!(s.app.account().is_none());
 }

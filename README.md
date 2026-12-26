@@ -2,8 +2,9 @@
   <img src="assets/brand/mimi-kitty.png" width="96" alt="">
   <h1>MimiClip</h1>
   <p><strong>Save the last minute of your game on Windows or Linux.</strong><br>
-  Press <kbd>Alt</kbd> + <kbd>F10</kbd> to keep a replay, cut it down and mix the audio before you share it.</p>
-  <p><a href="#install">Install</a> · <a href="#first-clip">First clip</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose">Report a bug</a></p>
+  Press <kbd>Alt</kbd> + <kbd>F10</kbd> to keep a replay, cut it down and mix the audio.<br>
+  Then share it anywhere, or with your friends in the built-in <a href="#community">community</a>.</p>
+  <p><a href="#install">Install</a> · <a href="#first-clip">First clip</a> · <a href="#community">Community</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose">Report a bug</a></p>
   <p><img src="docs/editor.png" alt="MimiClip editing a VALORANT clip with two timeline sections, a moment marker and separate Game, Chat, Mic and Music controls"></p>
   <p><sub>Windows x64 · Wayland · X11 &nbsp; · &nbsp; Rust and egui &nbsp; · &nbsp; GPL-3.0-or-later</sub></p>
 </div>
@@ -33,16 +34,7 @@
 
 Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, clipping by voice, the webcam layer, the button overlay, automatic clips, loud moments, mic noise removal, lowering sound under voices and the seasonal look are off until you turn them on. After an update, a blinking blue light shows you which settings are new.
 
-You never need an account. If you want one, it's free, and turns on two more things. Open **Community** to sign in or see whether you need an invite. **Settings → Account** hides both of them again.
-
-- **Community:** a profile with your own pictures, colours, badges, links and top 5 games, a user ID you can change, friends, messages, group chats, and posts with clips, screenshots, setups and configs, with likes and comments. Paste pictures into a message or send any video from your PC. You can cut a clip before you post it, and you choose who sees each post and who can comment. A watch link plays a posted clip in any browser and inside Discord, without an account. The [community rules](https://mimiasfff.xyz/rules) apply.
-- **Clip Together:** when one person in your group saves a clip, everyone's MimiClip saves the same moment from their own screen.
-
-You get 10 recovery codes when you sign up. Keep them somewhere safe, because each one can set a new password if you forget yours. In **Settings → Account** you can add two-step sign-in with an authenticator app, Windows Hello or codes by email, and sign in to a second account.
-
-A posted clip is removed after 14 days if nobody else opened, liked or commented on it. MimiClip reminds you 3 days before, so you can keep it. The file on your PC always stays.
-
-Click your picture in the top left to view your saved profile. Choose **Edit profile** to make changes or **Close** to return to your clip. To hide your name and picture from the sidebar, turn off **Show my name and profile picture in the sidebar** in **Settings → Account → Looks**.
+Only Clip Together and the [community](#community) need an account, and it's free.
 
 Pick one of 55 themes in **Settings → Themes**, or choose **Build a theme** to start from any of them and set your own colours, shapes and decorations. **Seasons**, on the same page, changes the whole look or just the decorations with the time of year. Your own theme is back as soon as you switch it off. Your themes are small `.css` scripts that can only change how MimiClip looks. Save as many as you like, post one under **Community → Themes**, or use one somebody else made.
 
@@ -118,7 +110,6 @@ On Windows, MimiClip can look out for something in any game. In **Settings → A
 
 If you stream, MimiClip hides friends, messages, codes and your own name while OBS, Streamlabs, XSplit or another streaming program is open. **Show it anyway** uncovers a page until you leave it. **Settings → General → Streamer mode** switches it off or keeps it on all the time.
 
-You don't have to wait for your friends to send their clips. Right-click yours and pick **Ask for their angle…**. They get a message with a button that finds their clip of that moment and sends it, and it opens in **All angles** next to yours. You both need an account for that.
 
 To add captions, open a clip and use **Captions** on the **Edit** tab. MimiClip needs a speech model for that and asks before it downloads one. If your microphone and voice chat are recorded on their own tracks, your friends' words get their own colour.
 
@@ -136,6 +127,32 @@ Clips from another app can come along too. Open **Settings → Import** to see w
 Use Ctrl+click to pick individual clips or Shift+click for a range. On Windows or Wayland, drag a clip into another app or use **Copy**. On X11, use **Show in folder** to share a file.
 
 </details>
+
+## Community
+
+Show your clips to friends, talk about them and record the next one together, all inside MimiClip. It's free, and you only need an account for this part.
+
+![MimiClip's Community page with VALORANT clips from friends, their likes and comments](docs/community.png)
+
+1. Create your account at **[mimiclip.cc](https://mimiclip.cc/join)**, or in MimiClip under **Community → Create an account**. If new accounts need an invite code at the moment, you're asked for one there.
+2. Keep your 10 recovery codes somewhere safe. If you ever forget your password, any of them sets a new one, and each works once.
+3. Open **Community** in MimiClip and sign in.
+
+| With your friends | With everyone |
+| --- | --- |
+| Chat one to one or with up to 20 people. Paste a picture or send any video from your PC. | Post clips, screenshots, setups and configs, and get likes and comments. |
+| Start a **Clip Together** group. When one of you saves a clip, everyone's MimiClip saves the same moment from their own screen. | Cut a clip before you post it, tag who was there, and choose who sees it and who can comment. |
+| Right-click a clip and pick **Ask for their angle…**. Your friends get a button that finds their clip of that moment and sends it, and it opens in **All angles** next to yours. | Copy a watch link. It plays your clip in any browser and right inside Discord, without an account. |
+| See who's online and what they're up to. | Find clips from your own matches that other people posted, in Counter-Strike 2, Dota 2 and Rocket League. |
+| Make your profile yours, with pictures, colours, badges, links, your top 5 games and a user ID you can change. | Post a theme you built, or use one somebody else made, under **Community → Themes**. |
+
+**Your password is never sent.** MimiClip and mimiclip.cc scramble it on your computer first, and the server scrambles the result once more. Nobody can look it up, not even the people who run the server. In **Settings → Account** you can add two-step sign-in with an authenticator app or Windows Hello, and sign in to a second account.
+
+**You choose who gets close.** Under **Community → My profile** you decide who can send you requests and messages, who sees your full profile and whether people can find you by name. Block or report anyone from their profile, or report a single post, comment or message. You have to be at least 13, and if you're under 18, your profile starts out for friends only. The [community rules](https://mimiasfff.xyz/rules) apply to everyone, and the [privacy policy](PRIVACY.md) says what the server keeps.
+
+**Old posts make room.** A posted clip is removed after 14 days if nobody else opened, liked or commented on it. MimiClip reminds you 3 days before, so you can keep it. The file on your PC always stays.
+
+**You can hide all of it.** Turn off **Use the community and Clip Together** in **Settings → Account**. To hide only your name and picture from the sidebar, turn off **Show my name and profile picture in the sidebar** under **Looks**, on the same page.
 
 ## Shortcuts
 

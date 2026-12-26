@@ -109,6 +109,7 @@ For each machine record the model, driver, encoder, display, preset and active f
 | Making old clips smaller | Generated clips, also while a game starts in between. Not yet tried with real recordings |
 | Watch links, likes, comments, tags and clips from matches | The server's real code on the same PC, and a browser without a window. Not yet tried in Discord or with two real players |
 | Recovery codes, two-step sign-in, Windows Hello and switching accounts | The server's real code on the same PC, with a stand-in for the Windows Hello prompt. Codes by email haven't been tried with a real mail service |
+| Accounts made at mimiclip.cc | The page and the server's real code on the same PC, in a wide and a narrow window. Then signing in to such an account with MimiClip, up to the limit of 2 on one PC |
 
 ## Files and commands
 

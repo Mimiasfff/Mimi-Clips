@@ -688,6 +688,7 @@ mod tests {
         assert_eq!(pbkdf2(&long, b"s", 2), pbkdf2(&Sha256::digest(long), b"s", 2));
         let started = Instant::now();
         let key = password_key("Mimi", "correct horse battery");
+        assert_eq!(key, "e319849e6750c318b68008b026147ad2e04dce988e20f55f2ba5d79478f6811b", "mimiclip.cc makes the same one in a browser");
         println!("one password takes {} ms", started.elapsed().as_millis());
         assert_eq!(key, password_key("mimi ", "correct horse battery"));
         assert_ne!(key, password_key("mimi2", "correct horse battery"));
