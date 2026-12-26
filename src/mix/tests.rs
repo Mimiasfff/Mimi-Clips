@@ -106,7 +106,7 @@ fn every_angle_shows_the_same_moment() {
 
     let side = made(&a, "side.mp4");
     assert_eq!((side.probe.width, side.probe.height, side.probe.audio_streams), (1280, 720, 2));
-    assert_eq!((side.probe.audio_titles[1].as_str(), side.probe.fps.round()), ("Tone 1", 60.0));
+    assert!(side.probe.names_are(&["Tone 0", "Tone 1"]) && side.probe.fps.round() == 60.0, "{:?}", side.probe);
     assert!((side.secs() - 6.0).abs() < 0.1, "{}", side.secs());
     for (t, friends) in [(1.0, "green"), (1.9, "green"), (2.1, "yellow"), (5.5, "yellow")] {
         assert_eq!((colour(&side, t, 0.25, 0.4), colour(&side, t, 0.75, 0.4)), ("red", friends), "at {t}");
@@ -121,7 +121,7 @@ fn every_angle_shows_the_same_moment() {
     a.all[1].ahead = -1.0;
     let whole = made(&a, "whole.mp4");
     assert_eq!((colour(&whole, 2.0, 0.25, 0.1), colour(&whole, 2.0, 0.25, 0.4), colour(&whole, 2.0, 0.75, 0.4)), ("black", "red", "green"));
-    assert_eq!((whole.probe.audio_streams, whole.probe.audio_titles[2].as_str()), (3, "Ana"));
+    assert!(whole.probe.audio_streams == 3 && whole.probe.names_are(&["Tone 0", "Tone 1", "Ana"]), "{:?}", whole.probe);
     assert!(!tone(&whole, 2, 0.5, 1000.0) && tone(&whole, 2, 1.5, 1000.0), "it started a second later");
 
     a.look = AngleLook { layout: Layout::Big, corner: Corner::BottomLeft, ..AngleLook::default() };

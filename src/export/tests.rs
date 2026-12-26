@@ -994,7 +994,7 @@ fn a_lossless_cut_keeps_the_names_of_its_tracks() {
     let video = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4"];
     let names = ["-map", "0:v", "-map", "1:a", "-map", "2:a", "-metadata:s:a:0", "title=Game", "-metadata:s:a:1", "title=Mic"];
     let Some(bench) = Bench::new("names", &[&video[..], &tone, &tone, &names].concat()) else { return };
-    assert_eq!(bench.probe.audio_titles, ["Game", "Mic"]);
+    assert!(bench.probe.names_are(&["Game", "Mic"]), "{:?}", bench.probe);
     let (segments, volumes) = (vec![(0.0, 2.0, Speed::Normal)], vec![1.0, 1.0]);
     let plan = plan(&settings(Preset::Original), &bench.probe, bench.size, &segments, &volumes, 1.0);
     assert!(plan.copy);
@@ -1002,5 +1002,5 @@ fn a_lossless_cut_keeps_the_names_of_its_tracks() {
     run_job(JobInput { src: bench.src.clone(), out: out.clone(), plan, segments, volumes, encoder: None, fallback: None }).unwrap();
     let cut = crate::media::probe(&out).unwrap();
     assert!((cut.duration - 2.0).abs() < 0.2, "{}", cut.duration);
-    assert_eq!(cut.audio_titles, ["Game", "Mic"]);
+    assert!(cut.names_are(&["Game", "Mic"]), "{cut:?}");
 }

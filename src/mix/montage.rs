@@ -87,7 +87,7 @@ pub fn loudest(peaks: &[f32], secs: f64) -> Option<f64> {
     let wide = ((3.0 / secs.max(0.1) * peaks.len() as f64) as usize).clamp(1, peaks.len().max(1));
     let power: Vec<f32> = peaks.windows(wide).map(|w| w.iter().map(|p| p * p).sum()).collect();
     let (at, most) = power.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
-    (*most > 1e-4).then(|| (at as f64 + wide as f64 / 2.0) / peaks.len() as f64 * secs)
+    (*most > 1e-4).then_some((at as f64 + wide as f64 / 2.0) / peaks.len() as f64 * secs)
 }
 
 pub fn sound_secs(path: &Path) -> Option<f64> {

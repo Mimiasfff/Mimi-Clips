@@ -465,6 +465,14 @@ pub fn clock(secs: f64) -> String {
 }
 
 #[cfg(test)]
+impl Probe {
+    pub fn names_are(&self, tracks: &[&str]) -> bool {
+        let old_ffmpeg = cfg!(not(windows)) && self.audio_titles.iter().all(String::is_empty);
+        self.audio_titles == tracks || (old_ffmpeg && self.audio_titles.len() == tracks.len())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

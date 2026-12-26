@@ -92,7 +92,7 @@ fn an_old_clip_gets_smaller_and_loses_nothing() {
     for name in ["Ace.mp4", "Ace.mkv"] {
         let clip = bench.noisy(name);
         let was = clip.meta.probe.clone().unwrap();
-        assert_eq!((was.only_changes, was.audio_titles.join(" ")), (name == "Ace.mp4", "Game Mic".into()));
+        assert!(was.only_changes == (name == "Ace.mp4") && was.names_are(&["Game", "Mic"]), "{was:?}");
         let whole = std::fs::read(&clip.path).unwrap();
         let (path, bytes) = made(order(&clip, 8)).unwrap();
         assert_eq!((path.as_path(), bytes), (clip.path.as_path(), std::fs::metadata(&clip.path).unwrap().len()));
