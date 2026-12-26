@@ -4,7 +4,7 @@
   <p><strong>Save the last minute of your game on Windows or Linux.</strong><br>
   Press <kbd>Alt</kbd> + <kbd>F10</kbd> to keep a replay, cut it down and mix the audio before you share it.</p>
   <p><a href="#install">Install</a> · <a href="#first-clip">First clip</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#troubleshooting">Troubleshooting</a> · <a href="https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose">Report a bug</a></p>
-  <p><img src="docs/editor.png" alt="MimiClip editing a VALORANT clip with two timeline sections, moment markers and separate Game, Chat, Mic and Music controls"></p>
+  <p><img src="docs/editor.png" alt="MimiClip editing a VALORANT clip with two timeline sections, a moment marker and separate Game, Chat, Mic and Music controls"></p>
   <p><sub>Windows x64 · Wayland · X11 &nbsp; · &nbsp; Rust and egui &nbsp; · &nbsp; GPL-3.0-or-later</sub></p>
 </div>
 
