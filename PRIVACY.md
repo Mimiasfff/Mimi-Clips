@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated 26 December 2026_
+_Last updated 28 December 2026_
 
 This policy is also published at <https://clippet.cc/privacy>.
 
@@ -15,23 +15,20 @@ This policy is also published at <https://clippet.cc/privacy>.
 - The button overlay is off by default. If you turn it on, Clippet saves presses of the keys you picked with your clips, on your computer only. It isn’t a record of what you type.
 - Noticing loud moments is off by default. If you turn it on, Clippet measures how loud voices are, on your computer only. Saving a clip with your voice is off by default too, and only remembers how the few words you teach it sound. Captions are made on your computer as well. Nobody else gets to hear anything.
 - If you teach Clippet something to look out for on screen, it only checks its own recording for it, on your computer.
-- The website has no tracking or advertising cookies and runs no tracking scripts. Cloudflare hosts it and runs a quick “Verifying you are human” check, which stores one security cookie.
+- The website sets no cookies, runs no analytics or tracking scripts, and loads nothing from other companies.
 
-This policy covers the Clippet website at **clippet.cc**, the Clippet app for Linux and Windows, and the account server at **clippet.cc**. Clippet is a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
+This policy covers the Clippet app for Linux and Windows, and the website and account server at **clippet.cc**. Clippet was called MimiClip until December 2026. It’s a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
 
 ## The website
 
-The website is a set of static pages. It has no sign-up, no forms and no comments, and it doesn’t ask you for any information.
+The website runs on the same server as the accounts. You can read all of it without telling it anything. Only three pages ask you for something: the one for making an account, the one for beta keys, and the form for reporting a clip.
 
-- **No tracking cookies.** The site itself stores nothing in your browser. The only cookie is Cloudflare’s security cookie, described below.
-- **No analytics or tracking.** There are no tracking pixels, advertising scripts or third-party analytics.
-- **No third-party content.** The site’s scripts, styles, fonts and images all come from the website itself. Apart from Cloudflare, which hosts and protects the site, loading it doesn’t contact any other company.
-
-**Security check.** To keep automated bots out, Cloudflare may show a “Verifying you are human” check before the site loads. The check runs Cloudflare’s own code, which looks at technical signals from your browser and connection. Sometimes it asks you to tick a box. When you pass, Cloudflare stores a cookie called `cf_clearance` so you aren’t asked again for a while. It is needed for security, isn’t used for advertising or to track you on other sites, and expires automatically. Cloudflare handles the check under its [privacy policy](https://www.cloudflare.com/privacypolicy/) and [cookie policy](https://www.cloudflare.com/cookie-policy/).
-
-**Hosting.** The site is hosted by Cloudflare. As with any website, your browser sends technical information when it loads a page: your IP address, your browser and device type, the page you asked for and the time. Cloudflare uses this to deliver the site and protect it from attacks, and may keep short-lived logs under its own [privacy policy](https://www.cloudflare.com/privacypolicy/). Basic request information may be visible to me in Cloudflare’s dashboard for troubleshooting. I don’t use it to identify you, build profiles or track you across sites.
-
-**Links to GitHub.** Downloads, release notes, guides and the bug tracker are hosted on GitHub. When you follow one of those links, GitHub’s [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) applies. The website tells your browser not to send GitHub the address of the page you came from.
+- **No cookies.** The website sets none and stores nothing in your browser.
+- **No analytics or tracking.** There are no tracking pixels, advertising scripts or visitor statistics.
+- **Nothing from other companies.** Scripts, styles, fonts and pictures all come from the website itself, so opening a page doesn’t contact anybody else.
+- **No visitor logs.** As with any website, your browser sends your IP address, what kind of browser it is and the page it wants. The server needs that to answer. It only remembers your IP address for up to a day, in memory, to stop floods and people guessing passwords, and doesn’t write it down. If a request fails because something is broken, the web server may note its address with the error.
+- **Links to GitHub.** Downloads, release notes, guides and the bug tracker are hosted on GitHub. When you follow one of those links, GitHub’s [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) applies. The website tells your browser not to send GitHub the address of the page you came from.
+- **The old addresses.** mimiclip.cc leads to the same server. mimiasfff.xyz only sends you on to clippet.cc. Cloudflare runs that one and may check that you’re human first, under its own [privacy policy](https://www.cloudflare.com/privacypolicy/).
 
 ## The Clippet app
 
@@ -121,6 +118,8 @@ Everything Clippet creates stays on your computer, apart from what you share wit
 | Library details, such as favourites and markers, pictures you add to clips, a montage you’re working on, up to when you’ve sorted your clips, the last day you didn’t want to see clips from earlier years, posts that wait for your game to close, codes for matches you were in, how your words for **Clip by voice** sound, cut-outs of the **Things on screen** you taught it, speech models for captions, and which settings are new to you | `~/.local/share/clippet/` | `%APPDATA%\clippet` |
 | Thumbnails, cache, the replay and webcam buffers, pictures from the pond you’ve looked at, themes from links, and short-lived copies made for your phone, Discord, a post or a message | `~/.cache/clippet/` | `%LOCALAPPDATA%\clippet` |
 | Logs | `~/.cache/clippet/logs/` | `%LOCALAPPDATA%\clippet\logs` |
+
+If you had MimiClip before, Clippet gives its folders the new names when it first opens, and your clips stay in the folder they’re in. If a folder can’t be renamed, Clippet keeps using the old one.
 
 I can’t see, access or recover any of it. To delete your data, use **Settings → Uninstall**, which removes Clippet and its folders and can also delete your clips, or delete these folders yourself. Uninstalling with Setup’s own uninstaller leaves your clips and settings in place, and anything automatic clips added to your games, so turn those off first.
 
@@ -221,9 +220,9 @@ Clippet does everything except **The pond**, its community, and Clip Together wi
 - **Up to 2 accounts on one PC.** To check that, Clippet sends a number when you make an account or sign in. It’s worked out from the ID that Windows or Linux gave your system, and scrambled on your computer first. The server scrambles it again, and keeps the result with your account and your sign-ins. The number says nothing about your PC, and is only used for this and for Windows Hello. A browser doesn’t send one, so an account you make at clippet.cc counts for the first PC you sign in on.
 - **An email address** is optional. It’s stored encrypted, and only used to reset a forgotten password, to send you sign-in codes if you turn that on, and to warn you about security changes. There are no newsletters. Emails go through a mail service, which I’ll name here before email is switched on.
 - **What else the server keeps:** when you made the account, whether you’re signed in on Windows or Linux and when that sign-in was last used, your friends, friend requests and blocks, the nicknames and notes you write about people, your Clip Together groups with their names, members and join codes, and the choices you make about who can reach you. A sign-in is deleted after 90 days without use.
-- **The pages at clippet.cc** set no cookies, store nothing in your browser and load nothing from other websites. The sign-up page doesn’t keep you signed in.
-- **Your IP address** reaches the server, as with any website. The server only remembers it for up to a day, in memory, to stop people guessing passwords or making lots of accounts. It keeps no request logs. If a request fails because something is broken, the web server may note its address with the error.
-- **Where it runs.** On a server I rent from Webdock in Denmark, at clippet.cc, under its [privacy policy](https://webdock.io/en/docs/legal/privacy-policy). It makes an encrypted backup every night and keeps the last 14, so things you delete are gone from the backups about two weeks later. Pictures and clips aren’t in the backups.
+- **The sign-up page** doesn’t keep you signed in, and nothing you type there is stored in your browser.
+- **Your IP address** reaches the server when the app talks to it, too. As on the website, it’s only remembered for up to a day, in memory, to stop people guessing passwords or making lots of accounts, and there are no request logs.
+- **Where it runs.** On the server the website is on, too. I rent it from Webdock in Denmark, under its [privacy policy](https://webdock.io/en/docs/legal/privacy-policy). It makes an encrypted backup every night and keeps the last 14, so things you delete are gone from the backups about two weeks later. Pictures and clips aren’t in the backups.
 - **On your computer**, your sign-in is saved in your settings folder, and so are those of other accounts you switch between. Windows locks them to your Windows account, and on Linux only your user can read them. Pictures and clips you’ve looked at in the pond are kept in the cache folder, up to a size you choose in **Settings → Account**.
 - **Getting a copy.** **Settings → Account → Your data** saves everything the server has about you to a file.
 - **Deleting it.** **Settings → Account → Delete account** removes your account, profile, posts, pictures, clips, likes, comments, friends and sign-ins from the server straight away, and your chats for both people. What you sent in group chats goes too. A group you own passes to another member, or is deleted if you were the last one. An ID you picked stays reserved, so nobody else can pretend to be you, but nothing links it to you any more. What reports say, and orders you paid for, are kept as described below.
