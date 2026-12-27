@@ -8,7 +8,7 @@ This policy is also published at <https://clippet.cc/privacy>.
 
 - Clippet has no ads, no analytics, no tracking and no telemetry, and you don’t need an account. There’s an optional one, for friends, messages, posts and Clip Together.
 - Your clips, screenshots, settings and logs stay on your computer. Clippet only sends a clip somewhere when you choose to: to your phone over your own network, to a Discord channel you’ve added, or in a post or message if you use the optional account.
-- With an account, the server keeps what you put on your profile, post and write to friends and in group chats, until you delete it. You can hide the whole community, get a copy of your data, or delete your account in **Settings → Account**.
+- With an account, the server keeps what you put on your profile, post and write to friends and in group chats, until you delete it. You can hide the whole pond, which is what the community is called, get a copy of your data, or delete your account in **Settings → Account**.
 - The app only goes online to post a clip to Discord, for the optional account and its pages, to load a theme from a link you’ve added, to send feedback you wrote, to download a speech model for captions when you click **Download**, or if you turn on update checks or click **Check for updates**. An update check asks GitHub for the list of releases and nothing else, and also asks clippet.cc for private betas if you entered a beta key. If you then click **Download and install**, it downloads that release from GitHub.
 - If Discord is running, Clippet shows “Playing Clippet” in your Discord status, with what you’re clipping, such as the game, and links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
 - The webcam layer is off by default. If you turn it on, Clippet records your webcam while the replay buffer runs, on your computer only.
@@ -119,7 +119,7 @@ Everything Clippet creates stays on your computer, apart from what you share wit
 | Clips, recordings, screenshots and exports, and the webcam, button and caption files saved with clips | `~/Videos/Clippet/` | **Videos → Clippet** |
 | Settings, your own themes and presets, any Discord webhook links and beta key you add, the last few copies from before an update, and your sign-ins, and passwords you ask Clippet to save, if you use an account | `~/.config/clippet/` | `%APPDATA%\clippet` |
 | Library details, such as favourites and markers, pictures you add to clips, a montage you’re working on, up to when you’ve sorted your clips, the last day you didn’t want to see clips from earlier years, posts that wait for your game to close, codes for matches you were in, how your words for **Clip by voice** sound, cut-outs of the **Things on screen** you taught it, speech models for captions, and which settings are new to you | `~/.local/share/clippet/` | `%APPDATA%\clippet` |
-| Thumbnails, cache, the replay and webcam buffers, community pictures you’ve looked at, themes from links, and short-lived copies made for your phone, Discord, a post or a message | `~/.cache/clippet/` | `%LOCALAPPDATA%\clippet` |
+| Thumbnails, cache, the replay and webcam buffers, pictures from the pond you’ve looked at, themes from links, and short-lived copies made for your phone, Discord, a post or a message | `~/.cache/clippet/` | `%LOCALAPPDATA%\clippet` |
 | Logs | `~/.cache/clippet/logs/` | `%LOCALAPPDATA%\clippet\logs` |
 
 I can’t see, access or recover any of it. To delete your data, use **Settings → Uninstall**, which removes Clippet and its folders and can also delete your clips, or delete these folders yourself. Uninstalling with Setup’s own uninstaller leaves your clips and settings in place, and anything automatic clips added to your games, so turn those off first.
@@ -171,7 +171,7 @@ To stop it, turn off **Show “Playing Clippet” in my Discord status** in **Se
 
 If **Mic noise removal** is on, Clippet cleans up the mic track on your computer while it makes a copy. Nothing is sent anywhere for it.
 
-Montages, all angles in one video and smaller copies are made on your computer too. If you use a friend’s clip from the community in one, Clippet loads that clip into its cache folder first.
+Montages, all angles in one video and smaller copies are made on your computer too. If you use a friend’s clip from the pond in one, Clippet loads that clip into its cache folder first.
 
 ### Send to phone
 
@@ -204,13 +204,13 @@ A theme can only change how Clippet looks. It can’t run anything, read your fi
 
 ### Sharing your setup
 
-**Settings → Sharing → Your setup** saves your theme, including the theme files you’re using, your shortcuts and other choices to a file you can give to friends. You pick which parts go in. It never contains your Discord links, account, folders, devices, pictures or game files. Clippet doesn’t send the file anywhere, unless you post your setup in the community yourself.
+**Settings → Sharing → Your setup** saves your theme, including the theme files you’re using, your shortcuts and other choices to a file you can give to friends. You pick which parts go in. It never contains your Discord links, account, folders, devices, pictures or game files. Clippet doesn’t send the file anywhere, unless you post your setup in the pond yourself.
 
 When you open someone else’s setup, Clippet shows every change first. A setup can’t turn on your webcam, the button overlay, posting, clip clean-up, making old clips smaller or automatic clips.
 
 ### Optional account
 
-Clippet does everything except the **Community** page and Clip Together without an account. If you don’t make one, the only thing the server gets, apart from a beta key if you entered one, is the question whether new accounts are open, when you open the **Community** page or **Settings → Account**. It says nothing about you, but the server sees your IP address, as with any website. You can hide all of it by turning off **Use the community and Clip Together** in **Settings → Account**.
+Clippet does everything except **The pond**, its community, and Clip Together without an account. If you don’t make one, the only thing the server gets, apart from a beta key if you entered one, is the question whether new accounts are open, when you open **The pond** or **Settings → Account**. It says nothing about you, but the server sees your IP address, as with any website. You can hide all of it by turning off **Use the pond and Clip Together** in **Settings → Account**.
 
 - **Making one**, in the app or at clippet.cc, takes a username, a password, and the month and year you were born. You have to be at least 13. The server only keeps the month you turn 18, so it can start under-18s with a more private profile.
 - **Your password never leaves your computer.** The app, or the sign-up page in your browser, turns it into a scrambled key (PBKDF2-SHA256 with 600,000 rounds) and sends that. The server scrambles it again, with a random value for each account and a secret key, and only keeps the result, so I can’t read your password. If you forget it, you can set a new one with one of the recovery codes you got when you signed up, or through an email address on your account.
@@ -224,7 +224,7 @@ Clippet does everything except the **Community** page and Clip Together without 
 - **The pages at clippet.cc** set no cookies, store nothing in your browser and load nothing from other websites. The sign-up page doesn’t keep you signed in.
 - **Your IP address** reaches the server, as with any website. The server only remembers it for up to a day, in memory, to stop people guessing passwords or making lots of accounts. It keeps no request logs. If a request fails because something is broken, the web server may note its address with the error.
 - **Where it runs.** On a server I rent from Webdock in Denmark, at clippet.cc, under its [privacy policy](https://webdock.io/en/docs/legal/privacy-policy). It makes an encrypted backup every night and keeps the last 14, so things you delete are gone from the backups about two weeks later. Pictures and clips aren’t in the backups.
-- **On your computer**, your sign-in is saved in your settings folder, and so are those of other accounts you switch between. Windows locks them to your Windows account, and on Linux only your user can read them. Pictures and clips you’ve looked at in the community are kept in the cache folder, up to a size you choose in **Settings → Account**.
+- **On your computer**, your sign-in is saved in your settings folder, and so are those of other accounts you switch between. Windows locks them to your Windows account, and on Linux only your user can read them. Pictures and clips you’ve looked at in the pond are kept in the cache folder, up to a size you choose in **Settings → Account**.
 - **Getting a copy.** **Settings → Account → Your data** saves everything the server has about you to a file.
 - **Deleting it.** **Settings → Account → Delete account** removes your account, profile, posts, pictures, clips, likes, comments, friends and sign-ins from the server straight away, and your chats for both people. What you sent in group chats goes too. A group you own passes to another member, or is deleted if you were the last one. An ID you picked stays reserved, so nobody else can pretend to be you, but nothing links it to you any more. What reports say, and orders you paid for, are kept as described below.
 - **Other servers.** You can enter the address of an account server someone else runs. Then they receive all of this instead of me, so only use one you trust.
@@ -236,6 +236,7 @@ Your display name starts as your username. Everything else on your profile is op
 When you’re signed in, Clippet can load your profile for the sidebar as soon as it connects for live updates. Your name and picture may be visible when you share your screen. To hide them in the sidebar, turn off **Show my name and profile picture in the sidebar** in **Settings → Account → Looks**. This only changes the sidebar on this device.
 
 - **Who sees it.** Your ID, name, picture and colours can be seen by anyone with an account. You choose whether the rest is for everyone or only your friends, and each link can be for friends only. Under-18s start with friends only, and can’t be found by name until they turn that on.
+- **New accounts.** For your account’s first 14 days, a tadpole badge next to your name shows everyone who sees you that you’re new. You can’t hide it, and it goes by itself.
 - **Top 5 most played games.** To suggest games, Clippet reads how long Steam says you’ve played your installed games, and which games your clips are from. It only does this on your computer, when you click **Add a game**. Only the games you add are sent, with the hours, words and picture shown next to them.
 - **Badges.** Some badges, such as pride flags, can say something personal about you, like who you love, your gender or where you’re from. You only have them if you pick them yourself, and only your friends see them unless you choose everyone. Clippet shows them and uses them for nothing else. When you take one off, it’s removed from the server.
 - **Local time.** Your local time is only shown if you turn it on, for your friends or for everyone. Clippet then sends how many minutes you’re ahead of or behind UTC, worked out from your computer’s clock, and never where you are. Turning it off removes it from the server.
