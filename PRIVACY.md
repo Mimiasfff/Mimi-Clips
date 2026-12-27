@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated 28 December 2026_
+_Last updated 27 December 2026_
 
 This policy is also published at <https://clippet.cc/privacy>.
 
