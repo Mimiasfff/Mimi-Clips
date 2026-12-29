@@ -36,6 +36,7 @@
 | On Windows, show Clippet something in one of your clips, like the picture you get for a kill, and it saves a clip every time it sees that again. | Have old clips made smaller by themselves, with the same length and all their sound tracks. |
 | Clip at the same moment as your friends with Clip Together, then ask for their angle with one click. | Put everyone's view of that moment into one video, or make a montage of several clips with a song. |
 | After playing, go through your new clips with one key each: keep, favourite, trash or post. | Turn the best moments into a highlight reel with one click, then change what you don't like. |
+| Record a single window, even while others are in front of it. | Put your own pictures on a clip, and keep the whole layout as a preset: pictures, webcam and buttons, each in its place and size. |
 | Let Clippet dress up for the season, with snow in winter and pumpkins at Halloween. | See your clips from this day in earlier years, also the ones you brought over from another app. |
 
 Each of these can be turned off or changed in **Settings**. Games-only recording, automatic session recording, controller shortcuts, clipping by voice, the webcam layer, the button overlay, automatic clips, loud moments, mic noise removal, lowering sound under voices and the seasonal look are off until you turn them on. After an update, a blinking blue light shows you which settings are new.
@@ -48,7 +49,7 @@ Clippet lives by a pond. **Sunny Pond** is its look by day and **Night Pond** it
 
 Pick any of the 57 themes in **Settings → Themes**, or choose **Build a theme** to start from one of them and set your own colours, shapes and decorations. The look from before the frog is there too, as **The Original**. **Seasons**, on the same page, changes the whole look or just the decorations with the time of year. Your own theme is back as soon as you switch it off.
 
-Your themes are small `.css` scripts that can only change how Clippet looks. Save as many as you like, post one under **The pond → Themes**, or use one somebody else made.
+Your themes are small `.css` scripts that can only change how Clippet looks. Save as many as you like, bring in CSS you already have with **Import CSS**, post one under **The pond → Themes**, or use one somebody else made.
 
 Fly a flag along the top of the window if you like. **Settings → Appearance** has ready ones, or you pick up to 12 colours yourself. It stays when you change your theme.
 
@@ -94,7 +95,7 @@ sudo pacman -S --needed ffmpeg gpu-screen-recorder
 ## First clip
 
 1. Open **Settings → Recording** and choose a capture source. On Windows, start with **Auto** and **H.264**. On Wayland, approve the desktop capture prompt. Check **Settings → Audio** before recording a voice chat.
-2. On the **Clips** page, choose **Clip games only** to record just while a game is open, or **Full desktop capture** to record everything. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
+2. On the **Clips** page, choose **Clip games only** to record just while a game is open, **Full desktop capture** to record everything, or **One window** to record a single program. Look at the replay buffer at the bottom of the sidebar. Click **Start buffer** if it is off, or use its switch.
 3. Press <kbd>Alt</kbd> + <kbd>F8</kbd> when something happens, then <kbd>Alt</kbd> + <kbd>F10</kbd> to save. A mark only appears in a saved clip that includes that moment.
 4. Open the clip, drag the coloured handles to trim, and press <kbd>S</kbd> to split. Select a section to change its speed or remove it. **Save as a clip** keeps your edit as a new clip, and the one you started from stays as it is.
 5. Open the **Export** tab and pick a preset. For a portrait clip, enable **Vertical 9:16** and drag the preview sideways to choose the frame.
@@ -107,6 +108,8 @@ Press <kbd>F11</kbd> or double-click the picture to watch in full screen, and <k
 To hide a name or zoom in, pause where it should start and use **Blur an area** or **Zoom in here** on the **Edit** tab beside the preview. Drag it into place on the picture, and drag its bar under the timeline to change when it shows. <kbd>Ctrl</kbd> + <kbd>Z</kbd> takes a change back and <kbd>Ctrl</kbd> + <kbd>Y</kbd> puts it back. The original clip is never changed.
 
 To record a whole match, use **Record full session** on the Clips page or in the sidebar. The replay buffer keeps working while it runs. Turn on **Every game** to record each game by itself. Set a length limit or a new file every so often in **Settings → Recording**.
+
+**One window** records only the window you pick, even while others are in front of it, so notifications and other programs are never in the picture. Recording starts when that window opens. After it closes, you can still save its last seconds for a while, and Clippet waits for it to open again. It never switches to a window you didn't pick. **Settings → Recording → When to record** can tie it to a window's title, record the title bar too, or keep only that program's sound on the Game track. While a window is minimised there is nothing to record.
 
 On Windows, recording aims to use about 10 % of your graphics card or less. For that, screens bigger than 1080p are usually recorded in 1080p, and slower cards can go down to 900p. To keep every pixel, choose **Same as screen** in **Settings → Recording**. The limit and the smallest size are there too.
 
@@ -155,13 +158,16 @@ The pond is where Clippet's community lives. Show your clips to friends, talk ab
 
 | With your friends | With everyone |
 | --- | --- |
-| Chat one to one or with up to 20 people. Paste a picture or send any video from your PC. | Post clips, screenshots, setups and configs, and get likes and comments. |
+| Chat one to one or with up to 20 people. Reply to a message, paste a picture, send any video from your PC or a GIF from your own library. | Post clips, screenshots, setups and configs, and get likes and comments. |
 | Start a **Clip Together** group. When one of you saves a clip, everyone's Clippet saves the same moment from their own screen. | Cut a clip before you post it, tag who was there, and choose who sees it and who can comment. |
 | Right-click a clip and pick **Ask for their angle…**. Your friends get a button that finds their clip of that moment and sends it, and it opens in **All angles** next to yours. | Copy a watch link. It plays your clip in any browser and right inside Discord, without an account. |
-| See who's online and what they're up to. | Find clips from your own matches that other people posted, in Counter-Strike 2, Dota 2 and Rocket League. |
+| See who's online, what they're up to and when they're typing, in the words they picked for it, like “Mimi is barking”. | Find clips from your own matches that other people posted, in Counter-Strike 2, Dota 2 and Rocket League. |
 | Make your profile yours, with pictures, colours, badges, links, your top 5 games and a user ID you can change. **Find my games** fills in the hours Steam counted on your PC. | Post a theme you built, or use one somebody else made, under **The pond → Themes**. |
+| Write **bold**, lists, `code` and spoilers the way you do on Discord. Type `:` to find an emoji. | Make your own emojis from pictures or GIFs, up to 20 for free. They work in messages, comments, posts and on your profile, and you can share them on the **Emojis** page. |
 
 **New here? You're a tadpole.** For your first two weeks, a small badge next to your name shows that you've only just arrived. You can't take it off, but you grow out of it by yourself.
+
+**Bring your GIFs.** Click the star on a GIF in a chat to keep it. Your library sits behind the GIF button next to the message field, with folders and a search. **From Discord…** brings over the GIFs you saved there: Discord doesn't let other apps read them, so Clippet takes them from the copy of your data you can ask Discord for, or from links you paste.
 
 **Your password is never sent.** Clippet and clippet.cc scramble it on your computer first, and the server scrambles the result once more. Nobody can look it up, not even the people who run the server. In **Settings → Account** you can add two-step sign-in with an authenticator app or Windows Hello, and sign in to a second account.
 
@@ -259,7 +265,7 @@ Clippet checks running processes locally to identify games. Screen capture can i
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots, exports and session recordings are excluded. You can include session recordings.
 
-**Settings → Updates** checks GitHub Releases. Startup checks are off by default. If you were given a key for a private beta, choose **Beta** there and enter it. When a check finds a new version, a banner says how many versions behind you are, and **Download and install** updates Clippet from GitHub. Clippet first checks that the release is signed with its own key, then checks the download against the signed checksums, and refuses anything else. On Windows it runs the new installer (or refreshes a portable folder) and reopens Clippet. If another program is using Clippet's files, it waits up to a minute. If that doesn't help, you keep the version you have and Clippet tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download. If your system is too old for the new version, you keep the one you have and Clippet tells you what it needs. Copies from a package manager or Flatpak are updated there instead. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall` in the folder you extracted. Clips and settings stay on disk.
+**Settings → Updates** checks GitHub Releases. Clippet asks you once whether it may look for updates by itself, at most once a day, and only does it after a yes. If you were given a key for a private beta, choose **Beta** there and enter it. When a check finds a new version, a banner says how many versions behind you are, and **Download and install** updates Clippet from GitHub. Clippet first checks that the release is signed with its own key, then checks the download against the signed checksums, and refuses anything else. On Windows it runs the new installer (or refreshes a portable folder) and reopens Clippet. If another program is using Clippet's files, it waits up to a minute. If that doesn't help, you keep the version you have and Clippet tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download. If your system is too old for the new version, you keep the one you have and Clippet tells you what it needs. Copies from a package manager or Flatpak are updated there instead. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall` in the folder you extracted. Clips and settings stay on disk.
 
 </details>
 
