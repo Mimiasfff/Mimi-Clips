@@ -124,4 +124,4 @@ From PowerShell in the app folder, run `.\Clippet.exe` with `save`, `save-short`
 
 ## Licences
 
-Clippet is free to use, and [the licence](LICENSE) says what you may do with it. The **Licenses** folder has the licences of the fonts, and FFmpeg's licence with a link to its source code.
+Clippet is free to use, and `LICENSE` in the **Licenses** folder says what you may do with it. The folder also has the licences of the fonts and libraries in Clippet, and FFmpeg's licence with a link to its source code.

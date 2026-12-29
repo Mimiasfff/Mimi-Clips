@@ -83,7 +83,7 @@ Clippet takes MimiClip's place. Update like always, with **Settings → Updates 
 
 Install **FFmpeg** with `ffprobe`, H.264 encoding and PulseAudio support, plus **[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)** for the default recorder and screenshots.
 
-On x86-64 with glibc 2.43 or later, download the **Linux-x86_64.tar.gz** file from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Clips/releases). Extract it, open a terminal in the extracted folder and run `./install.sh` as your regular user. The installer adds Clippet to your application menu and puts the program into `~/.local/bin`. Add that folder to your PATH to run the commands below.
+On x86-64 with glibc 2.39 or later, download the **Linux-x86_64.tar.gz** file from [GitHub Releases](https://github.com/Mimiasfff/Mimi-Clips/releases). Ubuntu 24.04, Debian 13 and Fedora 40 have that glibc, and so does everything newer. Extract the file, open a terminal in the extracted folder and run `./install.sh` as your regular user. The installer adds Clippet to your application menu and puts the program into `~/.local/bin`. Add that folder to your PATH to run the commands below.
 
 On Arch Linux or CachyOS, this installs what Clippet needs.
 
@@ -259,7 +259,7 @@ Clippet checks running processes locally to identify games. Screen capture can i
 
 Automatic cleanup is off by default. If you enable it in **Clips & storage**, older eligible clips move to the trash. Favourites, screenshots, exports and session recordings are excluded. You can include session recordings.
 
-**Settings → Updates** checks GitHub Releases. Startup checks are off by default. If you were given a key for a private beta, choose **Beta** there and enter it. When a check finds a new version, a banner says how many versions behind you are, and **Download and install** updates Clippet from GitHub after checking the download against the release's checksums. On Windows it runs the new installer (or refreshes a portable folder) and reopens Clippet. If another program is using Clippet's files, it waits up to a minute. If that doesn't help, you keep the version you have and Clippet tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download. Copies from a package manager or Flatpak are updated there instead. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall` in the folder you extracted. Clips and settings stay on disk.
+**Settings → Updates** checks GitHub Releases. Startup checks are off by default. If you were given a key for a private beta, choose **Beta** there and enter it. When a check finds a new version, a banner says how many versions behind you are, and **Download and install** updates Clippet from GitHub. Clippet first checks that the release is signed with its own key, then checks the download against the signed checksums, and refuses anything else. On Windows it runs the new installer (or refreshes a portable folder) and reopens Clippet. If another program is using Clippet's files, it waits up to a minute. If that doesn't help, you keep the version you have and Clippet tells you why when it reopens. On Linux it replaces the installed program with the release's Linux download. If your system is too old for the new version, you keep the one you have and Clippet tells you what it needs. Copies from a package manager or Flatpak are updated there instead. To uninstall, disable launch at login, quit the app and run `./install.sh uninstall` in the folder you extracted. Clips and settings stay on disk.
 
 </details>
 
@@ -269,8 +269,8 @@ When [reporting an issue](https://github.com/Mimiasfff/Mimi-Clips/issues/new/cho
 
 ## Credits and licensing
 
-Windows downloads are unsigned. The [release page](https://github.com/Mimiasfff/Mimi-Clips/releases) includes a SHA-256 checksum for every download.
+Windows downloads have no Windows signature. The [release page](https://github.com/Mimiasfff/Mimi-Clips/releases) includes a SHA-256 checksum for every download. After 0.4.1, the list of checksums is signed with [minisign](https://jedisct1.github.io/minisign/), and the public keys are in [packaging/update-keys.txt](packaging/update-keys.txt).
 
 Clippet is free to use. Its source code isn't public, and [the licence](LICENSE) says what you may do with it. Versions up to 0.4.1 came out under GPL-3.0-or-later, and for those that stays so.
 
-It's written in Rust with [egui](https://github.com/emilk/egui). [Fredoka](assets/fonts/Fredoka-OFL.txt), [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound.
+It's written in Rust with [egui](https://github.com/emilk/egui) and [many other libraries](packaging/Third-party.txt). [Fredoka](assets/fonts/Fredoka-OFL.txt), [Inter](assets/fonts/Inter-OFL.txt) and [JetBrains Mono](assets/fonts/JetBrainsMono-OFL.txt) use the SIL Open Font License. The built-in notification sound is Mimi’s Mimicord sound.

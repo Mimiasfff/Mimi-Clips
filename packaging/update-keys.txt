@@ -1,0 +1,3 @@
+untrusted comment: the public keys that Clippet checks updates with, one per line
+RWQuJG8eXSWu8O39GCay6AfMC9yVpYnw/dkFZLMku/jldW/kvrKQv89f
+RWTgg8QFj3Cr6+0WqVXaqTcvxBORvMA5U9wFXuW/hGDnuTvRNYPntCYk

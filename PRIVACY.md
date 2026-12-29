@@ -1,6 +1,6 @@
 # Privacy policy
 
-_Last updated 27 December 2026_
+_Last updated 29 December 2026_
 
 This policy is also published at <https://clippet.cc/privacy>.
 
@@ -10,14 +10,14 @@ This policy is also published at <https://clippet.cc/privacy>.
 - Your clips, screenshots, settings and logs stay on your computer. Clippet only sends a clip somewhere when you choose to: to your phone over your own network, to a Discord channel you’ve added, or in a post or message if you use the optional account.
 - With an account, the server keeps what you put on your profile, post and write to friends and in group chats, until you delete it. You can hide the whole pond, which is what the community is called, get a copy of your data, or delete your account in **Settings → Account**.
 - The app only goes online to post a clip to Discord, for the optional account and its pages, to load a theme from a link you’ve added, to send feedback you wrote, to download a speech model for captions when you click **Download**, or if you turn on update checks or click **Check for updates**. An update check asks GitHub for the list of releases and nothing else, and also asks clippet.cc for private betas if you entered a beta key. If you then click **Download and install**, it downloads that release from GitHub.
-- If Discord is running, Clippet shows “Playing Clippet” in your Discord status, with what you’re clipping, such as the game, and links to the website and GitHub. It’s on by default, and you can turn it off in **Settings → General**.
+- If Discord is running, Clippet shows “Playing Clippet” in your Discord status, with what you’re clipping, such as the game, and a link to the website. Up to version 0.4.1, there’s one to GitHub too. It’s on by default, and you can turn it off in **Settings → General**.
 - The webcam layer is off by default. If you turn it on, Clippet records your webcam while the replay buffer runs, on your computer only.
 - The button overlay is off by default. If you turn it on, Clippet saves presses of the keys you picked with your clips, on your computer only. It isn’t a record of what you type.
 - Noticing loud moments is off by default. If you turn it on, Clippet measures how loud voices are, on your computer only. Saving a clip with your voice is off by default too, and only remembers how the few words you teach it sound. Captions are made on your computer as well. Nobody else gets to hear anything.
 - If you teach Clippet something to look out for on screen, it only checks its own recording for it, on your computer.
 - The website sets no cookies, runs no analytics or tracking scripts, and loads nothing from other companies.
 
-This policy covers the Clippet app for Linux and Windows, and the website and account server at **clippet.cc**. Clippet was called MimiClip until December 2026. It’s a free, open-source project run by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
+This policy covers the Clippet app for Linux and Windows, and the website and account server at **clippet.cc**. Clippet was called MimiClip until December 2026. It’s a free app by Mimi ([Mimiasfff on GitHub](https://github.com/Mimiasfff)). “I” and “me” below mean Mimi.
 
 ## The website
 
@@ -72,7 +72,7 @@ The button overlay is **off by default**. If you turn on **Save the buttons I pr
 Automatic clips are **off by default**. If you turn them on in **Settings → Automatic clips** and pick a game, Clippet saves a clip or adds a marker when something happens in it, like a goal or an ace. It only uses what Counter-Strike 2, Dota 2 and Rocket League officially share with apps on your own computer.
 
 - **It stays on your computer.** The game tells Clippet over a connection that other devices can’t reach. Nothing about your matches is sent over the internet, unless you turn on [finding clips from your matches](#clips-from-your-matches). An automatic clip is only posted to Discord, or announced to your Clip Together friends, if you turn that on too.
-- **What it reads:** things like kills, deaths, goals, round and match results, and which player is you. In Rocket League this includes the names of the players in your match, which are only used to tell what you and your team did. None of it is kept. Only the clip or marker is, along with the clip’s title, such as “Ace”, and a code for the match it’s from. The code can’t be turned back into anything about the match.
+- **What it reads:** things like kills, deaths, goals, round and match results, and which player is you. In Rocket League this includes the names of the players in your match, which are only used to tell what you and your team did. None of it is kept. Only the clip or marker is, along with the clip’s title, such as “Ace”, and a code for the match it’s from. The code doesn’t say anything by itself, but someone who has it could find out which match it was by trying one match after another.
 - **What it changes in your games.** For Counter-Strike 2 and Dota 2 it adds one small settings file to the game’s folder, with Clippet’s address on your computer and a random code, which stops websites and other devices sending it made-up events. For Rocket League it turns on the game’s own stats setting. Turning the game off in Clippet, or using **Settings → Uninstall**, undoes this.
 - **Your Rocket League name** is only stored, in your settings file, if you type it in.
 
@@ -139,13 +139,13 @@ Update checks are **off by default**. If you turn on **Check for updates when Cl
 
 A check asks GitHub’s public API for the list of Clippet releases. GitHub receives your IP address and a label saying the request comes from a Clippet update check. No clips, settings, usage information or identifiers are sent. Clippet only remembers when it last checked, which newer versions it found and which one you skipped or hid the banner for. That stays in your settings file, and it’s how Clippet can point out an update.
 
-If you click **Download and install**, Clippet downloads the new version’s files from the release on GitHub: the Windows installer or portable ZIP, or on Linux the Linux download or, if there isn’t one, the release’s source code. GitHub receives your IP address and a label saying the request comes from the Clippet updater. Clippet checks each file against the release’s published checksums before installing it, keeps the download in its cache folder only until it’s installed, and sends nothing about you or your clips. It also notes the new version number there until it opens again, so it can tell you whether the update worked.
+If you click **Download and install**, Clippet downloads the new version’s files from the release on GitHub: the Windows installer or portable ZIP, or the Linux download. GitHub receives your IP address and a label saying the request comes from the Clippet updater. Clippet checks the download against the release’s list of checksums before installing it. From version 0.4.2 on, it also checks that this list is signed with its own key. It keeps the download in its cache folder only until it’s installed, and sends nothing about you or your clips. It also notes the new version number there until it opens again, so it can tell you whether the update worked.
 
 ### Private betas
 
 Some early versions are private. If you were given a beta key, you can enter it at clippet.cc/beta or in **Settings → Updates**. Clippet then keeps it in your settings file and sends it to clippet.cc when it checks for updates and when you download a beta. Press **Remove** to stop that.
 
-- **What the server gets:** the key and your IP address, as with any website. It only remembers the address for a few minutes, in memory, to stop people guessing keys.
+- **What the server gets:** the key and your IP address, as with any website. It only remembers the address for up to a day, in memory, to stop people guessing keys or loading far too much.
 - **What it keeps:** a scrambled copy of the key with its last four characters, when I made it, who I made it for, how often it downloaded the newest beta, and whether it was used to make an account, but not which one. It keeps nothing about your computer. Ask me, and I’ll delete all of it.
 
 ### Feedback
@@ -158,7 +158,7 @@ Some early versions are private. If you were given a beta key, you can enter it 
 
 ### Discord status
 
-This is **on by default**. When the Discord app is running on your computer, Clippet asks it to show “Playing Clippet” in your status. The status says whether you’re browsing clips, clipping or editing a clip. While the replay buffer runs, it names what Clippet is clipping: the game it detects, such as “Clipping VALORANT”, or “Clipping Desktop” when it doesn’t detect one. The status also shows how long Clippet has been open, and has buttons to the Clippet website and GitHub.
+This is **on by default**. When the Discord app is running on your computer, Clippet asks it to show “Playing Clippet” in your status. The status says whether you’re browsing clips, clipping or editing a clip. While the replay buffer runs, it names what Clippet is clipping: the game it detects, such as “Clipping VALORANT”, or “Clipping Desktop” when it doesn’t detect one. The status also shows how long Clippet has been open, and has a button to the Clippet website. Up to version 0.4.1, it has one to GitHub too.
 
 Clippet sends this only to the Discord app on your own computer, not over the internet itself. Discord then shows it to people who can see your status, under Discord’s [privacy policy](https://discord.com/privacy). Apart from the name of the game you’re clipping, Clippet doesn’t tell Discord anything about your clips, your games or anything else.
 
@@ -218,10 +218,10 @@ Clippet does everything except **The pond**, its community, and Clip Together wi
 - **Two-step sign-in** is optional. You can use any authenticator app, Windows Hello, or codes by email. The key for your authenticator app is stored encrypted, and recovery codes are stored scrambled.
 - **With Windows Hello**, your face, fingerprint and PIN stay in Windows, and Clippet never sees them. The server only gets a public key that Windows makes for this, and keeps it with the PC it belongs to and when it was last used.
 - **Up to 2 accounts on one PC.** To check that, Clippet sends a number when you make an account or sign in. It’s worked out from the ID that Windows or Linux gave your system, and scrambled on your computer first. The server scrambles it again, and keeps the result with your account and your sign-ins. The number says nothing about your PC, and is only used for this and for Windows Hello. A browser doesn’t send one, so an account you make at clippet.cc counts for the first PC you sign in on.
-- **An email address** is optional. It’s stored encrypted, and only used to reset a forgotten password, to send you sign-in codes if you turn that on, and to warn you about security changes. There are no newsletters. Emails go through a mail service, which I’ll name here before email is switched on.
+- **An email address** is optional. It’s stored encrypted, and only used to reset a forgotten password, to send you sign-in codes if you turn that on, and to warn you about security changes or when someone gets your two-step code wrong three times. There are no newsletters. Emails go through a mail service, which I’ll name here before email is switched on.
 - **What else the server keeps:** when you made the account, whether you’re signed in on Windows or Linux and when that sign-in was last used, your friends, friend requests and blocks, the nicknames and notes you write about people, your Clip Together groups with their names, members and join codes, and the choices you make about who can reach you. A sign-in is deleted after 90 days without use.
 - **The sign-up page** doesn’t keep you signed in, and nothing you type there is stored in your browser.
-- **Your IP address** reaches the server when the app talks to it, too. As on the website, it’s only remembered for up to a day, in memory, to stop people guessing passwords or making lots of accounts, and there are no request logs.
+- **Your IP address** reaches the server when the app talks to it, too. As on the website, it’s only remembered for up to a day, in memory, to stop people guessing passwords, making lots of accounts or loading far too much. That includes how much was loaded from it that day. There are no request logs, and the server only writes down how much everybody together loaded each day.
 - **Where it runs.** On the server the website is on, too. I rent it from Webdock in Denmark, under its [privacy policy](https://webdock.io/en/docs/legal/privacy-policy). It makes an encrypted backup every night and keeps the last 14, so things you delete are gone from the backups about two weeks later. Pictures and clips aren’t in the backups.
 - **On your computer**, your sign-in is saved in your settings folder, and so are those of other accounts you switch between. Windows locks them to your Windows account, and on Linux only your user can read them. Pictures and clips you’ve looked at in the pond are kept in the cache folder, up to a size you choose in **Settings → Account**.
 - **Getting a copy.** **Settings → Account → Your data** saves everything the server has about you to a file.
@@ -266,7 +266,7 @@ Clippet can show you clips that other people posted from matches you were in, an
 
 - **Finding clips you’re in.** If you turn on **Show me clips from my matches** in **Settings → Account**, Clippet remembers a code for each match you play, for 30 days and only on your computer. To look for clips, it sends those codes to the server, which compares them with posted clips and keeps none of them. Turning it off deletes the codes.
 - **Letting people find yours.** A clip only gets the code of its match on the server if you post it to everyone and leave **Let people from this match find it** ticked. The code is deleted together with the post.
-- **What a code is.** It’s worked out from the number the game gives a match. Counter-Strike 2 has no such number, so there it’s the map, the mode, who won the first 8 rounds and the hour. Codes are scrambled, and nobody can see from one which match it was or who played.
+- **What a code is.** It’s worked out from the number the game gives a match. Counter-Strike 2 has no such number, so there it’s the map, the mode, who won the first 8 rounds and the hour. Codes are scrambled, so one doesn’t say which match it was or who played. Whoever runs the server could still find that out by trying one match after another. That’s why the server scrambles each code again with a secret key before it keeps it, so its database alone isn’t enough.
 - **Names.** Nobody’s name shows up on a clip by itself. Someone who was in the match can click **That’s me**, and you decide whether their name shows. You can also tag your friends, and then they decide. Both of you can take a name off again at any time.
 
 ### Paying for a user ID
@@ -297,8 +297,8 @@ Clippet isn’t aimed at children and doesn’t knowingly collect information fr
 
 ## Changes to this policy
 
-If Clippet or the website starts handling data differently, I’ll update this policy and the date at the top. You can see every past version in this file’s history.
+If Clippet or the website starts handling data differently, I’ll update this policy and the date at the top. From version 0.4.2 on, Clippet also shows a banner that says what’s different, until you close it. You can see every past version in this file’s history.
 
 ## Contact
 
-For privacy questions, email [enquires@clippet.cc](mailto:enquires@clippet.cc). Cloudflare forwards it to my own inbox, and I only use what you send to answer you. For bugs, [open an issue on GitHub](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose). Issues are public, so don’t include personal information, clips or logs that show private details.
+For privacy questions, email [enquires@clippet.cc](mailto:enquires@clippet.cc). Cloudflare forwards it to my own inbox, and I only use what you send to answer you. For bugs, [open an issue on GitHub](https://github.com/Mimiasfff/Mimi-Clips/issues/new/choose). Issues are public, so don’t include personal information, clips or logs that show private details. If you’ve found a security problem, please email me instead.
